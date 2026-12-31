@@ -15,11 +15,16 @@ World-balance gives you three things for a Linux program:
    behavior, save violating seeds (`wb covloop`).
 
 All instructions below are tested on Linux x86_64. Seed tooling alone (`wb seed …`) works
-on any OS.
+on any OS. **arm64 (Apple Silicon)** is supported through the kernel-level route
+(`kernel/arm64/`, self-built Linux 6.12.99 under QEMU `-M virt -accel hvf`; same seed →
+same hash 100/100) — the userspace ptrace tracer itself stays x86_64-only. See
+`docs/arm64-port.md` (x86→arm64 difference table) and Step 5 below.
 
 ## Prerequisites
 
-- Linux x86_64 machine (the tracer uses ptrace and x86_64 syscall numbers).
+- Linux x86_64 machine (the tracer uses ptrace and x86_64 syscall numbers). On arm64
+  hosts `wb` still builds and the seed/oracle/covloop CLI works, but deterministic runs go
+  through `kernel/arm64/` (Step 5) — `wb doctor` reports `platform FAIL` there by design.
 - `make` (no python needed: `wb`, the seed parser, the coverage loop and the scan are one
   C++23 binary built with FTLC).
 - **FTLC** compiler (Tenghu's projects build with FTLC only; no gcc/clang). Check with
@@ -68,7 +73,8 @@ Expected last line: `doctor: READY — run wb run ...`. `--build` compiles the h
 oracle and covloop workloads with FTLC (first build ~30 s).
 
 **If doctor fails:**
-- `platform FAIL` → you are not on Linux x86_64; tracing cannot run here (seed tooling can).
+- `platform FAIL` → you are not on Linux x86_64; the userspace tracer cannot run here (seed
+  tooling can). On arm64 use the kernel route in Step 5 (`docs/arm64-port.md`).
 - `ftlc WARN/FAIL` → set `FTLC=/path/to/ftlc` or on `PATH`.
 - `harness binaries FAIL` → run `wb build` and look at the compiler output.
 - `ptrace trace self-test FAIL` with `DIVERGE` → the tracer runs but two identical runs
@@ -250,7 +256,10 @@ Actions workflow that:
 
 Edit the two example commands (`wb run ... -- ./harness/bin/target ...` and the oracle
 lines) to point at **your** binary and input. CI can only run the userspace part; kernel
-patches, eBPF/sched_ext and QEMU/KVM boot tests stay out of hosted CI (see README).
+patches, eBPF/sched_ext and QEMU/KVM boot tests stay out of hosted CI (see README). The
+template installs FTLC for either `x86_64` or `aarch64` and gates the x86_64-only tracer
+steps with `if: runner.arch == 'X64'`; the repo's own `formal.yml` also has an `arm64` job
+that builds `wb` with `ftlc-a64-linux` and smoke-tests the seed CLI.
 
 ## Step 4.5 — formal gate (Lean 4, runs in CI)
 
@@ -287,6 +296,12 @@ one-command installs:
   and the `sleep=off` + `rr=record` input-drop trap.
 - `tools/world-balance/formal/README.md` — Lean 4 model, seed/hash + oracle invariant proofs,
   `make formal` (`lake build` + axiom audit + witnesses + differential).
+- `tools/world-balance/kernel/arm64/README.md` — **arm64** deterministic kernel route
+  (Linux 6.12.99 built for arm64, QEMU `-M virt -accel hvf` on Apple Silicon): build
+  recipe, initramfs (`build_initrd.sh`), run `./run.sh <seed> <mask> <scx> [rng] [smp]`
+  (e.g. `./run.sh 1 13 1 1 1` → same hash on 100/100 runs). Needs `ftlc-a64-linux` for
+  `workload.c` / `detsim_eff_arm64.c`, clang-18 only for the BPF object, `-smp 1`.
+  The x86→arm64 difference table is in `tools/world-balance/docs/arm64-port.md`.
 
 ## Command cheat sheet
 

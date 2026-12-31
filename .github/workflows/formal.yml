@@ -29,16 +29,21 @@ jobs:
         working-directory: formal
         run: elan toolchain install "$(cat lean-toolchain)"
 
-      - name: Install FTLC (for the real-kernel differential probe)
+      - name: Install FTLC (for the real-kernel differential probe; asset picked by runner arch)
         run: |
           set -euo pipefail
           VER=$(curl -fsSL --retry 5 --retry-delay 3 https://rysana.com/ftlc/latest.txt | tr -d '\r\n')
           curl -fsSL --retry 5 --retry-delay 3 -o /tmp/checksums.txt \
             "https://rysana.com/ftlc/releases/$VER/checksums.txt"
-          WANT=$(awk '$2 == "ftlc-x64-linux" {print $1}' /tmp/checksums.txt)
+          case "$(uname -m)" in
+            x86_64)         ASSET=ftlc-x64-linux ;;
+            aarch64|arm64)  ASSET=ftlc-a64-linux ;;
+            *) echo "unsupported runner arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          WANT=$(awk -v a="$ASSET" '$2 == a {print $1}' /tmp/checksums.txt)
           test -n "$WANT"
           curl -fsSL --retry 5 --retry-delay 3 -o "$HOME/ftlc" \
-            "https://rysana.com/ftlc/releases/$VER/ftlc-x64-linux"
+            "https://rysana.com/ftlc/releases/$VER/$ASSET"
           echo "$WANT  $HOME/ftlc" | sha256sum -c -
           chmod +x "$HOME/ftlc"
           "$HOME/ftlc" --version
@@ -46,3 +51,40 @@ jobs:
       - name: Verify proofs (lake build + axiom audit + witnesses + Python differential)
         working-directory: formal
         run: bash verify.sh
+
+  arm64:
+    # arm64 support gate: the wb CLI (C++23, FTLC a64-linux) builds and the seed tooling
+    # runs on arm64. The deterministic arm64 kernel route (kernel/arm64, self-built 6.12.99
+    # kernel + QEMU HVF/HVF guest) needs a kernel build and cannot run on hosted runners;
+    # the x86_64-only ptrace tracer steps are covered by the x86 job / user workflows.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FTLC (a64-linux, checksum-verified)
+        run: |
+          set -euo pipefail
+          VER=$(curl -fsSL --retry 5 --retry-delay 3 https://rysana.com/ftlc/latest.txt | tr -d '\r\n')
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/checksums.txt \
+            "https://rysana.com/ftlc/releases/$VER/checksums.txt"
+          WANT=$(awk '$2 == "ftlc-a64-linux" {print $1}' /tmp/checksums.txt)
+          test -n "$WANT"
+          curl -fsSL --retry 5 --retry-delay 3 -o "$HOME/ftlc" \
+            "https://rysana.com/ftlc/releases/$VER/ftlc-a64-linux"
+          echo "$WANT  $HOME/ftlc" | sha256sum -c -
+          chmod +x "$HOME/ftlc"
+          "$HOME/ftlc" --version
+
+      - name: Build wb with FTLC on arm64 (no gcc/clang)
+        run: |
+          set -euo pipefail
+          make wb FTLC="$HOME/ftlc"
+          ./wb doctor || true   # platform FAIL on arm64 is expected (ptrace tracer is x86_64 only)
+
+      - name: Seed tooling smoke on arm64
+        run: |
+          set -euo pipefail
+          mkdir -p .wb
+          ./wb seed new --seed 1 --disk-errno EIO@10,15,count=1 --out .wb/fault.seed
+          ./wb seed hash .wb/fault.seed | grep -q '^4e07f78c37fbabb8$'

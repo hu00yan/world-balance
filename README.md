@@ -13,7 +13,8 @@ and the command that reproduces it.
 ## What you get in 60 seconds
 
 ```sh
-# 0. prerequisites: Linux x86_64, make, FTLC (https://rysana.com/ftlc/)
+# 0. prerequisites: Linux x86_64 (userspace tracer), make, FTLC (https://rysana.com/ftlc/)
+#    arm64 (Apple Silicon): kernel-level route — see "arm64" below and docs/arm64-port.md
 make                                        # builds the C++23 wb binary + harness + oracle + covloop (FTLC only)
 ./wb doctor --build                         # checks + rebuilds any missing workload
 
@@ -57,6 +58,7 @@ single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay
 | `kernel/a4/` | whole-guest integration: vDSO patch + seeded RNG + raw-tp clock + syscall-boundary `time()` hook + sleep-skip fmod_ret + sched_ext FIFO in one boot (`detsim_eff.c`, FTLC) | 100/100 identical hash with the full stack, each of the six ablations nondeterministic (`kernel/a4/README.md`) |
 | `speed/` | SPEED lane: KVM + patched guest kernel vs ptrace/seccomp, and the **layer boundary table** (`LAYERS.md`: what we take over / forward to the real kernel / leave to hardware) | full A4 stack with `mitigations=off pti=off`: **0.62× host native** (light stack 0.39×) vs ptrace 46.5–52.4×, seccomp 23.4–26.9× (`speed/RESULTS.md`, `speed/README.md`) |
 | `kernel/a2/` | round-1 sched_ext study (`detsched.bpf.c`, `scxload2.c`) | kept for provenance; E2 in `kernel/laneA` is the working loader |
+| `kernel/arm64/` | **arm64 kernel route**: self-built arm64 Linux 6.12.99 + QEMU `-M virt -accel hvf` on Apple Silicon; vDSO patch, arm64 raw-tp clock, kernel RNG, fmod_ret time/sleep, sched_ext FIFO, all in one boot (`detsim_eff_arm64.c`, FTLC a64-linux) | same seed **100/100 identical hash** (`e85134530a09a6b8`), seed=2 20/20 different hash, each of the six ablations nondeterministic (`kernel/arm64/README.md`, `docs/arm64-port.md`) |
 | `qemu/b/`, `qemu/b2/`, `qemu/b3/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`); **device determinism** (timers/block/net/serial/kbd) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU; timers 2/2 with icount, block needs `blkreplay`, net needs `filter-replay`, `sleep=off`+`rr=record` drops external input (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`, `qemu/devices.md`) |
 | `formal/` | Lean 4 proofs: effect-table semantics (same-seed determinism, linear effect handler, rollback, fork independence), detsim-seed parser/canonicaliser/FNV-1a contract (termination, bounds, C↔Python hash), five oracle invariants (definitions, checker soundness, mutant witnesses) | `make formal` green: zero `sorry`, 200/200 Lean↔Python hash agreement, clock/RNG/sched interface contracts + real-kernel differential (`formal/README.md`, `docs/oracle-invariants.md`, `docs/interface-contracts.md`) |
 | `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
@@ -123,6 +125,32 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
   user-notif. The layer boundary (take over time/random/sched/timers/IO order; forward
   every other syscall to the real kernel; memory model stays hardware with single-vCPU
   serialisation) is in `speed/LAYERS.md`; launch template `qemu/kvm-deterministic-guest.sh`.
+- **arm64 kernel determinism (Apple Silicon)**: the same stack ported to arm64 Linux 6.12.99
+  running under QEMU `-M virt -accel hvf` (HVF, no TCG; boot ≈ 0.3 s, full run ≈ 0.8 s). The
+  4-thread A4-equivalent workload gives **100/100 identical hash** for seed=1
+  (`e85134530a09a6b8`) and 20/20 for seed=2 (`23b36ab04ab63981`); dropping any of the six
+  pieces (vDSO patch, eBPF clock, kernel RNG, fmod_ret time, timer effect, sched_ext FIFO)
+  makes it nondeterministic. Port differences (arm64 is not x86 with different numbers):
+  vDSO reads `CNTVCT_EL0` in EL0 and cannot be eBPF-hooked → patch `vdso_default` to
+  `VDSO_CLOCKMODE_NONE`; `SYS_time` does not exist → fmod_ret on `__arm64_sys_times`;
+  raw-tp clock uses `sys_exit` only (arm64 syscall 113). Full difference table:
+  [`docs/arm64-port.md`](docs/arm64-port.md); build/run recipe: `kernel/arm64/README.md`.
+
+### arm64 — how to run
+
+```sh
+# 1. build the kernel (Linux arm64 box, e.g. OrbStack Ubuntu arm64; ~10 min full, ~1-2 min incremental)
+#    linux-6.12.99 + kernel/arm64/src/apply_{rng,arm64_vdso,arm64_misc}_patch.py; see kernel/arm64/README.md
+# 2. build the initramfs inside the arm64 Linux box (kernel/arm64/src/build_initrd.sh)
+#    binaries: detsim_eff (detsim_eff_arm64.c), workload, scxrun, detsched.bpf.o, t_clock
+#    compiled with ftlc-a64-linux (scxrun links libbpf; detsched.bpf.o is clang-18 BPF)
+# 3. on the Mac (QEMU 11.1.2 with hvf), from a dir holding Image + initrd.cpio.gz + run.sh:
+./run.sh <seed> <mask> <scx> [rng=1] [smp=1]
+./run.sh 1 13 1 1 1        # full stack, seed 1 -> TRACE n=96 hash=e85134530a09a6b8
+```
+
+`-smp 1` is required (the single-DSQ sched_ext FIFO only feeds CPU0). `./wb doctor` on an
+arm64 host reports `platform` as expected for the userspace tracer and points at this route.
 
 ## What this cannot do (honest gaps)
 
@@ -143,6 +171,13 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
   `getrandom` (error-injection whitelist only has `__do_sys_ni_syscall` on stock 6.8).
 - **A3 does not intercept RDRAND/RDSEED** (`arch_get_random_*`); boot with `nokaslr
   random.trust_cpu=off` for full kernel RNG determinism.
+- **arm64 is the kernel route only, single-vCPU.** The userspace `wb` tracer stays Linux
+  x86_64 (ptrace + x86_64 syscall numbers). On arm64 the deterministic run is the
+  self-built kernel under QEMU/HVF with `-smp 1` (the sched_ext FIFO feeds CPU0 only; >1
+  vCPU starves kworkers). arm64 glibc `gettimeofday(2)` is not rewritten by the clock
+  hook (glibc `time()`/busybox `date` still return real time; the workload uses a
+  `clock_gettime` helper), and OrbStack's own kernel has no sched_ext, so the kernel must
+  be built (~10 min). Details: `docs/arm64-port.md`.
 - **Coverage is site-level in the traced path**, not full basic-block coverage: KCOV is off
   in the box kernel, FTLC has no sancov, and DynamoRIO `drcov` cannot see the ptrace-traced
   child. `kvd3` has 38 explicit `COV(id)` sites; `covloop` rewards new ids or new behavior
@@ -166,11 +201,16 @@ What **can** run in GitHub Actions (no kernel changes, no KVM):
 - fault injection + invariant oracle (`wb oracle ... --expect atomicity`, and a clean
   workload with `--forbid ...`)
 - a short coverage loop smoke (`wb covloop --iters 100 --reps 1`)
+- on arm64 runners (`ubuntu-24.04-arm`, `.github/workflows/formal.yml` job `arm64`): the wb
+  CLI builds with `ftlc-a64-linux` and the seed tooling runs. The FTLC download picks
+  `ftlc-x64-linux` / `ftlc-a64-linux` from `uname -m`; the x86_64-only ptrace steps are
+  gated with `runner.arch == 'X64'`.
 
 What **cannot** run in hosted CI:
 
 - anything that needs a patched kernel (lane A vDSO patch, A3 RNG patch, E2 struct_ops
-  loader, `kernel/ebpf` probes)
+  loader, `kernel/ebpf` probes, the whole `kernel/arm64` route with its self-built
+  kernel + QEMU/HVF guest)
 - QEMU/KVM boot determinism tests (`qemu/b2`, need KVM or a long TCG boot) and VM
   snapshot/time travel (patched QEMU 8.2.2, `qemu/snapshot-time-travel.md`)
 - DynamoRIO-based coverage (`covloop/src/covloop.py`, needs DR installed)

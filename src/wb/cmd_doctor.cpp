@@ -53,7 +53,8 @@ int cmd_doctor(std::vector<std::string> args) {
     std::string plat = uname_machine();
     add_check(checks, "platform", linux_x86,
               linux_x86 ? plat
-                        : plat + "  (the ptrace tracer is Linux x86_64 only; seed tooling works here)");
+                        : plat + "  (the ptrace tracer is Linux x86_64 only; seed tooling works here; "
+                                 "arm64 determinism runs through the kernel route, docs/arm64-port.md)");
 
     std::string ftlc = find_ftlc();
     std::string fver;
