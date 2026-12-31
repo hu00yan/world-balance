@@ -1,26 +1,28 @@
-> **world-balance layout.** In this repository the oracle library lives at
-> `oracle/src/` with workloads in `oracle/workload/` and seeds in `oracle/seeds/`.
-> Quickest repro (after `wb doctor --build` from the repo root):
+> **world-balance layout.** In this repository the oracle library is C++23: `oracle/src/inv.hpp`
+> + `inv.cpp`, workloads `oracle/workload/{kvd2i.cpppp,logq.cpppp}`, seeds `oracle/seeds/`.
+> Quickest repro (after `make && ./wb doctor --build` from the repo root):
 >
 > ```sh
 > ./wb oracle --bin oracle/bin/kvd2i_m0 --ops oracle/seeds/ops.seed --seedfile seed/examples/fault.seed
+> ./wb scan --bin oracle/bin/kvd2i_m1 --ops oracle/seeds/ops.seed --n 150 --rng 7
 > bash oracle/run.sh        # full mutant matrix + random fault-plan scans
 > ```
 >
-> The commands below are the original egress-a ones (`~/detsim-F3/F3`, `~/detsim-F/harness`);
+> The commands below are the original egress-a ones (`~/detsim-F3/F3`, `~/detsim-F/harness`, where the
+sources were still C); `.c` names map to the `.cpp` files here;
 > paths map 1:1 to this directory layout.
 
 # detsim F3 — reusable invariant oracle library
 
-Status (2026-12-31, egress-a): **done**. A small FTLC-built library (`src/inv.h` +
-`src/inv.c`) encapsulates five reusable state invariants; workloads attach through one
+Status (2026-12-31, egress-a): **done**. A small FTLC-built library (`src/inv.hpp` +
+`src/inv.cpp`) encapsulates five reusable state invariants; workloads attach through one
 callback struct. Validated against the known kvd2 bugs plus one injected mutant per
 invariant class, plus a second independent clean workload (`logq`) with zero false
 positives over 100 fault plans.
 
 ## 1. Library (FTLC, header + one .c)
 
-`src/inv.h`:
+`src/inv.hpp`:
 
 ```c
 typedef struct inv_env {
@@ -38,10 +40,10 @@ void inv_recover_done(int rc);
 void inv_summary(void);                     /* prints INVSTAT */
 ```
 
-Attaching a workload is: `#include "../src/inv.h"`, fill `inv_env` with four callbacks,
+Attaching a workload is: `#include "../src/inv.hpp"`, fill `inv_env` with four callbacks,
 `inv_init()`, wrap each operation with `inv_op_begin`/`inv_op_end`, and call
 `inv_fsync_done` after a successful fsync and `inv_recover_done` after a successful
-recover. `inv.c` compiles into the workload (FTLC has no shared libraries).
+recover. `inv.cpp` compiles into the workload (FTLC has no shared libraries).
 
 Invariants checked and when they are evaluated:
 
@@ -61,9 +63,9 @@ unreadable is likewise not counted as an idempotence violation.
 
 ## 2. Workloads attached
 
-- `workload/kvd2i.c` — kvd2 (journal KV store) wired to the library; `KVD_MUT=0..4`
+- `workload/kvd2i.cpp` — kvd2 (journal KV store) wired to the library; `KVD_MUT=0..4`
   selects the original kvd2 or one injected bug per invariant class.
-- `workload/logq.c` — independent 8-counter append-only store (absolute-value 5-byte
+- `workload/logq.cpp` — independent 8-counter append-only store (absolute-value 5-byte
   journal) wired to the same library; expected to pass all five invariants.
 
 ## 3. Mutant matrix (single run, no fault and with `--disk-errno EIO@10,15`)
@@ -91,7 +93,7 @@ surfacing later at the next successful fsync (memory ahead of the replayed journ
 
 ## 4. Random fault-plan scan — how often each invariant fires
 
-`src/scan.py --n 150 --rng 7`, 16-byte random fault plans (same generator shape as lane F
+`wb scan --n 150 --rng 7`, 16-byte random fault plans (same generator shape as lane F
 `scan_inv.py`), one binary per run. Per-run `INVSTAT` counts are summed.
 
 | binary | plans | atomicity hit/fires | durability | recovery_consistency | monotonicity | idempotence |
@@ -125,11 +127,11 @@ bash run.sh          # FTLC builds all binaries, prints the matrix, reruns the 6
 
 Individual step:
 ```bash
-~/ftlc -O2 -DKVD_MUT=0 -o kvd2i_m0 workload/kvd2i.c src/inv.c
-~/ftlc -O2 -o logq workload/logq.c src/inv.c
+~/ftlc -O2 -DKVD_MUT=0 -o kvd2i_m0 workload/kvd2i.cpp src/inv.c
+~/ftlc -O2 -o logq workload/logq.cpp src/inv.c
 ~/detsim-F/harness/bin/tracesample --trace /tmp/t.tr --seed 1 \
   --disk-errno EIO@10,15 -- ./kvd2i_m0 ops.seed | grep -E 'INVARIANT|INVSTAT'
-python3 src/scan.py --bin ./kvd2i_m0 --ops ops.seed --n 150 --rng 7 --out scan_m0.json
+./wb scan --bin ./kvd2i_m0 --ops ops.seed --n 150 --rng 7 --out scan_m0.json
 ```
 
 ## 6. What this does / does not give

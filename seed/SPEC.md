@@ -48,10 +48,12 @@ a comma/plus-separated list of `write,fsync,open,read`.
   - `sched.pick actor=2 at=3`
   - `<effect.op> at=4 value=<v>`
 - Hash = **FNV-1a 64** over the canonical text, 16 lowercase hex digits.
-- The Python implementation is `seed/detsim_seed.py`; the C twin lives in
-  `harness/src/detsim_ptrace.c` (`ds_plan_load_file` / `ds_plan_hash`) and
-  `harness/src/detsim_trace.h` (`dt_seed_load`). Both are checked to produce the same
-  hash in `harness/tests/sanity.sh` test 7 / 7c.
+- The canonical implementation is **C++23**: `src/wb/seed.cpp` (used by `wb` and the
+  coverage loop). The C twin lives in `harness/src/detsim_ptrace.c` (`ds_plan_load_file` /
+  `ds_plan_hash`) and `harness/src/detsim_trace.h` (`dt_seed_load`); both are checked to
+  produce the same hash in `harness/tests/sanity.sh` test 7 / 7c. `seed/detsim_seed.py`
+  is kept as a reference twin used by that sanity test; `wb seed` uses the C++ parser and
+  produces the same hashes (`f5ec4006991fe821` for `examples/fault.seed`).
 
 ## Where the hash lands
 
@@ -68,24 +70,16 @@ invalidate old diffs).
 ## CLI
 
 ```sh
-python3 seed/detsim_seed.py hash    FILE       # canonical hash (hex)
-python3 seed/detsim_seed.py show    FILE       # canonical text
-python3 seed/detsim_seed.py diff    A B        # multiset +/- canonical lines
-python3 seed/detsim_seed.py mutate  FILE --rng N [--out FILE]
-python3 seed/detsim_seed.py frombytes HEX      # legacy 16-byte plan -> seed file
-python3 seed/detsim_seed.py json    FILE
-```
-
-or through the CLI wrapper:
-
-```sh
 wb seed new --seed 7 --disk-errno EIO@10,15,count=1 --clock-jump 5000@1 --out fault.seed
 wb seed show fault.seed
 wb seed hash fault.seed
 wb seed check fault.seed
 wb seed diff a.seed b.seed
 wb seed mutate a.seed --rng 3 --out b.seed
+wb seed frombytes HEX          # legacy 16-byte plan -> seed file
 ```
+
+(Reference twin: `python3 seed/detsim_seed.py hash|show|diff|mutate|frombytes|json FILE`.)
 
 Backward compatibility: the legacy flags (`--disk-errno`, `--net-loss`, `--net-delay`,
 `--clock-jump`, `--fault-at`) are converted into equivalent events by the tracer, and

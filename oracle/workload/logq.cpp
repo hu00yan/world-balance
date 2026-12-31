@@ -14,7 +14,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../src/inv.h"
+#include "../src/inv.hpp"
 
 #define NC 8
 #define REC 5

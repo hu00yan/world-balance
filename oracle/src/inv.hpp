@@ -17,10 +17,9 @@
  * cannot be read (e.g. injected I/O fault); that check is then skipped, not
  * reported as a violation.
  */
-#ifndef INV_H
-#define INV_H
-#include <stddef.h>
-#include <stdint.h>
+#pragma once
+#include <cstddef>
+#include <cstdint>
 
 enum {
     INV_ATOMICITY = 0,
@@ -38,13 +37,13 @@ enum {
     INV_F_RECOVER = 2  /* successful recover may shrink the monotone size */
 };
 
-typedef struct inv_env {
+struct inv_env {
     void *ctx;
     uint32_t (*sig)(void *ctx);          /* committed in-memory state signature */
     uint32_t (*durable_sig)(void *ctx);  /* replay durable log -> state sig, or INV_UNREADABLE */
     size_t   (*size)(void *ctx);         /* monotone size (journal length) */
     int      (*recover)(void *ctx);      /* run recovery procedure; rc < 0 = failed */
-} inv_env;
+};
 
 void inv_init(const inv_env *env);
 void inv_op_begin(const char *op, int type);
@@ -54,4 +53,3 @@ void inv_recover_done(int rc);
 void inv_summary(void);
 unsigned long inv_checks(int kind);
 unsigned long inv_violations(int kind);
-#endif

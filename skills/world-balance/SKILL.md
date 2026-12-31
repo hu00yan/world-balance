@@ -20,7 +20,8 @@ on any OS.
 ## Prerequisites
 
 - Linux x86_64 machine (the tracer uses ptrace and x86_64 syscall numbers).
-- `python3` (>= 3.8), `make`.
+- `make` (no python needed: `wb`, the seed parser, the coverage loop and the scan are one
+  C++23 binary built with FTLC).
 - **FTLC** compiler (Tenghu's projects build with FTLC only; no gcc/clang). Check with
   `command -v ftlc || ls ~/ftlc`. If missing, install the release binary:
   ```sh
@@ -42,14 +43,17 @@ cd /path/to/world-balance
 ./wb install --into /path/to/your/repo --with-skill --with-ci
 ```
 
-This copies the whole tool to `your-repo/tools/world-balance/`, installs the skill at
+This copies the whole tool to `your-repo/tools/world-balance/`, builds it with FTLC (so
+`tools/world-balance/wb` exists right away), installs the skill at
 `your-repo/.agents/skills/world-balance/SKILL.md`, and the CI template at
-`your-repo/.github/workflows/world-balance.yml`.
+`your-repo/.github/workflows/world-balance.yml`. If you cloned world-balance instead, build
+it with `make -C tools/world-balance` first (FTLC is the only compiler).
 
 Or clone it directly (repo is `hu00yan/world-balance`, private):
 
 ```sh
 git clone https://github.com/hu00yan/world-balance /path/to/your/repo/tools/world-balance
+make -C /path/to/your/repo/tools/world-balance        # FTLC build -> tools/world-balance/wb
 ```
 
 From now on, inside your repo:
@@ -151,14 +155,14 @@ not). To show the clean workload is quiet:
   --forbid atomicity,durability,recovery_consistency,monotonicity,idempotence
 ```
 
-**Attach the oracle to your own C workload** (FTLC-compiled, single .c + `inv.c`):
+**Attach the oracle to your own C++ workload** (FTLC-compiled, one .cpp + `inv.cpp`):
 
-1. Copy `tools/world-balance/oracle/src/inv.h` and `inv.c` next to your code (or `#include`
-   them by path).
+1. Copy `tools/world-balance/oracle/src/inv.hpp` and `inv.cpp` next to your code (or
+   `#include` them by path).
 2. Fill the callback struct and instrument operations:
 
-```c
-#include "inv.h"
+```cpp
+#include "inv.hpp"
 static uint32_t my_sig(void *ctx)         { return state_signature(ctx); }
 static uint32_t my_durable(void *ctx)     { return replay_journal(ctx); } /* INV_UNREADABLE on read error */
 static size_t   my_size(void *ctx)        { return journal_len(ctx); }
@@ -176,7 +180,7 @@ int main(void) {
 }
 ```
 
-3. Build with FTLC: `ftlc -O2 -o your-workload your_workload.c .../oracle/src/inv.c`
+3. Build with FTLC: `ftlc -std=gnu++23 -O2 -o your-workload your_workload.cpp .../oracle/src/inv.cpp`
 4. Run under a seed:
    ```sh
    ./tools/world-balance/wb oracle --bin ./your-workload --ops your_input.seed \
@@ -194,8 +198,7 @@ compact/recover), `idempotence` (second recover changes nothing).
 - `RESULT: FAIL — expected invariant(s) did not fire` → try another seed:
   `wb seed new --seed 1 --disk-errno EIO@10,15 --out .wb/fault.seed`, or run without
   `--expect` to see which invariants fire, or scan many random plans:
-  `python3 tools/world-balance/oracle/src/scan.py --bin ./your-workload --ops your_input.seed --n 150 --rng 7 --out scan.json`
-  (needs `WB_TRACESAMPLE` default: `tools/world-balance/harness/bin/tracesample`).
+  `./tools/world-balance/wb scan --bin ./your-workload --ops your_input.seed --n 150 --rng 7 --out scan.json`.
 - `INVARIANT <kind> ...` lines in `--print-output` name the operation and key.
 
 ## Step 3 — coverage loop
@@ -223,7 +226,7 @@ to `covloop/run_plan/seeds/viol_<arm>_rep<N>.seed` — replay one with:
 
 To point the loop at your own workload, it must print `COV id:count,...` on stdout, a
 `RESULT hash=<16hex> used=<n> violations=<n>` line, and (optionally) `INVARIANT <kind>`
-lines — see `covloop/workload/kvd3.c` for the pattern. Then:
+lines — see `covloop/workload/kvd3.cpp` for the pattern. Then:
 `wb covloop --target ./your-bin --ops your-input.seed --iters 300 --reps 1`.
 
 **If it fails, look at:**
@@ -238,7 +241,8 @@ lines — see `covloop/workload/kvd3.c` for the pattern. Then:
 Actions workflow that:
 
 1. downloads FTLC (checksum-verified),
-2. runs `wb doctor --build`,
+2. builds the C++23 wb binary + harness + workloads (`make -C tools/world-balance all`) and
+   runs `wb doctor --build`,
 3. runs `wb run --seed 7 -- <target>` (deterministic regression),
 4. runs `wb oracle ... --expect atomicity` and a clean `--forbid` check,
 5. runs a short `wb covloop --iters 100 --reps 1`.
@@ -275,6 +279,7 @@ one-command installs:
 | `wb run [--seed N \| --seedfile F] [--repeat K] [--cwd DIR] [--trace-dir DIR] -- CMD…` | run CMD K times under the tracer, compare traces |
 | `wb diff A B [--first] [--ignore-pid]` | first divergence between two traces |
 | `wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K] [--print-output]` | run under a fault plan and report invariants |
+| `wb scan --bin BIN [--ops FILE] [--n N] [--rng N] [--out FILE]` | random fault-plan scan, tallies invariant hits |
 | `wb covloop [--iters N] [--reps N] [--arms covbh,blind] [--target BIN] [--ops FILE]` | coverage-guided seed loop |
 | `wb install --into REPO [--with-skill] [--with-ci] [--force]` | vendor into another repo |
 

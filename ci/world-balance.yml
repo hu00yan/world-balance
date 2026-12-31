@@ -33,9 +33,10 @@ jobs:
           chmod +x "$HOME/ftlc"
           "$HOME/ftlc" --version
 
-      - name: Build world-balance (harness + oracle + covloop, FTLC only)
+      - name: Build world-balance (C++23 wb + harness + oracle + covloop, FTLC only)
         run: |
           set -euo pipefail
+          make -C tools/world-balance all FTLC="$HOME/ftlc"
           $WB doctor --build
           $WB doctor
 
