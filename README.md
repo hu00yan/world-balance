@@ -13,24 +13,85 @@ Everything here is the productized result of the `detsim` swarm (lanes A, A3, B/
 FORM, G/G2, H2, harness, eBPF) — every piece below carries the measurement that proved it
 and the command that reproduces it.
 
-## What you get in 60 seconds
+## 60-second quickstart
+
+Prerequisites: Linux x86_64 (the userspace tracer), `make`, FTLC (`ftlc` on PATH or
+`~/ftlc`). Nothing else. arm64 (Apple Silicon) is the kernel-level route — see "arm64" below,
+`docs/arm64-parity.md` and `docs/arm64-port.md`.
 
 ```sh
-# 0. prerequisites: Linux x86_64 (userspace tracer), make, FTLC (https://rysana.com/ftlc/)
-#    arm64 (Apple Silicon): kernel-level route — see "arm64" below and docs/arm64-parity.md
-make                                        # builds the C++23 wb binary + harness + oracle + covloop (FTLC only)
-./wb doctor --build                         # checks + rebuilds any missing workload
-
-# 1. deterministic regression: same seed twice -> compare traces
-./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
-
-# 2. fault injection + invariant oracle
-./wb seed new --seed 1 --disk-errno EIO@10,15,count=1 --out .wb/fault.seed
-./wb oracle --bin oracle/bin/kvd2i_m0 --ops oracle/seeds/ops.seed --seedfile .wb/fault.seed --expect atomicity
-
-# 3. coverage-guided seed loop
-./wb covloop --iters 300 --reps 1 --arms covbh,blind
+git clone https://github.com/hu00yan/world-balance && cd world-balance
+./demo.sh
 ```
+
+`./demo.sh` builds with FTLC and runs the whole loop — build + `wb doctor`, same seed twice,
+inject a fault, oracle hit, coverage loop. Verbatim output on a clean checkout
+(egress-a, Linux 6.18 x86_64, FTLC 0.4.22, 2026-12-31; **1 s wall**):
+
+```text
+
+== [0/4] build with FTLC + doctor
+$ make -j8
+built wb + harness + oracle + covloop workloads (0s)
+$ ./wb doctor
+[OK  ] runtime                          C++23 / FTLC single binary
+[OK  ] platform                         Linux/x86_64
+[OK  ] ftlc                             /home/boxd/ftlc — ftlc 0.4.22 (x64-linux)
+[OK  ] harness binaries                 harness/bin/{tracesample,tracediff,target,...}
+[OK  ] oracle workload                  oracle/bin/kvd2i_m0
+[OK  ] covloop workload                 covloop/bin/kvd3
+[OK  ] ptrace trace self-test           MATCH events=27 hash=368eb4d3529d923e exit_A=0 exit_B=0
+[OK  ] qemu (optional, VM snapshot)     /usr/bin/qemu-system-x86_64 — QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); time travel needs the patched 8.2.2 build (qemu/snapshot-time-travel.md)
+[OK  ] kernel caps (advanced, optional) btf=no tracefs=no sched_ext=no kcov=no  — vDSO/RNG patches, sched_ext and eBPF need the kernel work in kernel/
+
+doctor: READY — run `wb run --seed 7 -- ./your-binary args`
+
+== [1/4] same seed twice -> identical trace
+$ ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
+seed   7  plan=0b05667c08e0cfc2  events=0
+outdir /home/boxd/world-balance/.wb/runs/run-20261231-155536
+rep1   exit=0   events=39   hash=4ad78059cf3542a5 events=39 exit=0
+rep2   exit=0   events=39   hash=4ad78059cf3542a5 events=39 exit=0
+diff  rep1 vs rep2: MATCH events=39 hash=4ad78059cf3542a5 exit_A=0 exit_B=0
+RESULT: MATCH
+
+== [2/4] inject a fault: EIO on disk ops at syscall seq 10
+$ ./wb seed new --seed 1 --disk-errno EIO@10,15,count=1 --out .wb/fault.seed
+.wb/fault.seed hash=4e07f78c37fbabb8
+$ ./wb seed show .wb/fault.seed
+seed=1
+disk.errno at=10 count=1 errno=5 ops=15
+
+== [3/4] oracle: kvd2i_m0 (buggy) must fire atomicity; logq (clean) must stay quiet
+$ ./wb oracle --bin oracle/bin/kvd2i_m0 --ops oracle/seeds/ops.seed --seedfile .wb/fault.seed --expect atomicity
+bin    oracle/bin/kvd2i_m0
+seed   1  plan=4e07f78c37fbabb8
+exit   0
+INVSTAT checks atomicity=1 durability=1 recovery_consistency=1 monotonicity=15 idempotence=1 fires atomicity=1 durability=1 recovery_consistency=0 monotonicity=0 idempotence=0
+fires atomicity=1 durability=1
+RESULT: PASS — expected invariant(s) fired: atomicity
+$ ./wb oracle --bin oracle/bin/logq --ops oracle/seeds/lq.seed --seed 1 --forbid atomicity,durability,recovery_consistency,monotonicity,idempotence
+bin    oracle/bin/logq
+seed   1  plan=0afea67c08db1dd4
+exit   0
+INVSTAT checks atomicity=0 durability=2 recovery_consistency=3 monotonicity=11 idempotence=3 fires atomicity=0 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+fires  none
+RESULT: PASS — no forbidden invariant fired
+
+== [4/4] coverage-guided seed loop, 100 iters x 2 arms
+$ ./wb covloop --iters 100 --reps 1 --arms covbh,blind --out .wb/results_seed.json
+[seed] init hash=5095a5745dece7e9: 24 cov ids, bh=10c40fc5bb694f2f, violations=0; deterministic rerun OK
+[seed] rep=0 arm=covbh  cov= 34 corpus= 14 behaviors=  14 viol=yes@21
+[seed] rep=0 arm=blind  cov= 37 corpus=  1 behaviors=   5 viol=yes@12
+wrote .wb/results_seed.json
+
+demo: OK in 1s
+```
+
+Re-record that transcript any time with `docs/record-quickstart.sh` (plain text, no
+asciinema); the checked-in copy is [`docs/quickstart-transcript.txt`](docs/quickstart-transcript.txt).
+The same commands by hand, plus the per-step reading of each result:
+[`skills/world-balance/SKILL.md`](skills/world-balance/SKILL.md).
 
 To put it in **your own repo** (vendors the tool, builds it with FTLC, and optionally installs
 the agent skill + CI workflow):
