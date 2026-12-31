@@ -94,3 +94,16 @@ RESULT: MATCH
 - `FTLC=<0.5.9> ./wb build` succeeds and `wb doctor` reports READY (the CI compiler version).
 - `formal`: `lake build` from this repo copy → `Build completed successfully (4 jobs)`
   (Lean 4 v4.36.0, no `sorry`).
+
+## QEMU snapshot / time travel addition (commit 82f7795)
+
+- `qemu/b/qemu-8.2.2-detsim-b.patch` + `qemu/snapshot-time-travel.md` added (lane B
+  measured `H_record == H0 == H1 == H2`, single vCPU, patched QEMU 8.2.2, `loadvm` after
+  QMP `stop`).
+- `wb doctor` now prints an informational QEMU line; on egress-a:
+  `[OK] qemu (optional, VM snapshot) /usr/bin/qemu-system-x86_64 — QEMU emulator version
+  8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); time travel needs the patched 8.2.2 build
+  (qemu/snapshot-time-travel.md)`. Patched build exists on egress-b at
+  `~/qemu-8.2.2/build/qemu-system-x86_64` (`QEMU emulator version 8.2.2`).
+- After the change the clean-room flow still passes: `wb doctor` → READY,
+  `wb run --seed 7 -- ./harness/bin/target transact data.bin 5` → `RESULT: MATCH`.
