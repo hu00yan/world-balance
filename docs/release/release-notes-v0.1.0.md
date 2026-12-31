@@ -30,8 +30,10 @@ world-balance（别名 haschwalth）是 detsim 这轮实验的产品化：面向
   **0.62× 主机原生**（轻量栈 0.39×），对比 ptrace 46.5–52.4× / seccomp 23.4–26.9×。
   原最贵的 `fmod_ret ktime_get_real_seconds`（+0.70 µs/op）换成 syscall 边界 `__x64_sys_time`
   钩子。分层边界表见 `speed/LAYERS.md`。
-- **形式化**：Lean 4 模型（零 `sorry`，仅 `propext`/`Quot.sound`），证明同种子确定性、暂停/恢复
-  可组合、回滚不泄漏、fork 分支互不污染，并带两个反例。
+- **形式化**：Lean 4 零 `sorry` 证明：效应语义（同种子确定性、暂停/恢复可组合、回滚不泄漏、
+  fork 分支互不污染，带两个反例）+ **detsim-seed v1 解析/规范化/FNV-1a 哈希**（C=Python，
+  200/200 语料一致）+ **5 个 oracle 不变量**（checker ↔ 不变量，每个突变类有触发见证）；
+  `make formal` 一键跑（`lake build` + 公理审计 + 见证 + 差分），`.github/workflows/formal.yml` 为 CI 门。
 - **Agent 工具链**：`skills/world-balance/SKILL.md`、`ci/world-balance.yml`（GitHub Actions：
   FTLC 下载 → 构建 → 回归 → oracle → covloop）、`wb install --into REPO --with-skill --with-ci`。
 
@@ -102,9 +104,11 @@ FTLC** (CLI, seed parser, oracle library, coverage loop, scan); only kernel-ABI 
   46.5–52.4× and seccomp 23.4–26.9×. The expensive `fmod_ret ktime_get_real_seconds`
   (+0.70 µs/op) is replaced by a syscall-boundary `__x64_sys_time` hook. Layer boundary in
   `speed/LAYERS.md`.
-- **Formal model**: Lean 4, zero `sorry`, only `propext`/`Quot.sound`: same-seed determinism,
-  suspend/resume composability, rollback without leaks, fork-branch independence, plus two
-  bug witnesses.
+- **Formal model**: Lean 4, zero `sorry`: effect semantics (same-seed determinism,
+  suspend/resume, rollback without leaks, fork-branch independence, two bug witnesses) +
+  **detsim-seed v1 parser/hash proofs** (C = Python, 200/200 corpus) + **five oracle
+  invariants** (checker ↔ invariant, a firing witness per mutant) — `make formal`
+  (`lake build` + axiom audit + witnesses + differential), CI gate `.github/workflows/formal.yml`.
 - **Agent toolchain**: `skills/world-balance/SKILL.md`, `ci/world-balance.yml` (FTLC
   download → build → regression → oracle → covloop), `wb install --into REPO
   --with-skill --with-ci`.

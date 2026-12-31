@@ -252,6 +252,24 @@ Edit the two example commands (`wb run ... -- ./harness/bin/target ...` and the 
 lines) to point at **your** binary and input. CI can only run the userspace part; kernel
 patches, eBPF/sched_ext and QEMU/KVM boot tests stay out of hosted CI (see README).
 
+## Step 4.5 — formal gate (Lean 4, runs in CI)
+
+The repo ships machine-checked proofs for three things: the deterministic effect semantics
+(`formal/Detsim.lean`: same-seed determinism, suspend/resume, rollback without leaks,
+fork-branch independence), the **detsim-seed v1 parser/canonicaliser/FNV-1a hash**
+(`formal/Seed.lean`, proved equal to the Python twin), and the **five oracle invariants**
+(`formal/Oracle.lean`, each checker proved iff its invariant + a firing witness per mutant).
+Run the whole gate with:
+
+```sh
+make formal                    # = cd formal && bash verify.sh
+```
+
+It fails on any ``sorryAx``, false witness, or Lean↔Python hash/canonical mismatch
+(`diff_seed_hash: 200 agree, 0 mismatch` on the current corpus). The dedicated workflow is
+`.github/workflows/formal.yml` (installs elan, the pinned toolchain, runs `verify.sh`).
+The invariant ↔ `inv.cpp` mapping is `docs/oracle-invariants.md`.
+
 ## Step 5 — advanced (kernel-level determinism, manual)
 
 These need a box with QEMU/KVM and a Linux 6.12.99 tree; they are documented recipes, not
@@ -267,7 +285,8 @@ one-command installs:
 - `tools/world-balance/qemu/b/qemu-8.2.2-detsim-b.patch` — the two QEMU patches.
 - `tools/world-balance/qemu/devices.md` — device determinism (timers/block/net/serial/kbd)
   and the `sleep=off` + `rr=record` input-drop trap.
-- `tools/world-balance/formal/README.md` — Lean 4 model (`lake build`).
+- `tools/world-balance/formal/README.md` — Lean 4 model, seed/hash + oracle invariant proofs,
+  `make formal` (`lake build` + axiom audit + witnesses + differential).
 
 ## Command cheat sheet
 
