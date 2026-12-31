@@ -106,3 +106,13 @@ clock.jump at=1 ms=5000
 (LOG `ABABABABABAB` vs round-robin `AAAAAABBBBBB`).
 
 See `seed/REPORT.md` for the original measurements and the full C/Python hash check.
+
+## Formal contract
+
+The parser, canonicalisation and FNV-1a hash above are formalised in Lean 4
+(`formal/Seed.lean`): termination, token/buffer bounds, sort agreement between
+the Python `sorted()` and the C insertion sort, and C-chunked = Python
+single-buffer FNV-1a (`seedHashC_eq`). `formal/SeedMain.lean` builds
+`seedhash`, and `formal/diff_seed_hash.py` cross-checks it against
+`seed/detsim_seed.py` (200/200 on the repo corpus + fuzz + legacy plans).
+Run `make formal` from the repo root.

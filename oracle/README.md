@@ -132,6 +132,13 @@ Individual step:
 python3 src/scan.py --bin ./kvd2i_m0 --ops ops.seed --n 150 --rng 7 --out scan_m0.json
 ```
 
+## 5b. Formal definitions
+
+The five invariants of `inv.c` are written as Lean predicates in
+`formal/Oracle.lean` (definitions, checker soundness/completeness, mutant
+witnesses, replay link); the line-by-line mapping to `inv.c` is in
+[`docs/oracle-invariants.md`](../docs/oracle-invariants.md).
+
 ## 6. What this does / does not give
 
 Does:

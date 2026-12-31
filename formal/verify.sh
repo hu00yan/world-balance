@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Machine-check every formal artefact in formal/ and the Python differential.
+# Fails (non-zero) on any build error, any `sorryAx`, a false witness, or a
+# hash/canonical-text mismatch between the Lean model and seed/detsim_seed.py.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+echo "== lake build (Detsim, Seed, Oracle, seedhash, oracle-verify)"
+lake build
+
+echo "== axiom audit (Axioms.lean)"
+audit=$(lake env lean Axioms.lean)
+echo "$audit"
+if echo "$audit" | grep -q "sorryAx"; then
+  echo "ERROR: a theorem depends on sorryAx" >&2
+  exit 1
+fi
+
+echo "== oracle invariant witnesses"
+./.lake/build/bin/oracle-verify
+
+echo "== differential hash check: Lean vs Python"
+python3 diff_seed_hash.py
+
+echo "verify: ALL OK"

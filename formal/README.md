@@ -61,3 +61,73 @@ cd ~/.capy/artifacts/captain-captain/handoffs/detsim/FORM
 lake build                 # compiles Detsim.lean (Lean 4 v4.36.0, offline, no mathlib)
 lake env lean Axioms.lean  # axiom audit: no sorryAx, only propext / Quot.sound
 ```
+
+---
+
+# Seed: parser, canonicaliser and hash contract (Lean 4)
+
+Added 2026-12-31. `Seed.lean` formalises the detsim-seed v1 front end shared
+by `seed/detsim_seed.py` (Python) and `harness/src/detsim_ptrace.c` /
+`detsim_trace.h` (C). Everything is proved against the Lean kernel (no
+`sorry`; axioms are Lean's standard `propext`, `Quot.sound`,
+`Classical.choice` — see `Axioms.lean`).
+
+| theorem | statement (informal) |
+|---|---|
+| `fnv1a_toNat` | **hash = Python formula**: the `UInt64` (C `unsigned long long`) FNV-1a fold equals the Python `((h ^ b) * PRIME) & MASK64` `Nat` computation |
+| `fnv_chunks_eq` | **chunked = whole**: hashing header/line/newline as separate chunks (C) equals hashing their concatenation (Python) |
+| `cSort_eq_pySort` | **sort agreement**: the C insertion sort over `(at, canon line)` returns the same order as Python `sorted()` (`mergeSort`) — same canonical text in both twins |
+| `pyCanon_perm` | **order independence**: permuting the events does not change the canonical order (hence not the hash) |
+| `seedHashC_eq` | **C hash = Python hash**: the C chunked hash equals the Python single-buffer hash over the canonical text |
+| `parseLines_total` | **parsing terminates**: `parseLines` is structural recursion on the line list, total for every input |
+| `tokenAt_some_lt` | **no out-of-bounds token read**: any token returned by the guarded lookup exists in the token list |
+| `cTokensOf_len`, `cParse_events_len` | **C buffer contracts**: at most 16 tokens per line (`char *tok[16]`) and at most 128 events (`DS_MAX_PLAN = 128`) |
+| `snprintfWrite_lt`, `canonLine_fits_160` | **line buffer fits**: `snprintf` truncation is bounded by `cap`; for in-range fields (op ≤ 39, value ≤ 63, decimal fields ≤ 20 chars) the 160-byte canonical line is never truncated |
+
+**Executable bridge.** `SeedMain.lean` builds `seedhash hash|show FILE` from
+the same Lean model. `diff_seed_hash.py` compares it against
+`seed/detsim_seed.py` (both canonical text and hash) on every text seed in
+the repo plus 150 mutated and 40 legacy `frombytes` seeds — currently
+**200 agree, 0 mismatch**.
+
+**Caveats.** The C twin's canonical line writers are modelled by the shared
+`Event.canonLine` function (both are `snprintf` with the same format string);
+the C side of that equality is covered by the differential test in the
+harness (`harness/tests/sanity.sh` test 7/7c) rather than by a C-level proof.
+Negative numeric fields are outside the seed contract (`parseNum?` returns
+`none`). The default seed when no `seed=` is present is `0` in both
+implementations (the one exception is the `SPEC.md` text saying 1 — the code
+in both twins is authoritative).
+
+# Oracle: five invariants formalised (Lean 4)
+
+Added 2026-12-31. `Oracle.lean` defines the five invariants of
+`oracle/src/inv.c` as predicates on `(before, action, after)` observations
+(`Atomicity`, `Durability`, `RecoveryConsistency`, `Monotonicity`,
+`Idempotence`), defines the Boolean checker each compiles to
+(`check*`), and proves `check* = true ↔ invariant` for each
+(`checkAtomicity_iff`, `checkDurability_iff`,
+`checkRecoveryConsistency_iff`, `checkMonotonicity_iff`,
+`checkIdempotence_iff`). `witnesses_all` proves one firing witness per
+mutant class plus a clean pass, so none of the definitions is vacuous.
+`replay_matches_live`, `recovery_deterministic` and
+`recoverByReplay_idempotent` link recovery/durability to the deterministic
+replay semantics in `Detsim.lean`. The invariant ↔ `inv.c` line-by-line
+mapping is in [`docs/oracle-invariants.md`](../docs/oracle-invariants.md).
+
+# Verify / CI
+
+```sh
+make formal                    # repo root
+cd formal && bash verify.sh    # or directly
+```
+
+`verify.sh` runs `lake build` (all three libraries + `seedhash` +
+`oracle-verify`), prints the axiom audit and fails on `sorryAx`, runs the
+oracle witnesses, and runs the Lean↔Python differential. The GitHub Actions
+workflow `.github/workflows/formal.yml` runs the same script on every push
+and pull request with the pinned toolchain from `lean-toolchain`.
+
+Files added: `Seed.lean`, `SeedMain.lean`, `Oracle.lean`, `OracleMain.lean`,
+`diff_seed_hash.py`, `verify.sh`; `lakefile.toml` builds `Detsim`, `Seed`,
+`Oracle`, `seedhash`, `oracle-verify`.
