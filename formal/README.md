@@ -131,3 +131,43 @@ and pull request with the pinned toolchain from `lean-toolchain`.
 Files added: `Seed.lean`, `SeedMain.lean`, `Oracle.lean`, `OracleMain.lean`,
 `diff_seed_hash.py`, `verify.sh`; `lakefile.toml` builds `Detsim`, `Seed`,
 `Oracle`, `seedhash`, `oracle-verify`.
+
+---
+
+# Interface contracts: clock / random / scheduler (Lean 4)
+
+Added 2026-12-31. For every nondeterministic API world-balance replaces,
+`Clock.lean`, `Rand.lean` and `Sched.lean` state a **semantic contract**, prove
+the substitute implementation satisfies it, and prove the real implementation
+(modelled as an arbitrary oracle satisfying the same contract) is
+interchangeable at contract level:
+
+- **`Clock.lean`** — `ClockContract` (valid timespec, per-id monotone, step
+  bound, granularity, epoch floor, realtime ≥ monotonic);
+  `vclock_contract` proves the virtual clock (`vclock seed n =
+  1700000000 + (seed*1e6+n)/1000` s, `…%1000 * 1e6` ns; `vtime` hook) meets
+  it with `epoch=1700000000, gran=maxStep=1ms`; `vclock_valid`,
+  `vclock_strictMono`, `vclock_step_exact`, `vclock_granularity`,
+  `vclock_epoch`, `vtime_eq_vclock_sec`, `real_and_virtual_same_contract`.
+- **`Rand.lean`** — `RandContract` (length exactly `len`, deterministic
+  replay) plus `ObserverAdmissible` (every word of the right length is
+  admissible — values arbitrary for the observer); `fill_length` proves the
+  per-task SplitMix64 fill returns exactly `len` bytes for every length;
+  `fill_ctr_strict` counter freshness; `vrand_contract`; repeats allowed.
+- **`Sched.lean`** — FIFO model: `enqueue_mem` / `dispatch_preserves_pending`
+  (no lost wakeup), `fifo_no_starvation` / `fifo_position_dispatched` (every
+  runnable task scheduled; position `k` runs at tick `k+1`),
+  `fifo_enqueue_order` / `fifo_seed_independent` / `fifo_deterministic`
+  (same seed → same order; FIFO order = enqueue order).
+
+Differential test: `diff/probe.c` (FTLC-built) runs a fixed real-API call
+sequence (clock_gettime monotonic/realtime, time, getrandom/getentropy lengths
+1..33, 4-thread liveness) and prints JSON; `ContractSim.lean` (`contractsim`)
+emits the same schema from the Lean models; `diff/semantic_diff.py` checks both
+arms against the contracts and compares the observable semantics. `verify.sh`
+runs it after the Lean build.
+
+Mapping to source: `kernel/a4/src/detsim_eff.c` (clock/time hook),
+`kernel/a3/src/apply_rng_patch.py` (SplitMix64 per-task stream),
+`kernel/a2/src/detsched.bpf.c` + `kernel/laneA/src/fifo.bpf.c` (FIFO). Full
+contract tables and gaps: [`docs/interface-contracts.md`](../docs/interface-contracts.md).

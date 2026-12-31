@@ -1,6 +1,9 @@
 import Detsim
 import Seed
 import Oracle
+import Clock
+import Rand
+import Sched
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -37,3 +40,25 @@ import Oracle
 #print axioms DetsimOracle.recovery_deterministic
 #print axioms DetsimOracle.replay_matches_live
 #print axioms DetsimOracle.recoverByReplay_idempotent
+
+-- interface semantic contracts (Clock.lean / Rand.lean / Sched.lean)
+#print axioms DetsimClock.vclock_valid
+#print axioms DetsimClock.vclock_strictMono
+#print axioms DetsimClock.vclock_step_exact
+#print axioms DetsimClock.vclock_granularity
+#print axioms DetsimClock.vclock_epoch
+#print axioms DetsimClock.vtime_eq_vclock_sec
+#print axioms DetsimClock.vclock_contract
+#print axioms DetsimClock.real_and_virtual_same_contract
+#print axioms DetsimRand.fill_length
+#print axioms DetsimRand.fill_ctr_strict
+#print axioms DetsimRand.vrand_contract
+#print axioms DetsimRand.vrand_observer_admissible
+#print axioms DetsimRand.real_and_virtual_same_contract
+#print axioms DetsimSched.enqueue_mem
+#print axioms DetsimSched.dispatch_preserves_pending
+#print axioms DetsimSched.fifo_no_starvation
+#print axioms DetsimSched.fifo_position_dispatched
+#print axioms DetsimSched.fifo_enqueue_order
+#print axioms DetsimSched.fifo_seed_independent
+#print axioms DetsimSched.fifo_deterministic

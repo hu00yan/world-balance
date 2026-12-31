@@ -29,6 +29,20 @@ jobs:
         working-directory: formal
         run: elan toolchain install "$(cat lean-toolchain)"
 
+      - name: Install FTLC (for the real-kernel differential probe)
+        run: |
+          set -euo pipefail
+          VER=$(curl -fsSL --retry 5 --retry-delay 3 https://rysana.com/ftlc/latest.txt | tr -d '\r\n')
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/checksums.txt \
+            "https://rysana.com/ftlc/releases/$VER/checksums.txt"
+          WANT=$(awk '$2 == "ftlc-x64-linux" {print $1}' /tmp/checksums.txt)
+          test -n "$WANT"
+          curl -fsSL --retry 5 --retry-delay 3 -o "$HOME/ftlc" \
+            "https://rysana.com/ftlc/releases/$VER/ftlc-x64-linux"
+          echo "$WANT  $HOME/ftlc" | sha256sum -c -
+          chmod +x "$HOME/ftlc"
+          "$HOME/ftlc" --version
+
       - name: Verify proofs (lake build + axiom audit + witnesses + Python differential)
         working-directory: formal
         run: bash verify.sh

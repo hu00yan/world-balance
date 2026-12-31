@@ -22,4 +22,7 @@ echo "== oracle invariant witnesses"
 echo "== differential hash check: Lean vs Python"
 python3 diff_seed_hash.py
 
+echo "== differential semantics: real kernel vs virtual component"
+python3 diff/semantic_diff.py
+
 echo "verify: ALL OK"
