@@ -17,34 +17,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install FTLC (pinned release, checksum-verified)
+      - name: Install FTLC (pinned release, checksum-verified; asset picked by runner arch)
         run: |
           set -euo pipefail
           VER=$(curl -fsSL --retry 5 --retry-delay 3 https://rysana.com/ftlc/latest.txt | tr -d '\r\n')
           echo "ftlc latest: $VER"
           curl -fsSL --retry 5 --retry-delay 3 -o /tmp/checksums.txt \
             "https://rysana.com/ftlc/releases/$VER/checksums.txt"
-          WANT=$(awk '$2 == "ftlc-x64-linux" {print $1}' /tmp/checksums.txt)
+          case "$(uname -m)" in
+            x86_64)         ASSET=ftlc-x64-linux ;;
+            aarch64|arm64)  ASSET=ftlc-a64-linux ;;
+            *) echo "unsupported runner arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          WANT=$(awk -v a="$ASSET" '$2 == a {print $1}' /tmp/checksums.txt)
           test -n "$WANT"
           curl -fsSL --retry 5 --retry-delay 3 -o "$HOME/ftlc" \
-            "https://rysana.com/ftlc/releases/$VER/ftlc-x64-linux"
+            "https://rysana.com/ftlc/releases/$VER/$ASSET"
           echo "$WANT  $HOME/ftlc" | sha256sum -c -
           chmod +x "$HOME/ftlc"
           "$HOME/ftlc" --version
 
+      # The ptrace tracer steps below (wb run/oracle/covloop) are Linux x86_64 only; on
+      # arm64 runners wb still builds and the seed tooling works, so those are gated.
       - name: Build world-balance (C++23 wb + harness + oracle + covloop, FTLC only)
         run: |
           set -euo pipefail
           make all FTLC="$HOME/ftlc"
-          $WB doctor --build
-          $WB doctor
+          if [ "$(uname -m)" = "x86_64" ]; then
+            $WB doctor --build
+            $WB doctor
+          else
+            echo "arm64: wb built; the ptrace tracer steps are x86_64-only (arm64 determinism: kernel/arm64, docs/arm64-port.md)"
+          fi
 
       - name: Deterministic regression — same seed twice must MATCH
+        if: runner.arch == 'X64'
         run: |
           set -euo pipefail
           $WB run --seed 7 -- ./harness/bin/target transact data.bin 5
 
       - name: Fault injection + invariant oracle (known-buggy workload must fire atomicity)
+        if: runner.arch == 'X64'
         run: |
           set -euo pipefail
           mkdir -p .wb
@@ -54,6 +67,7 @@ jobs:
             --seedfile .wb/fault.seed --expect atomicity
 
       - name: Clean workload must not fire any invariant
+        if: runner.arch == 'X64'
         run: |
           set -euo pipefail
           $WB oracle --bin oracle/bin/logq \
@@ -61,6 +75,7 @@ jobs:
             --forbid atomicity,durability,recovery_consistency,monotonicity,idempotence
 
       - name: Coverage loop smoke (coverage-guided + blind baseline)
+        if: runner.arch == 'X64'
         run: |
           set -euo pipefail
           $WB covloop --iters 100 --reps 1 --arms covbh,blind \
