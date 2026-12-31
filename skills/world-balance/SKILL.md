@@ -36,10 +36,11 @@ on any OS.
 
 ## Step 0 — put world-balance into your repo
 
-If you have the world-balance checkout locally:
+If you have the world-balance checkout locally (build it once with FTLC first):
 
 ```sh
 cd /path/to/world-balance
+make                                    # builds the C++23 wb binary (FTLC only)
 ./wb install --into /path/to/your/repo --with-skill --with-ci
 ```
 
