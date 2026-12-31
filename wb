@@ -165,6 +165,26 @@ def cmd_doctor(args):
         shutil.rmtree(td, ignore_errors=True)
     add("ptrace trace self-test", trace_ok, trace_detail)
 
+    qemu = None
+    for cand in (os.environ.get("WB_QEMU"), shutil.which("qemu-system-x86_64"),
+                 os.path.expanduser("~/qemu-8.2.2/build/qemu-system-x86_64")):
+        if cand and os.path.isfile(cand) and os.access(cand, os.X_OK):
+            qemu = cand
+            break
+    if qemu:
+        try:
+            qv = out_of(run([qemu, "--version"], timeout=10)).strip().splitlines()
+            qv = qv[0] if qv else "unknown version"
+        except Exception as e:
+            qv = "version error: %s" % e
+        add("qemu (optional, VM snapshot)", True,
+            "%s — %s; time travel needs the patched 8.2.2 build (qemu/snapshot-time-travel.md)"
+            % (qemu, qv), fatal=False)
+    else:
+        add("qemu (optional, VM snapshot)", False,
+            "not found — only needed for VM snapshot/time-travel (qemu/snapshot-time-travel.md)",
+            fatal=False)
+
     caps = kernel_caps()
     caps_detail = " ".join("%s=%s" % (k, "yes" if v else "no") for k, v in caps.items())
     add("kernel caps (advanced, optional)", True,

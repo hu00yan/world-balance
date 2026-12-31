@@ -21,14 +21,20 @@ QEMU 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20) · guest kernel：Alpine `vmlinuz-vir
    （egress-a `e9510352…`、egress-b `d4d681b8…`，两台机器配置一致、hash 不同是因为机器不同——同机复核 3/3）。
    要 `-drive file=disk.qcow2,…` + `blkreplay` 给 vmstate 落盘，否则 record 直接报
    `no block device can store vmstate for snapshot`。
-3. **实验 3（中途 savevm → loadvm 分支）在 QEMU 8.2.2 上做不成**：record 和 replay 两个模式下
-   `savevm` 都被拒：`Record/replay does not allow making snapshot right now. Try once more later.`
-   查了 8.2.2 源码：`replay_can_snapshot() = (replay_mode == NONE) || !replay_has_events()`，
-   而 `replay_has_events()` 检查异步事件队列 `events_list` 是否为空；我们的所有采样点队列都非空。
-   replay 模式 60 次 stop/cont 重试、record 模式 20 次带停顿重试都失败。
-   **起点快照 `rrsnapshot=init` 是好的**（record 时建、replay 时载入，完整跑通）。
-   结论：QEMU 8.2 的「随时快照/分支」在 replay 下是半成品；要么修 QEMU（把
-   `replay_has_events()` 这一条放宽 / flush），要么换 QEMU ≥9 / dhyve。
+3. **实验 3（中途 savevm → loadvm 分支）：原版 QEMU 8.2.2 拒绝，自己打 2 个补丁后通过**。
+   - 原版：record/replay 里 `savevm` 均被拒 `Record/replay does not allow making snapshot right now`；
+     源码 `replay_can_snapshot() = mode==NONE || !replay_has_events()`（异步事件队列恒非空）。
+   - 补丁 1（`replay/replay-snapshot.c`）：replay 模式下直接允许快照——replay 位置本来就在 vmstate 里
+     （`ReplayState.file_offset/current_icount/...`，`replay_pre_save` 记 `ftell(replay_file)`，
+     `replay_post_load` 里 `fseek` + `replay_fetch_data_kind()`）。
+   - 补丁 2（`hw/i386/kvmvapic.c`）：replay 模式下 `vapic_enable_tpr_reporting()` 里
+     `run_on_cpu()` 会和 vCPU 线程的 `replay_mutex_lock()` 死锁（gdb 栈已抓），
+     改成 replay 模式下跳过（TCG 不用 KVM vapic）。
+   - 结果（egress-b，自编 QEMU 8.2.2，`exp3h.py`）：record 中途 QMP `stop` → `savevm s1` 成功；
+     cont 跑到结束得 H0；`stop` + `loadvm s1` + cont 得 H1、再一次 H2：
+     **H_record == H0 == H1 == H2 = `74b13db4c8bb98…`**，连跑两次结果相同。
+   - 注意：`loadvm` 必须在 `QMP stop` 之后发（`run_on_cpu` 类工作要 vCPU 停着才能处理完）。
+   - 没有块设备时仍要 orphan qcow2 盘 `-drive file=disk3.qcow2,if=none,id=rr` 存 vmstate。
 4. **实验 4 SMP 摸底（预期被拒的确认 + 额外发现）**：
    - `-smp 2` + `rr=record` → `Record/replay: Record/replay feature is not supported for 'smp'`（硬拒）。
    - `-accel tcg,thread=multi` + `-icount`（有无 rr 都一样）→ `No MTTCG when icount is enabled`。
@@ -134,7 +140,9 @@ SMP=2 runqemu $DRV -icount shift=10,sleep=off,align=off,rr=record,rrfile=r4.log,
 
 ---
 
-## 4. 实验 3：savevm/loadvm 分支（未通过，原因已定位）
+## 4. 实验 3：savevm/loadvm 分支（原版失败 → 打补丁后通过）
+
+### 4.1 原版 8.2.2 的失败与定位
 
 尝试了三条路（`exp3.py / exp3b.py / exp3c.py / exp3d.py / exp3e.py`，都在 handoff 里）：
 1. replay 中途：`QMP stop` → `savevm s1`：`Error: Record/replay does not allow making snapshot right now. Try once more later.`
@@ -155,11 +163,43 @@ bool replay_has_events(void) { return !QTAILQ_EMPTY(&events_list); }
 起点 `rrsnapshot=init` 走的是 `replay_vmstate_init()`（在执行开始前调用 `save_snapshot`），
 那时队列为空，所以能成。
 
-**影响与下一步**：这是 QEMU 8.2 的 replay 快照实现缺口（文档写可以在 replay 里 savevm，实际被
-`replay_has_events` 卡死；QEMU 自己的 avocado 测试用的是 gdb 停点 + `snapshot-save` QMP，未复现这里的环境）。
-可做的：升级 QEMU（9.x/10.x）重试；或在 QEMU 里把 `replay_can_snapshot()` 检查的时机挪到
-`replay_async_events()` 之后 / 先 `replay_flush_events()`；或改用 dhyve 的 Director。
-**「快照=状态+未决 effect」的语义不受此影响**（§7 的设计），受影响的只是 QEMU 8.2 这个实现。
+### 4.2 两个补丁 + 结果（自编 QEMU 8.2.2，egress-b）
+
+自编：`https://download.qemu.org/qemu-8.2.2.tar.xz` → `./configure --target-list=x86_64-softmmu
+--disable-docs --disable-tools --enable-debug --disable-werror` → `ninja -C build -j8`（~4 分钟，8 核）。
+
+补丁 1 — `replay/replay-snapshot.c`：
+```c
+bool replay_can_snapshot(void)
+{
+    if (replay_mode == REPLAY_MODE_PLAY) {
+        return true;          /* patched: replay position is in vmstate (file_offset etc.) */
+    }
+    return replay_mode == REPLAY_MODE_NONE || !replay_has_events();
+}
+```
+补丁 2 — `hw/i386/kvmvapic.c` `vapic_enable_tpr_reporting()`：replay 模式直接 return。
+原因（第一次跑补丁 1 后 loadvm 挂住，gdb 抓栈）：主线程（QMP `human-monitor-command` → `hmp_loadvm`
+→ `loadvm` → `vapic_post_load` → `vapic_enable_tpr_reporting` → `run_on_cpu`）等 `qemu_work_cond`，
+vCPU 线程 `rr_cpu_thread_fn` 卡在 `replay_mutex_lock()` → 互锁。TCG 下 vapic 的 TPR 报告本来也用不着。
+
+实验（`exp3h.py`，盘用 orphan qcow2 `-drive file=disk3.qcow2,if=none,id=rr`）：
+```
+RECORD H=74b13db4c8bb98178941b8ab8f5a905f76c308a974bea206b30f2e04183cde34
+SAVEVM OK attempt 0 ''
+BRANCH0 H=74b13db4c8bb98178941b8ab8f5a905f76c308a974bea206b30f2e04183cde34
+LOADVM: (ok)
+BRANCH1 H=74b13db4c8bb98178941b8ab8f5a905f76c308a974bea206b30f2e04183cde34
+LOADVM2: (ok)
+BRANCH2 H=74b13db4c8bb98178941b8ab8f5a905f76c308a974bea206b30f2e04183cde34
+VERDICT record==b0==b1==b2: True
+```
+连跑两次完全一致（同一 H）。做法：replay 跑到中途（看到 `PROBE_START` 后 sleep 0.3 s）QMP `stop` →
+`savevm s1`（首次即成功）→ `cont` 到结束得 H0 → `stop` → `loadvm s1` → `cont` 得 H1 →
+再 `stop` → `loadvm s1` → `cont` 得 H2。`loadvm` 要在 `stop` 之后发（否则 vCPU 一侧的 work 处理不完）。
+补丁文件：`qemu-8.2.2-detsim-b.patch`（handoff 同目录）。
+**「快照=状态+未决 effect」的语义**（§9）由此在 QEMU 上有了最小实现：快照存了 VM 状态 + replay 位置
+（file_offset + ReplayState），loadvm 后从该指令点重放。
 
 ---
 
@@ -320,7 +360,7 @@ timer 中断入口、PSCI yield hypercall），上层 effect 协议可以完全�
 |---|---|---|---|
 | 单 vCPU 同 seed 一致 | 15/15（修完配置） | 100 次复核（便宜，~8 分钟） | 0 |
 | record→replay 一致 | 3/3 两次机器 | 网络/块设备路径（filter-replay、guest 驱动写盘） | 1–2 天 |
-| 中途快照/分支 | **QEMU 8.2 拒绝**（`replay_can_snapshot` + 异步队列） | 升 QEMU 或 patch `replay_can_snapshot`/flush，或 dhyve Director | 0.5–2 天（打补丁） |
+| 中途快照/分支 | 原版拒；**2 个补丁后 record==b0==b1==b2 通过**（egress-b，自编 8.2.2） | 把补丁整理成正式 patch；验证多分支、加网络/块设备 | 0（已打通）→ 1 天整理 |
 | SMP 确定性 | 被拒 + icount-only 不一致 | RFC patch 或自研 | 2–6 人周（不定） |
 | 无指令计数的 effect 级确定性 | 未做 | guest 内核 paravirt effect 驱动 + vDSO 改写 + KVM 合作式调度 | 1–3 人周原型 |
 | 覆盖反馈 | 未测（QEMU `-plugin drcov/bbv` 现成） | 接 `-plugin drcov` | 0.5 天 |

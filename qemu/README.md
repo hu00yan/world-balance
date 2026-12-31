@@ -1,4 +1,12 @@
-# qemu — deterministic QEMU TCG configuration
+# qemu — deterministic QEMU TCG configuration + snapshot/time travel
+
+## Snapshot + time travel (single-vCPU, patched QEMU 8.2.2)
+
+With the two-patch QEMU build in `b/qemu-8.2.2-detsim-b.patch`, record/replay supports
+mid-run `savevm`/`loadvm`: `replay_can_snapshot()` returns true in PLAY mode, and the KVM
+vapic TPR report is skipped under replay. Measured: `H_record == H0 == H1 == H2`. It is
+single-vCPU only, needs QEMU built from source with the patch, and `loadvm` must be sent
+after QMP `stop`. Full build + QMP usage + caveats: [`snapshot-time-travel.md`](snapshot-time-travel.md).
 
 ## The one configuration that works
 
@@ -25,7 +33,8 @@ Measured on QEMU 8.2.2, single-vCPU Alpine guest (`b2/README.md`):
 Directories:
 
 - `b/` — lane B experiments (`exp*.py`, `exp*.sh`, `probe.go`): the first QEMU TCG
-  determinism probes (see `report.md`).
+  determinism probes and the snapshot/time-travel work (`exp3h.py`,
+  `qemu-8.2.2-detsim-b.patch`, see `report.md` §4).
 - `b2/` — lane B2: bench/matrix harness (`src/`), raw JSON results (`results/`), and the
   full write-up of the numbers above (`b2/README.md`).
 

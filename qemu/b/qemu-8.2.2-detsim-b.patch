@@ -1,0 +1,40 @@
+--- a/replay/replay-snapshot.c
++++ b/replay/replay-snapshot.c
+@@
+ bool replay_can_snapshot(void)
+ {
++    /* detsim B: allow snapshots during replay; the replay position is
++     * already part of the "replay" vmstate (file_offset, current_icount,
++     * instruction_count, data_kind, has_unread_data, ...).  replay_pre_save
++     * records ftell(replay_file); replay_post_load re-seeks and re-fetches
++     * the next event. */
++    if (replay_mode == REPLAY_MODE_PLAY) {
++        return true;
++    }
+     return replay_mode == REPLAY_MODE_NONE
+         || !replay_has_events();
+ }
+
+--- a/hw/i386/kvmvapic.c
++++ b/hw/i386/kvmvapic.c
+@@
+ static void vapic_enable_tpr_reporting(bool enable)
+ {
+     VAPICEnableTPRReporting info = {
+         .enable = enable,
+     };
+     CPUState *cs;
+     X86CPU *cpu;
+ 
++    /* detsim B: run_on_cpu() from a QMP command handled in the replay main
++     * loop deadlocks against replay_mutex_lock() in rr_cpu_thread_fn.
++     * TCG does not use the KVM vapic TPR reporting, so skip it. */
++    if (replay_mode != REPLAY_MODE_NONE) {
++        return;
++    }
+     CPU_FOREACH(cs) {
+         cpu = X86_CPU(cs);
+         info.apic = cpu->apic_state;
+         run_on_cpu(cs, vapic_do_enable_tpr_reporting, RUN_ON_CPU_HOST_PTR(&info));
+     }
+ }

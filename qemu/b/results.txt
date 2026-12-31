@@ -47,3 +47,15 @@ TCG icount shift=5:  wall 2.53 s ; elapsed 103.8 ms virtual
 TCG icount shift=3:  wall 3.12 s ; elapsed 24.2 ms virtual
 TCG icount shift=0:  wall 8.68 s ; elapsed 3.47 ms virtual
 cpu: svm (no vmx), perfmon_v2, perfctr_core, no ibs flag -> dhyve(VMX) and hardware PMU-precise counting unavailable here
+
+== Exp3 PATCHED QEMU 8.2.2 (egress-b, ~/qemu-8.2.2/build/qemu-system-x86_64)
+patches:
+ 1) replay/replay-snapshot.c: allow snapshot in REPLAY_MODE_PLAY
+ 2) hw/i386/kvmvapic.c: vapic_enable_tpr_reporting() -> skip when replay_mode != NONE
+    (QMP loadvm deadlocked: main thread run_on_cpu waits while vCPU blocks on replay_mutex_lock)
+drive: orphan qcow2 only: -drive file=disk3.qcow2,if=none,id=rr
+flow: replay -> stop -> savevm s1 (OK attempt 0) -> cont -> H0 -> stop -> loadvm s1 -> cont -> H1
+      -> stop -> loadvm s1 -> cont -> H2
+RESULT (twice, identical):
+ RECORD H=74b13db4c8bb98178941b8ab8f5a905f76c308a974bea206b30f2e04183cde34
+ BRANCH0/1/2 H same ; VERDICT record==b0==b1==b2: True

@@ -51,7 +51,7 @@ the GitHub Actions template is [`ci/world-balance.yml`](ci/world-balance.yml).
 | `kernel/a3/` | kernel-side deterministic RNG (per-task SplitMix64 stream, global/optin scope, `/proc/<pid>/detsim_rng`) | 3 boots identical, seed change changes stream, optin scope isolates, and it is **faster** than CRNG (−24% syscall, −90% kernel `get_random_bytes`) |
 | `kernel/ebpf/` | eBPF capability probes (what stock kernels allow: raw tracepoint vs fmod_ret vs struct_ops), hand-written BPF bytecode | capability table for boxd 6.18 / Ubuntu 6.8 / 6.17 (`kernel/ebpf/README.md`) |
 | `kernel/a2/` | round-1 sched_ext study (`detsched.bpf.c`, `scxload2.c`) | kept for provenance; E2 in `kernel/laneA` is the working loader |
-| `qemu/b/`, `qemu/b2/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops (not a chaining loss) (`qemu/b2/README.md`) |
+| `qemu/b/`, `qemu/b2/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`) |
 | `formal/` | Lean 4 model of the effect-table semantics: same-seed determinism, linear effect handler, rollback, fork independence | `lake build` green, zero `sorry`, only `propext`/`Quot.sound` (`formal/README.md`) |
 | `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
 | `wb` | the CLI wrapping all of the above | `wb doctor | build | seed | run | diff | oracle | covloop | install` |
@@ -85,6 +85,10 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
   clock jump, net loss %, net delay ms, and a cooperative serial scheduler (`sched.pick`).
 - **Snapshot branch compare** (`snapbranch`): checkpoint at event N (deterministic replay),
   clean branch matches the uninterrupted path, fault branch diverges, fault branch reproduces.
+- **VM snapshot + time travel** (QEMU TCG, single vCPU): with the two-patch QEMU 8.2.2 build
+  (`qemu/b/qemu-8.2.2-detsim-b.patch`), a deterministic record/replay run can `savevm`
+  mid-run and `loadvm` to branch: measured `H_record == H0 == H1 == H2`
+  (`qemu/snapshot-time-travel.md`).
 - **Invariant oracle library** (`oracle/src/inv.h`): attach to any C workload with 4 callbacks
   and get `INVARIANT <kind>` lines + one `INVSTAT` summary; validated against 5 mutant classes
   and a clean workload with 0 false positives.
@@ -102,11 +106,14 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
 
 ## What this cannot do (honest gaps)
 
-- **No true snapshot / rollback / time travel.** `snapbranch` is deterministic replay to
-  event N, not a memory snapshot; there is no snapshot tree, no COW fork image, no CRIU
-  integration, no multiverse. Whole-guest snapshot/restore at Antithesis speed is not here;
-  QEMU `savevm` under record/replay is refused by QEMU (`replay_can_snapshot()` false while
-  async events are pending).
+- **Snapshot/time travel is VM-level and single-vCPU only.** Patched QEMU 8.2.2 does
+  record/replay `savevm`/`loadvm` (`H_record == H0 == H1 == H2`), but it needs a self-built
+  QEMU with the two patches (`qemu/b/qemu-8.2.2-detsim-b.patch`), `loadvm` must be sent
+  after QMP `stop`, and it refuses `smp>1`. At the **userspace** level there is still no
+  true memory snapshot: `snapbranch` is deterministic replay to event N, not a COW fork
+  image or CRIU; there is no snapshot tree/branch manager and no multiverse UI either.
+  Stock QEMU `savevm` under record/replay is still refused (`replay_can_snapshot()` false
+  while async events are pending).
 - **No SMP determinism.** QEMU record/replay refuses `smp>1`; the serial scheduler in
   `tracesample` is cooperative (precise only for value-checked futex waits, 50 ms watchdog
   for other blocking syscalls). Multi-threaded interleavings are recorded, not controlled.
@@ -144,7 +151,8 @@ What **cannot** run in hosted CI:
 
 - anything that needs a patched kernel (lane A vDSO patch, A3 RNG patch, E2 struct_ops
   loader, `kernel/ebpf` probes)
-- QEMU/KVM boot determinism tests (`qemu/b2`, need KVM or a long TCG boot)
+- QEMU/KVM boot determinism tests (`qemu/b2`, need KVM or a long TCG boot) and VM
+  snapshot/time travel (patched QEMU 8.2.2, `qemu/snapshot-time-travel.md`)
 - DynamoRIO-based coverage (`covloop/src/covloop.py`, needs DR installed)
 
 The workflow template is [`ci/world-balance.yml`](ci/world-balance.yml); `wb install --with-ci`
@@ -152,9 +160,10 @@ copies it to `.github/workflows/world-balance.yml`. Replace the sample target wi
 
 ## Roadmap
 
-1. **True snapshot/fork tree**: checkpoint the traced process at a syscall boundary
-   (`fork()` + COW or CRIU) instead of replay; store a snapshot tree so one run can branch
-   N ways and roll back — the biggest missing piece vs Antithesis.
+1. **Snapshot tree / branch manager**: the VM-level snapshot + time travel now works on
+   patched QEMU 8.2.2 (single vCPU, `savevm`/`loadvm`); next is a branch manager over it
+   (many named snapshots, branch tree, parallel exploration) and, for the userspace tracer,
+   a real checkpoint at a syscall boundary (`fork()` + COW or CRIU) instead of replay.
 2. **Multi-thread determinism**: extend the cooperative serial scheduler to a full
    deterministic run-queue (futex waiters, poll/epoll ready order, signal delivery), or use
    sched_ext on ≥ 6.12 with the E2 loader as the kernel-side scheduler.

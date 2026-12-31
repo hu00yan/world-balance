@@ -257,6 +257,9 @@ one-command installs:
 - `tools/world-balance/kernel/ebpf/README.md` — what stock kernels allow.
 - `tools/world-balance/qemu/b2/README.md` — deterministic QEMU TCG config
   (`-icount shift=0,sleep=off,align=off`).
+- `tools/world-balance/qemu/snapshot-time-travel.md` — patched QEMU 8.2.2 `savevm`/`loadvm`
+  mid-run branching (single vCPU; `loadvm` after QMP `stop`).
+- `tools/world-balance/qemu/b/qemu-8.2.2-detsim-b.patch` — the two QEMU patches.
 - `tools/world-balance/formal/README.md` — Lean 4 model (`lake build`).
 
 ## Command cheat sheet
