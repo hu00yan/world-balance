@@ -74,6 +74,7 @@ struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
 #define NR_GETRANDOM 278
 #define OFF_X0 0
 #define OFF_X1 8
+#define OFF_ORIG_X0 272
 #define OFF_SYSCALLNO 280
 
 struct attr_map { u32 map_type, key_size, value_size, max_entries; };
@@ -141,6 +142,7 @@ static void lddw(struct prog *p, int dst, u64 val) {
 }
 static void ldx_dw(struct prog *p, int dst, int src, int off) { E(p, I(BPF_LDX|BPF_DW|BPF_MEM, dst, src, off, 0)); }
 static void stx_dw(struct prog *p, int dst, int src, int off) { E(p, I(BPF_STX|BPF_DW|BPF_MEM, dst, src, off, 0)); }
+static void ldx_w(struct prog *p, int dst, int src, int off) { E(p, I(BPF_LDX|BPF_W|BPF_MEM, dst, src, off, 0)); }
 static void st_w(struct prog *p, int dst, int off, int imm) { E(p, I(BPF_ST|BPF_W|BPF_MEM, dst, 0, off, imm)); }
 static void mov_reg(struct prog *p, int d, int s) { E(p, I(BPF_ALU64|BPF_MOV|BPF_X, d, s, 0, 0)); }
 static void mov_imm(struct prog *p, int d, int imm) { E(p, I(BPF_ALU64|BPF_MOV|BPF_K, d, 0, 0, imm)); }
@@ -292,10 +294,14 @@ static int build_clock(int mctr) {
     int j169 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, NR_GETTIMEOFDAY));
     int jout = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
     int l169 = p.n;
-    mov_imm(&p, 9, OFF_X0);
+    /* gettimeofday: x0 holds the pointer on entry, but at sys_exit x0 is the
+     * return value; the original x0 is saved in pt_regs.orig_x0 (offset 272). */
+    mov_imm(&p, 9, OFF_ORIG_X0);
+    st_w(&p, 10, -8, 1);
     int j_to_body = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
     int l113 = p.n;
     mov_imm(&p, 9, OFF_X1);
+    st_w(&p, 10, -8, 0);
     int lbody = p.n;
 
     /* read user pointer at regs + r9 */
@@ -316,6 +322,11 @@ static int build_clock(int mctr) {
     stx_dw(&p, 0, 9, 0);
     mov_reg(&p, 2, 8); alu(&p, BPF_DIV, 2, 1000); alu(&p, BPF_ADD, 2, 1700000000);
     mov_reg(&p, 3, 8); alu(&p, BPF_MOD, 3, 1000); alu(&p, BPF_MUL, 3, 1000000);
+    ldx_w(&p, 1, 10, -8);
+    int j_ts = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 1, 0, 0, 0));
+    alu(&p, BPF_DIV, 3, 1000);          /* timeval tv_usec = nsec / 1000 */
+    int l_ts = p.n;
+    p.ins[j_ts].off = (s16)(l_ts - j_ts - 1);
     E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 2, -40, 0));
     E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 3, -32, 0));
     mov_reg(&p, 1, 7);
@@ -347,10 +358,10 @@ static int build_rand(int mrt) {
     /* x0 = buf, x1 = len */
     mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -24);
     mov_imm(&p, 2, 8);
-    mov_reg(&p, 3, 8); alu(&p, BPF_ADD, 3, OFF_X0);
+    mov_reg(&p, 3, 8); alu(&p, BPF_ADD, 3, OFF_ORIG_X0);
     call_fn(&p, FN_probe_read_kernel);
     int j_r0 = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
-    ldx_dw(&p, 7, 10, -24);            /* buf */
+    ldx_dw(&p, 7, 10, -24);            /* buf (orig x0: x0 is the return value at sys_exit) */
     mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -32);
     mov_imm(&p, 2, 8);
     mov_reg(&p, 3, 8); alu(&p, BPF_ADD, 3, OFF_X1);

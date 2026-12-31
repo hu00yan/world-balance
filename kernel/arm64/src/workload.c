@@ -1,6 +1,7 @@
 /* detsim A4 integrated workload: 4 threads x 24 iterations.
  * Each iteration uses a timer (clock_nanosleep), clock_gettime (vDSO->syscall),
- * getrandom, time() (fmod_ret path), then claims a log slot (scheduler order).
+ * getrandom, times() (fmod_ret path), glibc gettimeofday (vDSO->syscall 169),
+ * then claims a log slot (scheduler order).
  * Prints TRACE hash over the resulting event log.
  */
 #define _GNU_SOURCE
@@ -17,6 +18,7 @@
 #include <fcntl.h>
 #include <time.h>
 #include <sys/times.h>
+#include <sys/time.h>
 
 #define NTH 4
 #define ITERS 24
@@ -31,6 +33,8 @@ struct rec {
 	unsigned long long rnd;
 	long long tval;
 	long sret;
+	long long gsec;
+	long gusec;
 };
 
 static atomic_int seq;
@@ -60,6 +64,7 @@ static void *worker(void *arg)
 		long gr = syscall(SYS_getrandom, &rnd, 8, 0);
 		(void)gr;
 		struct tms tms; long long tv = (long long)syscall(SYS_times, &tms);
+		struct timeval gtv; gettimeofday(&gtv, (void *)0);
 		int slot = atomic_fetch_add(&seq, 1);
 		if (slot < LOGMAX) {
 			lg[slot].thr = (int)id;
@@ -69,6 +74,8 @@ static void *worker(void *arg)
 			lg[slot].rnd = rnd;
 			lg[slot].tval = tv;
 			lg[slot].sret = sret;
+			lg[slot].gsec = (long long)gtv.tv_sec;
+			lg[slot].gusec = (long)gtv.tv_usec;
 		}
 		sched_yield();
 	}
@@ -83,7 +90,7 @@ static long long busybox_date(void)
 	pid_t pid = fork();
 	if (pid == 0) {
 		dup2(p[1], 1); close(p[0]); close(p[1]);
-		execl("/t_clock", "t_clock", (char *)0);
+		execl("/t_gtod", "t_gtod", (char *)0);
 		_exit(127);
 	}
 	close(p[1]);
@@ -125,7 +132,8 @@ int main(void)
 		}
 	}
 	printf("TRACE n=%d hash=%016llx date=%lld\n", total, (unsigned long long)h, dsec);
-	printf("REC0 thr=%d iter=%d sec=%lld nsec=%lld rnd=%016llx tv=%lld sret=%ld\n",
-	       lg[0].thr, lg[0].iter, lg[0].sec, lg[0].nsec, lg[0].rnd, lg[0].tval, lg[0].sret);
+	printf("REC0 thr=%d iter=%d sec=%lld nsec=%lld rnd=%016llx tv=%lld sret=%ld gtod=%lld.%06ld\n",
+	       lg[0].thr, lg[0].iter, lg[0].sec, lg[0].nsec, lg[0].rnd, lg[0].tval, lg[0].sret,
+	       lg[0].gsec, lg[0].gusec);
 	return 0;
 }

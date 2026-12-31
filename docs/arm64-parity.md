@@ -1,0 +1,94 @@
+# arm64 ↔ x86 determinism parity (measured 2026-12-31 / 2027-01-01)
+
+Comparison of the deterministic guest stack on the `arm64` branch
+(`kernel/arm64/`, QEMU `-M virt -accel hvf` on Apple Silicon, Linux 6.12.99)
+against `main` (`kernel/a4/` on KVM, same 6.12.99 source). Every cell is backed
+by a measured result in `kernel/arm64/results/` or `kernel/a4/results/`; "—"
+means not implemented on that side.
+
+## Capability table
+
+| capability | x86 `main` (KVM, A4) | arm64 (`kernel/arm64`, HVF) | parity |
+|---|---|---|---|
+| guest kernel | self-built Linux 6.12.99 | same source + arch patches, 6.12.99 | = |
+| vDSO bypass | kernel patch `arch_vdso_clocksource_ok()→false`; `__vdso_time` → `clock_gettime_fallback` | `arm_arch_timer.c` `vdso_default = VDSO_CLOCKMODE_NONE`; `vgetrandom.c` always `getrandom_syscall()` (arm64 CHACHA vDSO removed) | both via kernel patch, different mechanism |
+| vDSO user read | TSC readable; glibc falls back after patch | `CNTVCT_EL0` readable at EL0, not eBPF-hookable → patch required | same outcome |
+| `clock_gettime(2)` | raw tp `sys_enter/sys_exit`, nr 228, hand-written BPF | raw tp `sys_exit`, nr 113, `pt_regs` arg (x1 at +8) | = |
+| `gettimeofday(2)` | **not hooked** (nr 96 untouched; `busybox date` works only because x86 has `__vdso_time` → 228) | **hooked** (nr 169, pointer from `orig_x0` at +272); glibc + raw syscall verified | arm64 now ahead of main |
+| `time()` | fmod_ret `__x64_sys_time` | fmod_ret `__arm64_sys_times` (arm64 has no `time` syscall; nr 153 is `times`) | = (different syscall) |
+| `clock_nanosleep`/`nanosleep` skip | fmod_ret return 1 | fmod_ret return 1 | = |
+| kernel RNG patch | `apply_rng_patch.py` (per-task SplitMix64, `detsim_rng.seed=`) | same script unchanged | = |
+| eBPF `getrandom` hook | raw tp nr 318, mask bit 2, 100/100 | raw tp nr 278, mask bit 2, **fixed** (buffer is in x0, read from `orig_x0`), 10/10 with kernel RNG off | = |
+| sched_ext FIFO (single DSQ) | `detsched.bpf.c` + E2 raw loader; `-smp 1` | `detsched.bpf.c` + C libbpf loader; `-smp 1` | = |
+| sched_ext seeded buckets (4 vCPU) | `detsched2.bpf.c` (handoff `ARM2`, not yet merged to `main`) | `detsched2.bpf.c`, verified in this change: 100/100, seeds 2–4 differ, CFS nondeterministic, identical order hash to x86 | = |
+| A4 integration acceptance | 100/100 `0d91573572bd6147` (seed 1), 6 ablations nondeterministic | 100/100 `7b723751aa86c9b5` (seed 1, now includes `gettimeofday`), 7 ablations nondeterministic | = |
+| QEMU TCG + `-icount` virtual time | lane B, measured 1.7× | — | **missing** (HVF has no icount) |
+| QEMU record/replay + `savevm/loadvm` | patched QEMU 8.2.2, H_record==H0==H1==H2 | — | **missing** |
+| eBPFOS 7.1.8 kernel components | clock + vvar `clock_mode=0` component, scope publish/rollback (detsim G) | — (x86-64 only image) | **missing** |
+| speed vs native | 0.62× full stack / 0.39× light, KVM + `mitigations=off` | not measured | **missing measurement** |
+| formal (Lean effect model, seed/hash C=Python) | present | inherited from `main` (arch-independent) | = |
+| harness (ptrace/seccomp, oracle, covloop, `wb`) | present | inherited from `main` | = |
+| SMP record/replay | unsolved (APIC IRQ mismatch) | — | both open |
+| ASLR/PID/network/timerfd effects | not hooked | not hooked | = |
+
+## What this change fixed on arm64
+
+1. **`gettimeofday` hook** (`detsim_eff_arm64.c`). The existing nr-169 branch read
+   the user pointer from `pt_regs.regs[0]`, but at `sys_exit` x0 holds the return
+   value; arm64 saves the entry x0 in `pt_regs.orig_x0` (+272). The hook now reads
+   `orig_x0`, scales the second field as `tv_usec` (not ns) for 169, and glibc's
+   `gettimeofday` + the raw syscall both return virtual time. The workload now
+   folds `gettimeofday` into the record hash and the glibc consumer (`/t_gtod`)
+   calls `gettimeofday` instead of `clock_gettime`.
+2. **eBPF `getrandom` hook** had the same x0-at-exit bug (buffer pointer replaced
+   by bytes-written); fixed via `orig_x0`. Mask 15 with kernel RNG off:
+   10/10 `672fb197b9500d34`.
+3. **arm64 sched_ext on >1 vCPU**. `detsched.bpf.c` (single DSQ) starves kworkers
+   on SMP. Ported `detsched2.bpf.c` (non-target tasks → `SCX_DSQ_LOCAL`, seeded
+   4-bucket round-robin, `SCX_SLICE_INF`) and the 14-thread concurrent workload
+   (`workload_mt.c`, FTLC) to arm64. Measured on 4 vCPUs (`-smp 4`):
+
+   | arm | runs | distinct | result |
+   |---|---:|---:|---|
+   | mode 2 (seeded buckets), seed 1 | 100 | 1 (`0b7b1e31c631ef1f`, oh `37788dc3beda20f5`) | PASS |
+   | mode 2, seed 2 / 3 / 4 | 8 each | 1 each | PASS, all differ |
+   | mode 0 (plain FIFO) | 8 | 1 (`8c9411e08cd7d5e3`) | PASS |
+   | CFS (`scx=0`) | 12 | 5 digests | nondeterministic |
+   | mode 2, `-smp 2` | 20 | 1 (`0fef531616f375d4`, same `oh`) | PASS |
+   | mask 12 (no clock hook) / rng 0 | 4 each | 4 each | ablations hold |
+
+   The **order hash `oh` is byte-identical to the x86 ARM2 numbers** for every
+   seed and mode (seed1 `37788dc3beda20f5`, seed2 `fbb21a5c09de020f`, seed3
+   `2f21d0d59c2ec689`, seed4 `fa2ed2d28d0a8825`, mode0 `40e34880c88e90a3`), so the
+   scheduler produces the same interleaving on both architectures; only values
+   that depend on the arch-specific clock/random streams differ.
+   arm64 mode 1 (LIFO) gave 3 distinct digests in 8 runs (x86: 8/8 distinct);
+   mode 1 remains rejected either way.
+4. Initramfs `init` picks `/workload` or `/workload_mt` from `ds.wl=`, and only
+   wraps `scxrun` in `taskset -c 1-3` when a second CPU exists (so `-smp 1` works
+   with the new scheduler too).
+
+## Not carried over (still missing on arm64)
+
+- QEMU TCG + `-icount` lane, patched-QEMU record/replay and `savevm/loadvm`
+  snapshot/time-travel (HVF does not support them; would need an arm64 QEMU port
+  or TCG slow path).
+- eBPFOS 7.1.8 component layer (x86-64 kernel image only).
+- Speed numbers vs host native.
+
+## Reproduce
+
+```bash
+# inside OrbStack (arm64 Linux): rebuild the loader, workload, BPF and initrd
+cd ~/arm/ws
+~/arm/ftlc-a64-linux -O2 -o detsim_eff detsim_eff_arm64.c
+~/arm/ftlc-a64-linux -O2 -pthread -o workload_mt workload_mt.c
+clang-18 -g -O2 -target bpf -D__TARGET_ARCH_arm64 -I. \
+  -I~/arm/linux-6.12.99/tools/sched_ext/include -I~/arm/linux-6.12.99/tools/lib/bpf \
+  -I~/arm/linux-6.12.99/tools/include -c detsched2.bpf.c -o detsched.bpf.o
+bash build_initrd.sh
+
+# on the Mac: run.sh <seed> <mask> <scx> [rng=1] [smp=1] [mode=0] [wl=workload]
+./run.sh 1 13 1 1 1 0 workload                   # A4 workload, 100/100 7b723751aa86c9b5
+seq 1 100 | xargs -P2 -I{} ./run.sh 1 13 1 1 4 2 workload_mt   # 100/100 0b7b1e31c631ef1f
+```
