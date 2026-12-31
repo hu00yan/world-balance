@@ -20,6 +20,19 @@ on any OS. **arm64 (Apple Silicon)** is supported through the kernel-level route
 same hash 100/100) — the userspace ptrace tracer itself stays x86_64-only. See
 `docs/arm64-port.md` (x86→arm64 difference table) and Step 5 below.
 
+## 60 seconds — watch it work first
+
+On a Linux x86_64 box with `make` and FTLC:
+
+```sh
+cd /path/to/world-balance
+./demo.sh      # build + doctor -> same seed twice -> inject a fault -> oracle -> covloop
+```
+
+Exit 0 means every step passed — the last lines are `RESULT: MATCH`, `RESULT: PASS …` and
+`demo: OK in Ns` (1 s on egress-a). The verbatim output is at the top of the README
+(`docs/quickstart-transcript.txt`); re-record it with `docs/record-quickstart.sh`.
+
 ## Prerequisites
 
 - Linux x86_64 machine (the tracer uses ptrace and x86_64 syscall numbers). On arm64
