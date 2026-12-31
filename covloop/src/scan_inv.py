@@ -2,9 +2,15 @@
 """Scan fault plans to tally which invariant kinds can fire."""
 import collections
 import random
+import os
 import re
 import subprocess
 import sys
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+TS = os.environ.get("WB_TRACESAMPLE", os.path.join(_ROOT, "harness", "bin", "tracesample"))
+KVD3 = os.environ.get("WB_COVTARGET", os.path.join(_ROOT, "covloop", "bin", "kvd3"))
+OPS = os.environ.get("WB_COVOPS", os.path.join(_ROOT, "covloop", "seeds", "ops.seed"))
 
 ERR = ["", "EIO", "ENOSPC", "EACCES", "EPERM", "ENXIO", "EINTR", "EBUSY", "EROFS", "ENOMEM", "EFBIG"]
 INV = re.compile(r"^INVARIANT (\S+)", re.M)
@@ -20,7 +26,7 @@ def run(plan):
     delay = plan[6] // 16
     fa = plan[7] or 1
     sd = int.from_bytes(plan[8:16], "little") or 1
-    args = ["/home/boxd/detsim-F/harness/bin/tracesample", "--trace", "/tmp/scan.tr",
+    args = [TS, "--trace", "/tmp/scan.tr",
             "--seed", str(sd), "--fault-at", str(fa)]
     if ei:
         args += ["--disk-errno", "%s@%d,%d" % (ERR[ei], dat or fa, om)]
@@ -30,7 +36,7 @@ def run(plan):
         args += ["--net-loss", str(loss)]
     if delay:
         args += ["--net-delay", str(delay)]
-    args += ["--", "/home/boxd/detsim-F/kvd3", "/home/boxd/detsim-F/ops.seed"]
+    args += ["--", KVD3, OPS]
     out = subprocess.run(args, capture_output=True, text=True).stdout
     return set(INV.findall(out))
 

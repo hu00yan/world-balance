@@ -1,3 +1,15 @@
+> **world-balance layout.** In this repository the oracle library lives at
+> `oracle/src/` with workloads in `oracle/workload/` and seeds in `oracle/seeds/`.
+> Quickest repro (after `wb doctor --build` from the repo root):
+>
+> ```sh
+> ./wb oracle --bin oracle/bin/kvd2i_m0 --ops oracle/seeds/ops.seed --seedfile seed/examples/fault.seed
+> bash oracle/run.sh        # full mutant matrix + random fault-plan scans
+> ```
+>
+> The commands below are the original egress-a ones (`~/detsim-F3/F3`, `~/detsim-F/harness`);
+> paths map 1:1 to this directory layout.
+
 # detsim F3 — reusable invariant oracle library
 
 Status (2026-12-31, egress-a): **done**. A small FTLC-built library (`src/inv.h` +

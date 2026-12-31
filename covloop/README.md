@@ -1,3 +1,15 @@
+> **world-balance layout.** `src/covplan.py` (the seed-event loop, the one `wb covloop`
+> uses), `workload/kvd3.c`, `seeds/ops.seed` are here; `src/covloop.py` is the older
+> DynamoRIO drcov loop (needs DynamoRIO installed — see section 1 below). From the repo root:
+>
+> ```sh
+> ./wb build
+> ./wb covloop --iters 300 --reps 1 --arms covbh,blind
+> ```
+>
+> Paths in the original sections below (`~/detsim-F/...`, `/home/boxd/...`) map 1:1 to
+> this directory layout (`covloop/src`, `covloop/workload`, `covloop/seeds`).
+
 # detsim F — coverage-guided exploration loop
 
 Status (2026-12-31, egress-a): working end-to-end loop with DynamoRIO drcov coverage,
