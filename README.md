@@ -51,7 +51,7 @@ the GitHub Actions template is [`ci/world-balance.yml`](ci/world-balance.yml).
 | `kernel/a3/` | kernel-side deterministic RNG (per-task SplitMix64 stream, global/optin scope, `/proc/<pid>/detsim_rng`) | 3 boots identical, seed change changes stream, optin scope isolates, and it is **faster** than CRNG (−24% syscall, −90% kernel `get_random_bytes`) |
 | `kernel/ebpf/` | eBPF capability probes (what stock kernels allow: raw tracepoint vs fmod_ret vs struct_ops), hand-written BPF bytecode | capability table for boxd 6.18 / Ubuntu 6.8 / 6.17 (`kernel/ebpf/README.md`) |
 | `kernel/a2/` | round-1 sched_ext study (`detsched.bpf.c`, `scxload2.c`) | kept for provenance; E2 in `kernel/laneA` is the working loader |
-| `qemu/b/`, `qemu/b2/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`) |
+| `qemu/b/`, `qemu/b2/`, `qemu/b3/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`); **device determinism** (timers/block/net/serial/kbd) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU; timers 2/2 with icount, block needs `blkreplay`, net needs `filter-replay`, `sleep=off`+`rr=record` drops external input (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`, `qemu/devices.md`) |
 | `formal/` | Lean 4 model of the effect-table semantics: same-seed determinism, linear effect handler, rollback, fork independence | `lake build` green, zero `sorry`, only `propext`/`Quot.sound` (`formal/README.md`) |
 | `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
 | `wb` | the CLI wrapping all of the above | `wb doctor | build | seed | run | diff | oracle | covloop | install` |
@@ -89,6 +89,10 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
   (`qemu/b/qemu-8.2.2-detsim-b.patch`), a deterministic record/replay run can `savevm`
   mid-run and `loadvm` to branch: measured `H_record == H0 == H1 == H2`
   (`qemu/snapshot-time-travel.md`).
+- **QEMU device determinism**: timers (TSC/HPET/acpi_pm) 2/2 identical with icount; block
+  needs a `blkreplay` wrapper, network needs `filter-replay`, serial/keyboard are automatic
+  under rr. Trap: `-icount shift=10,sleep=off` + `rr=record` silently drops all async
+  external input — use `shift=auto` or `sleep=on` with input devices (`qemu/devices.md`).
 - **Invariant oracle library** (`oracle/src/inv.h`): attach to any C workload with 4 callbacks
   and get `INVARIANT <kind>` lines + one `INVSTAT` summary; validated against 5 mutant classes
   and a clean workload with 0 false positives.

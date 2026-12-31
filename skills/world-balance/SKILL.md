@@ -260,6 +260,8 @@ one-command installs:
 - `tools/world-balance/qemu/snapshot-time-travel.md` — patched QEMU 8.2.2 `savevm`/`loadvm`
   mid-run branching (single vCPU; `loadvm` after QMP `stop`).
 - `tools/world-balance/qemu/b/qemu-8.2.2-detsim-b.patch` — the two QEMU patches.
+- `tools/world-balance/qemu/devices.md` — device determinism (timers/block/net/serial/kbd)
+  and the `sleep=off` + `rr=record` input-drop trap.
 - `tools/world-balance/formal/README.md` — Lean 4 model (`lake build`).
 
 ## Command cheat sheet

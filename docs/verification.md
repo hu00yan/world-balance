@@ -107,3 +107,9 @@ RESULT: MATCH
   `~/qemu-8.2.2/build/qemu-system-x86_64` (`QEMU emulator version 8.2.2`).
 - After the change the clean-room flow still passes: `wb doctor` → READY,
   `wb run --seed 7 -- ./harness/bin/target transact data.bin 5` → `RESULT: MATCH`.
+
+## QEMU device determinism addition (lane B3, docs only)
+
+- `qemu/b3/` (README, `src/` drivers, `logs/` 31 serial logs, `b3-logs.tgz`),
+  `qemu/devices.md` (table + per-face commands + the `sleep=off` + `rr=record` input-drop
+  trap), linked from `qemu/README.md`, root `README.md` and `SKILL.md`.

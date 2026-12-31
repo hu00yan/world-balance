@@ -1,4 +1,13 @@
-# qemu — deterministic QEMU TCG configuration + snapshot/time travel
+# qemu — deterministic QEMU TCG configuration + snapshot/time travel + devices
+
+## Device determinism (timers, block, net, serial, keyboard)
+
+Timers are deterministic with icount alone (TSC / HPET / acpi_pm, 2/2 identical). Block
+needs a `blkreplay` wrapper, network needs `filter-replay`, serial and keyboard input are
+automatic under rr. **Trap:** `-icount shift=10,sleep=off` + `rr=record` silently drops
+all async external input (network 0/3, serial 0 bytes, keyboard 0 events) and stalls the
+ATA probe — with any input device in play use `shift=auto` or `sleep=on`. Table, per-face
+commands and measurements: [`devices.md`](devices.md), raw logs and drivers in `b3/`.
 
 ## Snapshot + time travel (single-vCPU, patched QEMU 8.2.2)
 
@@ -37,6 +46,8 @@ Directories:
   `qemu-8.2.2-detsim-b.patch`, see `report.md` §4).
 - `b2/` — lane B2: bench/matrix harness (`src/`), raw JSON results (`results/`), and the
   full write-up of the numbers above (`b2/README.md`).
+- `b3/` — lane B3: device determinism (`README.md`, `src/` guest init + drivers,
+  `logs/` 31 raw serial logs, `b3-logs.tgz`); summary is `devices.md`.
 
 `b2` workloads are FTLC-built (`-O2 -mno-avx -mno-avx2` because the `qemu64` CPU model has
 no AVX). Run `b2/proto.sh speed|det|raw` or the `matrix*.py` scripts on a machine with QEMU.
