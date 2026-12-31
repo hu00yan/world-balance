@@ -354,6 +354,12 @@ def cmd_run(args):
     if not cmd:
         sys.stderr.write("world-balance: missing command after --\n")
         return 2
+    # each repetition runs in a fresh cwd, so resolve a relative executable path
+    # (e.g. ./target) against the caller's cwd before changing directory
+    if "/" in cmd[0] and not os.path.isabs(cmd[0]):
+        cand = os.path.abspath(cmd[0])
+        if os.path.exists(cand):
+            cmd[0] = cand
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     outdir = os.path.abspath(args.trace_dir or os.path.join(os.getcwd(), ".wb", "runs",
