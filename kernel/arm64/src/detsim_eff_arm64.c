@@ -1,0 +1,486 @@
+/* detsim ARM64: unified eBPF effect layer (raw tracepoint sys_exit + fmod_ret).
+ *
+ * Usage: detsim_eff_arm64 <seed> <mask> -- <cmd> [args...]
+ *   mask bit 1 : raw tracepoint rewrite of clock_gettime (arm64 nr 113)
+ *   mask bit 2 : raw tracepoint rewrite of getrandom (arm64 nr 278)
+ *   mask bit 4 : fmod_ret on ktime_get_real_seconds (sys_time)
+ *   mask bit 8 : fmod_ret skip __arm64_sys_clock_nanosleep / __arm64_sys_nanosleep
+ *
+ * arm64 raw tracepoint spec: sys_exit has only pt_regs* as arg (no syscall id);
+ * syscallno lives at pt_regs offset 280, syscall args in regs[0..5] at 0..40.
+ */
+#define _GNU_SOURCE
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <sys/wait.h>
+
+typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
+typedef int16_t s16; typedef int32_t s32;
+
+struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
+
+#define BPF_LD 0x00
+#define BPF_LDX 0x01
+#define BPF_ST 0x02
+#define BPF_STX 0x03
+#define BPF_JMP 0x05
+#define BPF_ALU64 0x07
+#define BPF_W 0x00
+#define BPF_DW 0x18
+#define BPF_IMM 0x00
+#define BPF_MEM 0x60
+#define BPF_K 0x00
+#define BPF_X 0x08
+#define BPF_ADD 0x00
+#define BPF_MUL 0x20
+#define BPF_DIV 0x30
+#define BPF_MOD 0x90
+#define BPF_XOR 0xa0
+#define BPF_MOV 0xb0
+#define BPF_JA 0x00
+#define BPF_JEQ 0x10
+#define BPF_JNE 0x50
+#define BPF_JLE 0xb0
+#define BPF_JGT 0x20
+#define BPF_CALL 0x80
+#define BPF_EXIT 0x90
+#define BPF_PSEUDO_MAP_FD 1
+
+#define CMD_MAP_CREATE 0
+#define CMD_MAP_UPDATE_ELEM 2
+#define CMD_PROG_LOAD 5
+#define CMD_LINK_CREATE 28
+#define MAP_ARRAY 2
+#define PROG_RAW_TRACEPOINT 17
+#define PROG_TYPE_TRACING 26
+#define ATYPE_MODIFY_RETURN 26
+#define CMD_RAW_TP_OPEN 17
+#define FN_map_lookup_elem 1
+#define FN_probe_write_user 36
+#define FN_probe_read_kernel 113
+
+#ifndef SYS_bpf
+#define SYS_bpf 321
+#endif
+
+#define NR_CLOCK_GETTIME 113
+#define NR_GETTIMEOFDAY 169
+#define NR_GETRANDOM 278
+#define OFF_X0 0
+#define OFF_X1 8
+#define OFF_SYSCALLNO 280
+
+struct attr_map { u32 map_type, key_size, value_size, max_entries; };
+struct attr_elem { u32 map_fd; u32 pad; u64 key; u64 value; u64 flags; };
+struct attr_rawtp { u64 name; u32 prog_fd; u32 pad; };
+
+struct attr_prog_load2 {
+    u32 prog_type;
+    u32 insn_cnt;
+    u64 insns;
+    u64 license;
+    u32 log_level;
+    u32 log_size;
+    u64 log_buf;
+    u32 kern_version;
+    u32 prog_flags;
+    char prog_name[16];
+    u32 prog_ifindex;
+    u32 expected_attach_type;
+    u32 prog_btf_fd;
+    u32 func_info_rec_size;
+    u64 func_info;
+    u32 func_info_cnt;
+    u32 line_info_rec_size;
+    u64 line_info;
+    u32 line_info_cnt;
+    u32 attach_btf_id;
+    u32 attach_btf_obj_fd;
+};
+struct attr_link_create { u32 prog_fd; u32 target_fd; u32 attach_type; u32 flags; };
+
+static int bpf_call(int cmd, void *attr, unsigned size) {
+    return (int)syscall(SYS_bpf, cmd, attr, size);
+}
+
+static int map_create(u32 type, u32 ksz, u32 vsz, u32 max) {
+    struct attr_map a;
+    memset(&a, 0, sizeof a);
+    a.map_type = type; a.key_size = ksz; a.value_size = vsz; a.max_entries = max;
+    int fd = bpf_call(CMD_MAP_CREATE, &a, sizeof a);
+    if (fd < 0) fprintf(stderr, "BPF_MAP_CREATE failed: %s\n", strerror(errno));
+    return fd;
+}
+
+static int map_update(int fd, u64 key, u64 val) {
+    struct attr_elem a;
+    memset(&a, 0, sizeof a);
+    a.map_fd = (u32)fd; a.key = (u64)(uintptr_t)&key; a.value = (u64)(uintptr_t)&val;
+    a.flags = 0;
+    return bpf_call(CMD_MAP_UPDATE_ELEM, &a, sizeof a);
+}
+
+#define I(code_, dst_, src_, off_, imm_) \
+    ((struct bpf_insn){.code = (code_), .dst_reg = (dst_), .src_reg = (src_), .off = (off_), .imm = (imm_)})
+
+struct prog { struct bpf_insn ins[1024]; int n; };
+static int E(struct prog *p, struct bpf_insn i) { p->ins[p->n] = i; return p->n++; }
+static void ld_map(struct prog *p, int dst, int fd) {
+    E(p, I(BPF_LD|BPF_DW|BPF_IMM, dst, BPF_PSEUDO_MAP_FD, 0, fd));
+    E(p, I(0, 0, 0, 0, 0));
+}
+static void lddw(struct prog *p, int dst, u64 val) {
+    E(p, I(BPF_LD|BPF_DW|BPF_IMM, dst, 0, 0, (s32)(u32)(val & 0xffffffffu)));
+    E(p, I(0, 0, 0, 0, (s32)(u32)(val >> 32)));
+}
+static void ldx_dw(struct prog *p, int dst, int src, int off) { E(p, I(BPF_LDX|BPF_DW|BPF_MEM, dst, src, off, 0)); }
+static void stx_dw(struct prog *p, int dst, int src, int off) { E(p, I(BPF_STX|BPF_DW|BPF_MEM, dst, src, off, 0)); }
+static void st_w(struct prog *p, int dst, int off, int imm) { E(p, I(BPF_ST|BPF_W|BPF_MEM, dst, 0, off, imm)); }
+static void mov_reg(struct prog *p, int d, int s) { E(p, I(BPF_ALU64|BPF_MOV|BPF_X, d, s, 0, 0)); }
+static void mov_imm(struct prog *p, int d, int imm) { E(p, I(BPF_ALU64|BPF_MOV|BPF_K, d, 0, 0, imm)); }
+static void alu(struct prog *p, int op, int d, int imm) { E(p, I(BPF_ALU64|op|BPF_K, d, 0, 0, imm)); }
+static void alu_x(struct prog *p, int op, int d, int s) { E(p, I(BPF_ALU64|op|BPF_X, d, s, 0, 0)); }
+static void call_fn(struct prog *p, int fn) { E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, fn)); }
+
+static int load_rawtp(struct prog *p, const char *tag) {
+    static char log[65536];
+    memset(log, 0, sizeof log);
+    struct attr_prog_load2 a;
+    memset(&a, 0, sizeof a);
+    a.prog_type = PROG_RAW_TRACEPOINT;
+    a.insn_cnt = (u32)p->n;
+    a.insns = (u64)(uintptr_t)p->ins;
+    a.license = (u64)(uintptr_t)"GPL";
+    a.log_level = 1;
+    a.log_size = sizeof log;
+    a.log_buf = (u64)(uintptr_t)log;
+    int fd = bpf_call(CMD_PROG_LOAD, &a, sizeof a);
+    if (fd < 0) fprintf(stderr, "%s BPF_PROG_LOAD failed: %s\n%s\n", tag, strerror(errno), log);
+    return fd;
+}
+
+static int raw_tp_open(const char *name, int prog_fd) {
+    struct attr_rawtp a;
+    memset(&a, 0, sizeof a);
+    a.name = (u64)(uintptr_t)name;
+    a.prog_fd = (u32)prog_fd;
+    return bpf_call(CMD_RAW_TP_OPEN, &a, sizeof a);
+}
+
+/* ---- minimal BTF walker ---- */
+struct btf_header_local {
+    u16 magic; u8 version; u8 flags;
+    u32 hdr_len, type_off, type_len, str_off, str_len;
+};
+
+static char *btf_buf; static size_t btf_total;
+
+static int btf_load(void) {
+    int fd = open("/sys/kernel/btf/vmlinux", O_RDONLY);
+    if (fd < 0) { fprintf(stderr, "open btf: %s\n", strerror(errno)); return -1; }
+    size_t cap = 1 << 20; btf_total = 0;
+    btf_buf = malloc(cap);
+    ssize_t rr;
+    while ((rr = read(fd, btf_buf + btf_total, cap - btf_total)) > 0) {
+        btf_total += (size_t)rr;
+        if (btf_total == cap) { cap <<= 1; btf_buf = realloc(btf_buf, cap); }
+    }
+    close(fd);
+    if (btf_total < 24) return -1;
+    struct btf_header_local h;
+    memcpy(&h, btf_buf, sizeof h);
+    if (h.magic != 0xeb9f) { fprintf(stderr, "bad btf magic %x\n", h.magic); return -1; }
+    return 0;
+}
+
+static u32 btf_func_id(const char *want) {
+    if (!btf_buf && btf_load() != 0) return 0;
+    struct btf_header_local h;
+    memcpy(&h, btf_buf, sizeof h);
+    const char *types = btf_buf + h.hdr_len + h.type_off;
+    const char *strs = btf_buf + h.hdr_len + h.str_off;
+    u32 off = 0, id = 1;
+    while (off + 12 <= h.type_len) {
+        u32 name_off, info, size_type;
+        memcpy(&name_off, types + off, 4);
+        memcpy(&info, types + off + 4, 4);
+        memcpy(&size_type, types + off + 8, 4);
+        u32 kind = (info >> 24) & 0x1f;
+        u32 vlen = info & 0xffff;
+        u32 extra = 0;
+        switch (kind) {
+        case 1: extra = 4; break;
+        case 3: extra = 12; break;
+        case 4: case 5: extra = 12 * vlen; break;
+        case 6: extra = 8 * vlen; break;
+        case 13: extra = 8 * vlen; break;
+        case 14: extra = 4; break;
+        case 15: extra = 12 * vlen; break;
+        case 17: extra = 4; break;
+        case 19: extra = 12 * vlen; break;
+        default: extra = 0; break;
+        }
+        if (kind == 12) {
+            const char *nm = (name_off < h.str_len) ? strs + name_off : "";
+            if (strcmp(nm, want) == 0) return id;
+        }
+        off += 12 + extra;
+        id++;
+    }
+    return 0;
+}
+
+static int attach_fmodret(struct prog *p, const char *fn, const char *tag) {
+    static char log[65536];
+    memset(log, 0, sizeof log);
+    u32 bid = btf_func_id(fn);
+    if (!bid) { fprintf(stderr, "fmodret %s: BTF id not found\n", fn); return -1; }
+    struct attr_prog_load2 a;
+    memset(&a, 0, sizeof a);
+    a.prog_type = PROG_TYPE_TRACING;
+    a.insn_cnt = (u32)p->n;
+    a.insns = (u64)(uintptr_t)p->ins;
+    a.license = (u64)(uintptr_t)"GPL";
+    a.log_level = 1;
+    a.log_size = sizeof log;
+    a.log_buf = (u64)(uintptr_t)log;
+    a.expected_attach_type = ATYPE_MODIFY_RETURN;
+    a.attach_btf_id = bid;
+    int pfd = bpf_call(CMD_PROG_LOAD, &a, sizeof a);
+    if (pfd < 0) {
+        fprintf(stderr, "fmodret %s load failed: %s\n%s\n", tag, strerror(errno), log);
+        return -1;
+    }
+    struct attr_link_create lc;
+    memset(&lc, 0, sizeof lc);
+    lc.prog_fd = (u32)pfd;
+    lc.target_fd = 0;
+    lc.attach_type = ATYPE_MODIFY_RETURN;
+    int lfd = bpf_call(CMD_LINK_CREATE, &lc, sizeof lc);
+    if (lfd < 0) {
+        fprintf(stderr, "fmodret %s link failed: %s\n", tag, strerror(errno));
+        return -1;
+    }
+    printf("  EFF fmodret=%s btf=%u ok\n", tag, bid);
+    fflush(stdout);
+    return lfd;
+}
+
+/* prologue for sys_exit raw tracepoint: r8 = pt_regs*, r7 = syscallno */
+static void exit_prologue(struct prog *p) {
+    mov_reg(p, 6, 1);
+    ldx_dw(p, 8, 6, 0);
+    mov_reg(p, 1, 10); alu(p, BPF_ADD, 1, -16);
+    mov_imm(p, 2, 8);
+    mov_reg(p, 3, 8); alu(p, BPF_ADD, 3, OFF_SYSCALLNO);
+    call_fn(p, FN_probe_read_kernel);
+    ldx_dw(p, 7, 10, -16);
+}
+
+/* ---- clock_gettime (113, ptr in x1) + gettimeofday (169, ptr in x0) rewrite ---- */
+static int build_clock(int mctr) {
+    struct prog p; memset(&p, 0, sizeof p);
+    int ja[8], nja = 0;
+    exit_prologue(&p);
+    int j113 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, NR_CLOCK_GETTIME));
+    int j169 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, NR_GETTIMEOFDAY));
+    int jout = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+    int l169 = p.n;
+    mov_imm(&p, 9, OFF_X0);
+    int j_to_body = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+    int l113 = p.n;
+    mov_imm(&p, 9, OFF_X1);
+    int lbody = p.n;
+
+    /* read user pointer at regs + r9 */
+    mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -24);
+    mov_imm(&p, 2, 8);
+    mov_reg(&p, 3, 8); alu_x(&p, BPF_ADD, 3, 9);
+    call_fn(&p, FN_probe_read_kernel);
+    int j_r0 = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 7, 10, -24);
+
+    st_w(&p, 10, -4, 0);
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+    ld_map(&p, 1, mctr);
+    call_fn(&p, FN_map_lookup_elem);
+    int j_null = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 8, 0, 0);
+    mov_reg(&p, 9, 8); alu(&p, BPF_ADD, 9, 1);
+    stx_dw(&p, 0, 9, 0);
+    mov_reg(&p, 2, 8); alu(&p, BPF_DIV, 2, 1000); alu(&p, BPF_ADD, 2, 1700000000);
+    mov_reg(&p, 3, 8); alu(&p, BPF_MOD, 3, 1000); alu(&p, BPF_MUL, 3, 1000000);
+    E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 2, -40, 0));
+    E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 3, -32, 0));
+    mov_reg(&p, 1, 7);
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -40);
+    mov_imm(&p, 3, 16);
+    call_fn(&p, FN_probe_write_user);
+    ja[nja++] = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+
+    int l_exit = p.n;
+    mov_imm(&p, 0, 0);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    p.ins[j113].off = (s16)(l113 - j113 - 1);
+    p.ins[j169].off = (s16)(l169 - j169 - 1);
+    p.ins[jout].off = (s16)(l_exit - jout - 1);
+    p.ins[j_to_body].off = (s16)(lbody - j_to_body - 1);
+    p.ins[j_r0].off = (s16)(l_exit - j_r0 - 1);
+    p.ins[j_null].off = (s16)(l_exit - j_null - 1);
+    for (int i = 0; i < nja; i++) p.ins[ja[i]].off = (s16)(l_exit - ja[i] - 1);
+    return load_rawtp(&p, "clock_exit");
+}
+
+/* ---- getrandom rewrite ---- */
+static int build_rand(int mrt) {
+    struct prog p; memset(&p, 0, sizeof p);
+    int ja[8], nja = 0;
+    exit_prologue(&p);
+    int j_not = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 7, 0, 0, NR_GETRANDOM));
+
+    /* x0 = buf, x1 = len */
+    mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -24);
+    mov_imm(&p, 2, 8);
+    mov_reg(&p, 3, 8); alu(&p, BPF_ADD, 3, OFF_X0);
+    call_fn(&p, FN_probe_read_kernel);
+    int j_r0 = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 7, 10, -24);            /* buf */
+    mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -32);
+    mov_imm(&p, 2, 8);
+    mov_reg(&p, 3, 8); alu(&p, BPF_ADD, 3, OFF_X1);
+    call_fn(&p, FN_probe_read_kernel);
+    int j_r1 = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 8, 10, -32);            /* len */
+    int j_z = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, 0));
+    int j_small = E(&p, I(BPF_JMP|BPF_JLE|BPF_K, 8, 0, 0, 16));
+    mov_imm(&p, 8, 16);
+    int l_after = p.n;
+    st_w(&p, 10, -4, 0);
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+    ld_map(&p, 1, mrt);
+    call_fn(&p, FN_map_lookup_elem);
+    int j_null = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 9, 0, 0);               /* n */
+    mov_reg(&p, 2, 9); alu(&p, BPF_ADD, 2, 1);
+    stx_dw(&p, 0, 2, 0);
+    mov_reg(&p, 2, 9); lddw(&p, 4, 0xbf58476d1ce4e5b9ULL); alu_x(&p, BPF_MUL, 2, 4);
+    lddw(&p, 4, 0x94d049bb133111ebULL); alu_x(&p, BPF_ADD, 2, 4);
+    mov_reg(&p, 3, 9); lddw(&p, 4, 0x2545F4914F6CDD1DULL); alu_x(&p, BPF_MUL, 3, 4);
+    lddw(&p, 4, 0x123456789abcdefULL); alu_x(&p, BPF_ADD, 3, 4);
+    E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 2, -48, 0));
+    E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 3, -40, 0));
+    mov_reg(&p, 1, 7);
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -48);
+    mov_reg(&p, 3, 8);
+    call_fn(&p, FN_probe_write_user);
+    ja[nja++] = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+
+    int l_exit = p.n;
+    mov_imm(&p, 0, 0);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    p.ins[j_not].off = (s16)(l_exit - j_not - 1);
+    p.ins[j_r0].off  = (s16)(l_exit - j_r0 - 1);
+    p.ins[j_r1].off  = (s16)(l_exit - j_r1 - 1);
+    p.ins[j_z].off   = (s16)(l_exit - j_z - 1);
+    p.ins[j_small].off = (s16)(l_after - j_small - 1);
+    p.ins[j_null].off = (s16)(l_exit - j_null - 1);
+    for (int i = 0; i < nja; i++) p.ins[ja[i]].off = (s16)(l_exit - ja[i] - 1);
+    return load_rawtp(&p, "rand_exit");
+}
+
+static int build_ktime_prog(int mtime) {
+    struct prog p; memset(&p, 0, sizeof p);
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+    st_w(&p, 10, -4, 0);
+    ld_map(&p, 1, mtime);
+    call_fn(&p, FN_map_lookup_elem);
+    int j_null = p.n;
+    E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 3, 0, 0);
+    mov_reg(&p, 4, 3); alu(&p, BPF_ADD, 4, 1);
+    stx_dw(&p, 0, 4, 0);
+    mov_reg(&p, 0, 3);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    int out = p.n;
+    mov_imm(&p, 0, 0);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    p.ins[j_null].off = (s16)(out - j_null - 1);
+    return attach_fmodret(&p, "__arm64_sys_times", "__arm64_sys_times");
+}
+
+static int build_skip_prog(const char *fn, const char *tag) {
+    struct prog p; memset(&p, 0, sizeof p);
+    mov_imm(&p, 0, 1);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    return attach_fmodret(&p, fn, tag);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 4) {
+        fprintf(stderr, "usage: %s <seed> <mask> -- cmd [args...]\n", argv[0]);
+        return 2;
+    }
+    u64 seed = strtoull(argv[1], NULL, 0);
+    u64 mask = strtoull(argv[2], NULL, 0);
+    int ci = 3;
+    if (ci < argc && strcmp(argv[ci], "--") == 0) ci++;
+    if (ci >= argc) { fprintf(stderr, "no command\n"); return 2; }
+
+    printf("EFF_ATTACH seed=%llu mask=%llu\n", (unsigned long long)seed, (unsigned long long)mask);
+    fflush(stdout);
+
+    int mc = -1, mr = -1, mctr = -1, mrt = -1, mtime = -1;
+    int links[16]; int nl = 0;
+
+    if (mask & 1) {
+        mctr = map_create(MAP_ARRAY, 4, 8, 1);
+        if (mctr < 0) return 1;
+        map_update(mctr, 0, seed * 1000000ULL);
+        int px = build_clock(mctr);
+        if (px < 0) return 1;
+        int lx = raw_tp_open("sys_exit", px);
+        if (lx < 0) { fprintf(stderr, "raw_tp_open clock: %s\n", strerror(errno)); return 1; }
+    }
+    if (mask & 2) {
+        mrt = map_create(MAP_ARRAY, 4, 8, 1);
+        if (mrt < 0) return 1;
+        map_update(mrt, 0, seed * 0x9e3779b97f4a7c15ULL + 1);
+        int px = build_rand(mrt);
+        if (px < 0) return 1;
+        int lx = raw_tp_open("sys_exit", px);
+        if (lx < 0) { fprintf(stderr, "raw_tp_open rand: %s\n", strerror(errno)); return 1; }
+    }
+    if (mask & 4) {
+        mtime = map_create(MAP_ARRAY, 4, 8, 1);
+        if (mtime < 0) return 1;
+        map_update(mtime, 0, 1700000000ULL + (seed % 1000ULL) * 1000ULL);
+        int l = build_ktime_prog(mtime);
+        if (l < 0) return 1;
+        links[nl++] = l;
+    }
+    if (mask & 8) {
+        int l1 = build_skip_prog("__arm64_sys_clock_nanosleep", "clock_nanosleep");
+        int l2 = build_skip_prog("__arm64_sys_nanosleep", "nanosleep");
+        if (l1 < 0 || l2 < 0) return 1;
+        links[nl++] = l1; links[nl++] = l2;
+    }
+    fflush(stdout);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        execvp(argv[ci], &argv[ci]);
+        perror("execvp");
+        _exit(127);
+    }
+    int st = 0;
+    waitpid(pid, &st, 0);
+    printf("EFF_DONE status=%d\n", st);
+    fflush(stdout);
+    return 0;
+}
