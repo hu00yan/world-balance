@@ -1,0 +1,78 @@
+name: world-balance
+
+# Deterministic regression + fault-injection oracle + short coverage loop,
+# built with FTLC only (no gcc/clang). Userspace only: no kernel patches, no KVM.
+# This is the repo's own run of the ci/world-balance.yml template.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  world-balance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WB: ./wb
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FTLC (pinned release, checksum-verified)
+        run: |
+          set -euo pipefail
+          VER=$(curl -fsSL --retry 5 --retry-delay 3 https://rysana.com/ftlc/latest.txt | tr -d '\r\n')
+          echo "ftlc latest: $VER"
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/checksums.txt \
+            "https://rysana.com/ftlc/releases/$VER/checksums.txt"
+          WANT=$(awk '$2 == "ftlc-x64-linux" {print $1}' /tmp/checksums.txt)
+          test -n "$WANT"
+          curl -fsSL --retry 5 --retry-delay 3 -o "$HOME/ftlc" \
+            "https://rysana.com/ftlc/releases/$VER/ftlc-x64-linux"
+          echo "$WANT  $HOME/ftlc" | sha256sum -c -
+          chmod +x "$HOME/ftlc"
+          "$HOME/ftlc" --version
+
+      - name: Build world-balance (C++23 wb + harness + oracle + covloop, FTLC only)
+        run: |
+          set -euo pipefail
+          make all FTLC="$HOME/ftlc"
+          $WB doctor --build
+          $WB doctor
+
+      - name: Deterministic regression — same seed twice must MATCH
+        run: |
+          set -euo pipefail
+          $WB run --seed 7 -- ./harness/bin/target transact data.bin 5
+
+      - name: Fault injection + invariant oracle (known-buggy workload must fire atomicity)
+        run: |
+          set -euo pipefail
+          mkdir -p .wb
+          $WB seed new --seed 1 --disk-errno EIO@10,15,count=1 --out .wb/fault.seed
+          $WB oracle --bin oracle/bin/kvd2i_m0 \
+            --ops oracle/seeds/ops.seed \
+            --seedfile .wb/fault.seed --expect atomicity
+
+      - name: Clean workload must not fire any invariant
+        run: |
+          set -euo pipefail
+          $WB oracle --bin oracle/bin/logq \
+            --ops oracle/seeds/lq.seed --seed 1 \
+            --forbid atomicity,durability,recovery_consistency,monotonicity,idempotence
+
+      - name: Coverage loop smoke (coverage-guided + blind baseline)
+        run: |
+          set -euo pipefail
+          $WB covloop --iters 100 --reps 1 --arms covbh,blind \
+            --out covloop/results_seed.json
+
+      - name: Upload violating seeds and coverage results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-balance-artifacts
+          path: |
+            covloop/results_seed.json
+            covloop/run_plan/seeds/
+            .wb/
+          if-no-files-found: ignore
