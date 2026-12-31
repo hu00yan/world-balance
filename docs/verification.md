@@ -145,3 +145,16 @@ $ ./wb covloop --iters 100 --reps 1 --arms covbh,blind
 $ ./wb install --into ~/myrepo2 --with-skill --with-ci
   built -> tools/world-balance/wb ; doctor READY ; run RESULT: MATCH
 ```
+
+## SPEED + A4 additions (2026-12-31)
+
+- `speed/` (RESULTS.md, LAYERS.md, detsim_kp.c, init3, qrun scripts, README) and `kernel/a4/`
+  imported. KVM + patched 6.12.99 guest kernel + `mitigations=off pti=off`: full determinism
+  stack **0.62× host native** (light stack 0.39×) vs ptrace 46.5–52.4× / seccomp 23.4–26.9×.
+- `kernel/a4/src/detsim_eff.c` mask bit 4 now fmod_ret on `__x64_sys_time` (syscall
+  boundary) instead of `ktime_get_real_seconds`. Verified in guest on egress-a with the
+  A4 workload (full stack mask=13, scx=1, kernel RNG, `mitigations=off pti=off`):
+  `EFF fmodret=__x64_sys_time btf=131229 ok`, 2/2 identical `TRACE n=96 hash=e85134530a09a6b8`.
+  (Syscall body is skipped, so a non-NULL `time_t *` is not written — documented.)
+- `qemu/kvm-deterministic-guest.sh` added as the KVM launch template (includes
+  `mitigations=off pti=off nokaslr random.trust_cpu=off clocksource=tsc nowatchdog`).

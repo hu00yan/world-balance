@@ -31,6 +31,13 @@ BPF 字节码）保留 C 风格头文件。
   `blkreplay`，网络要 `filter-replay`，串口/键盘在 rr 下自动记录。**坑**：
   `-icount shift=10,sleep=off` + `rr=record` 会静默丢掉全部外部异步输入
   （网络 0/3、串口 0 字节、键盘 0 事件），有输入设备时要用 `shift=auto` 或 `sleep=on`。
+- **KVM 近原生确定性**：打过补丁的 6.12.99 访客内核（vDSO→syscall、种子 RNG、raw-tp 时钟、
+  syscall 边界的 `time()` 钩子、nanosleep 跳过、sched_ext FIFO）+ `mitigations=off pti=off`，
+  完整确定性栈 **0.62× 主机原生**（轻量版 0.39×），对比 ptrace 46.5–52.4× / seccomp 23.4–26.9×。
+  原来最贵的 `fmod_ret ktime_get_real_seconds`（+0.70 µs/op）已换成 syscall 边界的
+  `__x64_sys_time` 钩子。分层边界（我们接管时间/随机/调度/中断定时/外部 IO 顺序；其余
+  syscall/文件系统/网络/进程生命周期全部转发真内核；内存序/原子性靠硬件 + 单 vCPU 串行）
+  见 `speed/LAYERS.md`；启动模板 `qemu/kvm-deterministic-guest.sh`。
 - **内核层**（手动构建）：vDSO/timekeeping 补丁让 glibc 的 `busybox date` 在所有
   clocksource 下读到虚拟时钟，两次独立启动逐字节一致；eBPF raw tracepoint 在
   stock Ubuntu 6.8 上改写 `clock_gettime`/`getrandom` 返回值（每次调用 +46–55%）；
@@ -50,6 +57,7 @@ BPF 字节码）保留 C 风格头文件。
 | oracle 检出 | m0 原子性 40/150 计划；m1 durability 129/150；m2 recovery 108/150；m3 monotonicity 23/150；m4 idempotence 108/150；clean logq 0/100 |
 | covloop | covbh 38 ids vs blind 33；behaviors ~6.5×；oracle 命中率 5/5 rep |
 | QEMU | 5/5 逐字节一致；icount 只比纯 TCG 慢 1.0–1.1×；shift=10 才是 ~20× 慢的来源 |
+| 速度 | KVM + 补丁内核完整栈 0.62× 主机原生（轻量栈 0.39×）；ptrace 46.5–52.4×；seccomp 23.4–26.9× |
 | 快照 | patched QEMU 8.2.2：record == 3 次分支 |
 
 ## 现在做不到的（老实说）

@@ -54,6 +54,8 @@ single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay
 | `kernel/laneA/` | kernel-side determinism: vDSO/timekeeping patch script + FTLC eBPF raw-tracepoint loader (`bpfdet.c`) + **E2 FTLC-only struct_ops sched_ext loader** (`scxraw.c`) | vDSO pinned to virtual clock on patched 6.12.99, two boots IDENTICAL; E2 raw `bpf()` struct_ops FIFO works (`kernel/laneA/DESIGN.md`) |
 | `kernel/a3/` | kernel-side deterministic RNG (per-task SplitMix64 stream, global/optin scope, `/proc/<pid>/detsim_rng`) | 3 boots identical, seed change changes stream, optin scope isolates, and it is **faster** than CRNG (−24% syscall, −90% kernel `get_random_bytes`) |
 | `kernel/ebpf/` | eBPF capability probes (what stock kernels allow: raw tracepoint vs fmod_ret vs struct_ops), hand-written BPF bytecode | capability table for boxd 6.18 / Ubuntu 6.8 / 6.17 (`kernel/ebpf/README.md`) |
+| `kernel/a4/` | whole-guest integration: vDSO patch + seeded RNG + raw-tp clock + syscall-boundary `time()` hook + sleep-skip fmod_ret + sched_ext FIFO in one boot (`detsim_eff.c`, FTLC) | 100/100 identical hash with the full stack, each of the six ablations nondeterministic (`kernel/a4/README.md`) |
+| `speed/` | SPEED lane: KVM + patched guest kernel vs ptrace/seccomp, and the **layer boundary table** (`LAYERS.md`: what we take over / forward to the real kernel / leave to hardware) | full A4 stack with `mitigations=off pti=off`: **0.62× host native** (light stack 0.39×) vs ptrace 46.5–52.4×, seccomp 23.4–26.9× (`speed/RESULTS.md`, `speed/README.md`) |
 | `kernel/a2/` | round-1 sched_ext study (`detsched.bpf.c`, `scxload2.c`) | kept for provenance; E2 in `kernel/laneA` is the working loader |
 | `qemu/b/`, `qemu/b2/`, `qemu/b3/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`); **device determinism** (timers/block/net/serial/kbd) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU; timers 2/2 with icount, block needs `blkreplay`, net needs `filter-replay`, `sleep=off`+`rr=record` drops external input (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`, `qemu/devices.md`) |
 | `formal/` | Lean 4 proofs: effect-table semantics (same-seed determinism, linear effect handler, rollback, fork independence), detsim-seed parser/canonicaliser/FNV-1a contract (termination, bounds, C↔Python hash), five oracle invariants (definitions, checker soundness, mutant witnesses) | `make formal` green: zero `sorry`, 200/200 Lean↔Python hash agreement (`formal/README.md`, `docs/oracle-invariants.md`) |
@@ -114,6 +116,13 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
   FTLC-only sched_ext FIFO loader — proven on patched Linux 6.12.99 under QEMU/KVM.
 - **Deterministic QEMU TCG profile**: `-icount shift=0,sleep=off,align=off` with fixed RTC,
   single thread, `clocksource=tsc`, `nokaslr`, cpu without rdrand/rdseed = 5/5 identical.
+- **Near-native KVM determinism**: with a patched 6.12.99 guest kernel (vDSO→syscall,
+  seeded RNG, raw-tracepoint clock, syscall-boundary `time()` hook, sleep-skip, sched_ext
+  FIFO) and `mitigations=off pti=off`, the full deterministic stack runs at **0.62× host
+  native** (light stack 0.39×) — against 46.5–52.4× for ptrace and 23.4–26.9× for seccomp
+  user-notif. The layer boundary (take over time/random/sched/timers/IO order; forward
+  every other syscall to the real kernel; memory model stays hardware with single-vCPU
+  serialisation) is in `speed/LAYERS.md`; launch template `qemu/kvm-deterministic-guest.sh`.
 
 ## What this cannot do (honest gaps)
 

@@ -36,6 +36,16 @@ BPF/struct_ops, BPF bytecode) remain C-style headers.
   automatic under rr. **Trap:** `-icount shift=10,sleep=off` + `rr=record` silently drops
   all async external input (net 0/3, serial 0 bytes, keyboard 0 events) — use `shift=auto`
   or `sleep=on` with input devices.
+- **Near-native KVM determinism.** With a patched 6.12.99 guest kernel (vDSO→syscall,
+  seeded RNG, raw-tracepoint clock, a syscall-boundary `time()` hook, sleep-skip, sched_ext
+  FIFO) and `mitigations=off pti=off`, the full deterministic stack runs at **0.62× host
+  native** (light stack 0.39×) vs ptrace 46.5–52.4× and seccomp 23.4–26.9×. The old
+  expensive `fmod_ret ktime_get_real_seconds` (+0.70 µs/op) is replaced by an fmod_ret on
+  `__x64_sys_time` at the syscall boundary. The layer boundary (we take over time / random /
+  scheduling / interrupt timers / external IO order; every other syscall, filesystem,
+  network stack and process lifecycle is forwarded untouched to the real kernel; memory
+  ordering stays hardware, handled by single-vCPU serialisation) is in `speed/LAYERS.md`;
+  launch template `qemu/kvm-deterministic-guest.sh`.
 - **Kernel layer (manual recipes).** vDSO/timekeeping patch makes glibc binaries read the
   virtual clock (two independent boots byte-identical); eBPF raw tracepoints rewrite
   `clock_gettime`/`getrandom` on stock Ubuntu 6.8 (+46–55% per syscall); A3 makes the
@@ -56,6 +66,7 @@ BPF/struct_ops, BPF bytecode) remain C-style headers.
 | covloop | covbh 38 ids vs blind 33; ~6.5× distinct behaviors; oracle hit 5/5 reps |
 | QEMU determinism | 5/5 byte-identical guest time; icount costs only 1.0–1.1× plain TCG (shift=10 is the ~20× trap) |
 | snapshot | patched QEMU 8.2.2: record == 3 branches |
+| speed | KVM + patched guest kernel, full stack 0.62× host native (light 0.39×); ptrace 46.5–52.4×; seccomp 23.4–26.9× |
 
 ## Limits (honest)
 

@@ -1,5 +1,13 @@
 # qemu — deterministic QEMU TCG configuration + snapshot/time travel + devices
 
+## KVM deterministic guest template
+
+`kvm-deterministic-guest.sh` — KVM, single vCPU, patched 6.12.99 guest kernel with the
+A4 effect stack (vDSO→syscall, seeded RNG, raw-tp clock, syscall-boundary `time()` hook,
+sleep-skip, sched_ext FIFO) and **`mitigations=off pti=off`** on the cmdline. Measured
+full stack: 0.62× host native (light stack 0.39×) vs ptrace 46.5–52.4× and seccomp
+23.4–26.9× (`../speed/RESULTS.md`, layering in `../speed/LAYERS.md`).
+
 ## Device determinism (timers, block, net, serial, keyboard)
 
 Timers are deterministic with icount alone (TSC / HPET / acpi_pm, 2/2 identical). Block
