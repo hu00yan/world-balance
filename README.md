@@ -1,5 +1,8 @@
 # world-balance
 
+[![formal](https://github.com/hu00yan/world-balance/actions/workflows/formal.yml/badge.svg?branch=main)](https://github.com/hu00yan/world-balance/actions/workflows/formal.yml)
+[![world-balance](https://github.com/hu00yan/world-balance/actions/workflows/world-balance.yml/badge.svg?branch=main)](https://github.com/hu00yan/world-balance/actions/workflows/world-balance.yml)
+
 > alias: **haschwalth**
 
 Determinism testing for Linux binaries, from a plain userspace tool up to kernel-level
@@ -217,6 +220,9 @@ What **cannot** run in hosted CI:
 
 The workflow template is [`ci/world-balance.yml`](ci/world-balance.yml); `wb install --with-ci`
 copies it to `.github/workflows/world-balance.yml`. Replace the sample target with your binary.
+This repo runs the same steps on its own push/PR via
+[`.github/workflows/world-balance.yml`](.github/workflows/world-balance.yml), alongside
+[`formal.yml`](.github/workflows/formal.yml) for `make formal`; both are green on `main`.
 
 ## Roadmap
 
