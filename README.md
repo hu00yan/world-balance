@@ -1,0 +1,176 @@
+# world-balance
+
+> alias: **haschwalth**
+
+Determinism testing for Linux binaries, from a plain userspace tool up to kernel-level
+deterministic time and RNG. Same seed → same trace; inject faults at any syscall sequence
+point; check invariants; explore the fault-plan space with coverage feedback.
+
+Everything here is the productized result of the `detsim` swarm (lanes A, A3, B/B2, F, F3,
+FORM, G/G2, H2, harness, eBPF) — every piece below carries the measurement that proved it
+and the command that reproduces it.
+
+## What you get in 60 seconds
+
+```sh
+# 0. prerequisites: Linux x86_64, python3, FTLC (https://rysana.com/ftlc/)
+./wb doctor --build                         # builds harness + oracle + covloop workloads
+
+# 1. deterministic regression: same seed twice -> compare traces
+./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
+
+# 2. fault injection + invariant oracle
+./wb seed new --seed 1 --disk-errno EIO@10,15,count=1 --out .wb/fault.seed
+./wb oracle --bin oracle/bin/kvd2i_m0 --ops oracle/seeds/ops.seed --seedfile .wb/fault.seed --expect atomicity
+
+# 3. coverage-guided seed loop
+./wb covloop --iters 300 --reps 1 --arms covbh,blind
+```
+
+To put it in **your own repo** (vendors the tool and optionally the skill + CI workflow):
+
+```sh
+./wb install --into /path/to/your/repo --with-skill --with-ci
+# then in that repo:
+./tools/world-balance/wb doctor --build
+./tools/world-balance/wb run --seed 7 -- ./path/to/your-binary args
+```
+
+The agent-facing instructions are in [`skills/world-balance/SKILL.md`](skills/world-balance/SKILL.md);
+the GitHub Actions template is [`ci/world-balance.yml`](ci/world-balance.yml).
+
+## What is here
+
+| path | what it is | status / evidence |
+|---|---|---|
+| `seed/` | **detsim-seed v1** text event-list format: canonical form, FNV-1a hash, Python parser/mutator, C twin inside the harness | C ↔ Python hash equal; harness sanity 15/15 (`seed/REPORT.md`) |
+| `harness/` | ptrace tracer `tracesample`, `tracediff`, `snapbranch`, `fasttrace` (seccomp user-notif), `speedbench`, in-process `detsim_trace.h` | same-seed MATCH, different-seed first divergence, 4/4 snapbranch, 15/15 sanity; ~68× slower than native (ptrace), fasttrace 2.2× faster than ptrace (`harness/README.md`) |
+| `oracle/` | reusable 5-invariant oracle library `inv.h`/`inv.c` (atomicity, durability, recovery_consistency, monotonicity, idempotence) + `kvd2i` mutant matrix + clean `logq` workload + scan tool | each mutant caught by its own invariant, clean workload 0 fires over 100 random plans (`oracle/README.md`) |
+| `covloop/` | coverage-guided seed exploration `covplan.py` (seed = fault plan) + `kvd3` workload with COV sites + behavior hash + oracle | covbh 38 ids vs blind 33, ~6.5× distinct behaviors, oracle hit in every rep (`covloop/README.md`) |
+| `kernel/laneA/` | kernel-side determinism: vDSO/timekeeping patch script + FTLC eBPF raw-tracepoint loader (`bpfdet.c`) + **E2 FTLC-only struct_ops sched_ext loader** (`scxraw.c`) | vDSO pinned to virtual clock on patched 6.12.99, two boots IDENTICAL; E2 raw `bpf()` struct_ops FIFO works (`kernel/laneA/DESIGN.md`) |
+| `kernel/a3/` | kernel-side deterministic RNG (per-task SplitMix64 stream, global/optin scope, `/proc/<pid>/detsim_rng`) | 3 boots identical, seed change changes stream, optin scope isolates, and it is **faster** than CRNG (−24% syscall, −90% kernel `get_random_bytes`) |
+| `kernel/ebpf/` | eBPF capability probes (what stock kernels allow: raw tracepoint vs fmod_ret vs struct_ops), hand-written BPF bytecode | capability table for boxd 6.18 / Ubuntu 6.8 / 6.17 (`kernel/ebpf/README.md`) |
+| `kernel/a2/` | round-1 sched_ext study (`detsched.bpf.c`, `scxload2.c`) | kept for provenance; E2 in `kernel/laneA` is the working loader |
+| `qemu/b/`, `qemu/b2/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops (not a chaining loss) (`qemu/b2/README.md`) |
+| `formal/` | Lean 4 model of the effect-table semantics: same-seed determinism, linear effect handler, rollback, fork independence | `lake build` green, zero `sorry`, only `propext`/`Quot.sound` (`formal/README.md`) |
+| `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
+| `wb` | the CLI wrapping all of the above | `wb doctor | build | seed | run | diff | oracle | covloop | install` |
+| `skills/world-balance/SKILL.md` | instructions for an agent to install and use it on its own repo | tested from a clean clone end to end |
+
+## The seed format (why it is the backbone)
+
+One text file drives the ptrace tracer, the in-process API and the coverage loop:
+
+```
+# detsim-seed v1 seed=1
+clock.jump at=1 ms=5000
+disk.errno at=10 errno=EIO ops=write,fsync count=1
+net.loss at=1 pct=25
+sched.pick at=3 actor=2
+effect.rand at=4 value=deadbeef
+```
+
+`hash` = FNV-1a 64 over the canonical text; the trace header carries the plan hash
+(`# detsim-trace v1 seed=<n> plan=<16-hex> lane=<ptrace|inproc|seccomp_notif>`), so a trace
+names the exact seed that produced it. Full grammar, canonicalisation rules and CLI are in
+[`seed/SPEC.md`](seed/SPEC.md).
+
+## What this can do today (measured)
+
+- **Same-seed determinism regression** for unmodified Linux x86_64 single-threaded binaries:
+  virtual clock + seeded getrandom + ASLR off; two runs diff `MATCH` (`wb run`).
+- **First divergence** between two traces by syscall sequence (`wb diff`), with fault
+  annotations (`FAULT=disk_errno`, `FAULT=net_loss`, `FAULT=virt_sleep`).
+- **Fault injection** at an exact sequence point from the seed: disk errno (EIO/ENOSPC/…),
+  clock jump, net loss %, net delay ms, and a cooperative serial scheduler (`sched.pick`).
+- **Snapshot branch compare** (`snapbranch`): checkpoint at event N (deterministic replay),
+  clean branch matches the uninterrupted path, fault branch diverges, fault branch reproduces.
+- **Invariant oracle library** (`oracle/src/inv.h`): attach to any C workload with 4 callbacks
+  and get `INVARIANT <kind>` lines + one `INVSTAT` summary; validated against 5 mutant classes
+  and a clean workload with 0 false positives.
+- **Coverage-guided fault-plan exploration** (`wb covloop`): seed event-list mutation, site
+  coverage + behavior-hash novelty (`covbh`), violating seed saved to disk.
+- **Faster tracer path** (`fasttrace`, seccomp user-notif, 2.2× faster than ptrace) and a
+  speed benchmark (`speedbench`).
+- **Formal semantics** of the seed/effect-table model in Lean 4 (determinism, rollback,
+  fork independence — zero `sorry`).
+- **Kernel-level determinism** (manual, needs a kernel build): vDSO forced to the virtual
+  clock, deterministic `getrandom`/`/dev/urandom`/`get_random_*` from a seed, and a
+  FTLC-only sched_ext FIFO loader — proven on patched Linux 6.12.99 under QEMU/KVM.
+- **Deterministic QEMU TCG profile**: `-icount shift=0,sleep=off,align=off` with fixed RTC,
+  single thread, `clocksource=tsc`, `nokaslr`, cpu without rdrand/rdseed = 5/5 identical.
+
+## What this cannot do (honest gaps)
+
+- **No true snapshot / rollback / time travel.** `snapbranch` is deterministic replay to
+  event N, not a memory snapshot; there is no snapshot tree, no COW fork image, no CRIU
+  integration, no multiverse. Whole-guest snapshot/restore at Antithesis speed is not here;
+  QEMU `savevm` under record/replay is refused by QEMU (`replay_can_snapshot()` false while
+  async events are pending).
+- **No SMP determinism.** QEMU record/replay refuses `smp>1`; the serial scheduler in
+  `tracesample` is cooperative (precise only for value-checked futex waits, 50 ms watchdog
+  for other blocking syscalls). Multi-threaded interleavings are recorded, not controlled.
+- **vDSO clock reads need a patched kernel.** eBPF has no vDSO hook: on a stock kernel a
+  glibc binary keeps reading real time. The kernel patch (`arch_vdso_clocksource_ok -> false`)
+  works but means building Linux 6.12.99 yourself. Same for `fmod_ret` on `ktime_*` /
+  `getrandom` (error-injection whitelist only has `__do_sys_ni_syscall` on stock 6.8).
+- **A3 does not intercept RDRAND/RDSEED** (`arch_get_random_*`); boot with `nokaslr
+  random.trust_cpu=off` for full kernel RNG determinism.
+- **Coverage is site-level in the traced path**, not full basic-block coverage: KCOV is off
+  in the box kernel, FTLC has no sancov, and DynamoRIO `drcov` cannot see the ptrace-traced
+  child. `kvd3` has 38 explicit `COV(id)` sites; `covloop` rewards new ids or new behavior
+  hashes. The DynamoRIO path (`covloop/src/covloop.py`) exists but needs DR installed.
+- **Network faulting is syscall-boundary only** (sendto/recvfrom drop/delay, deterministic
+  PRNG loss); no packet-level TCP model, no bandwidth/routing.
+- **Kernel pieces are build-and-boot recipes**, not one-command installs: they need the
+  egress-a style box with QEMU/KVM and a 6.12.99 kernel tree (lane A/B2 results were measured
+  there; scripts still carry `/home/boxd/...` paths).
+- **The oracle only covers single-threaded state invariants**; it cannot detect races or
+  silent corruption that leaves all four callbacks identical.
+- **Tracer overhead is real**: ptrace ~68× slower than native on the 6-syscall/op workload
+  (~42 µs/event); seccomp user-notif ~32× slower. Not for throughput tests.
+
+## CI
+
+What **can** run in GitHub Actions (no kernel changes, no KVM):
+
+- build harness + oracle + covloop with FTLC (`wb doctor --build`)
+- deterministic regression: `wb run --seed 7 -- <your-binary> <args>` (single-threaded target)
+- fault injection + invariant oracle (`wb oracle ... --expect atomicity`, and a clean
+  workload with `--forbid ...`)
+- a short coverage loop smoke (`wb covloop --iters 100 --reps 1`)
+
+What **cannot** run in hosted CI:
+
+- anything that needs a patched kernel (lane A vDSO patch, A3 RNG patch, E2 struct_ops
+  loader, `kernel/ebpf` probes)
+- QEMU/KVM boot determinism tests (`qemu/b2`, need KVM or a long TCG boot)
+- DynamoRIO-based coverage (`covloop/src/covloop.py`, needs DR installed)
+
+The workflow template is [`ci/world-balance.yml`](ci/world-balance.yml); `wb install --with-ci`
+copies it to `.github/workflows/world-balance.yml`. Replace the sample target with your binary.
+
+## Roadmap
+
+1. **True snapshot/fork tree**: checkpoint the traced process at a syscall boundary
+   (`fork()` + COW or CRIU) instead of replay; store a snapshot tree so one run can branch
+   N ways and roll back — the biggest missing piece vs Antithesis.
+2. **Multi-thread determinism**: extend the cooperative serial scheduler to a full
+   deterministic run-queue (futex waiters, poll/epoll ready order, signal delivery), or use
+   sched_ext on ≥ 6.12 with the E2 loader as the kernel-side scheduler.
+3. **Basic-block coverage in the traced child**: a deterministic runtime hook (explicit
+   COV sites, or a compiler-inserted coverage pass) and KCOV when the kernel supports it.
+4. **Kernel pieces as installable patches**: versioned patch sets for 6.12.x (vDSO +
+   timekeeping, RNG, sched_ext), with a one-shot build script and a prebuilt initramfs test.
+5. **Orchestration layer**: import a failing seed from CI as a regression test fixture;
+   `wb bisect` over a seed file; JUnit output for CI dashboards.
+6. **Network model**: packet-level fault plans in the seed format (`net.rule` events).
+
+## Provenance
+
+Built from `detsim` swarm handoffs (2026-12-31). Raw evidence lives next to each component
+(`harness/sanity-last.log`, `oracle/results/`, `kernel/*/results/`, `kernel/*/logs/`,
+`formal/build.log`, `qemu/b2/results/`). Measurements quoted above are the lanes' own
+measured numbers on `egress-a` / `egress-b` (Linux 6.18 boxd, QEMU 8.2.2), and the
+userspace flow (`wb doctor/run/oracle/covloop`) is re-run from a clean clone as part of
+this repo's release check.

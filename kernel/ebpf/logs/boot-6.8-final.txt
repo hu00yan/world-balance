@@ -1,0 +1,27 @@
+-rw-r--r-- 1 boxd boxd 2176059 Dec 31 07:19 initrd.cpio.gz
+=== boot ok ===
+6.8.0-163-generic
+btf: vmlinux
+error_injection count: 995
+error_injection exact:
+__do_sys_getpid	ERRNO
+__x64_sys_clock_gettime	ERRNO
+__x64_sys_getrandom	ERRNO
+__x64_sys_gettimeofday	ERRNO
+__x64_sys_time	ERRNO
+=== loader start uid=0 ===
+vDSO clock_gettime while fmod_ret active (should be real, not sentinel): 777.000000888
+cgt fmod_ret: ret=-1 errno=1234(Unknown error 1234) ts=777.000000888
+after detach: ret=0 errno=0 ts=2.636100227
+cycles/op raw cgt baseline: 1949.6 1965.2 2063.4 | attached: 1978.9 2100.8 2102.5 (+68.0 = +3.4%)
+cycles/op vDSO baseline: 2014.8 1982.7 2053.9 | with fmod_ret active: 1996.6 2153.0 2201.5
+cgt0 pass-through: ret=0 ts=3.837896667
+cycles/op raw cgt baseline: 2077.9 2158.9 2086.7 2010.3 | pass-through fmod_ret: 2497.0 2697.2 2743.3 2752.7 | delta +589.1 cyc (+28.27%)
+vDSO sample (no attach now): 3.852321716
+gr fmod_ret(ret=0): ret=16 errno=0 data=40a2
+gtod fmod_ret(ret=-77): ret=-1 errno=77(File descriptor in bad state) tv=777.000888
+time fmod_ret(ret=-55): ret=-1 errno=55(No anode)
+=== loader done ===
+=== done ===
+[    4.846161] ACPI: PM: Preparing to enter system sleep state S5
+[    4.848138] reboot: Power down

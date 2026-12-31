@@ -1,0 +1,180 @@
+#!/bin/bash
+# sanity.sh — self check of the detsim acceptance harness (run on egress-a after `make`).
+# Covers: trace determinism + first-divergence, snapshot branch compare,
+#         fault trio (disk errno / net loss+delay / clock jump),
+#         speed comparison, lane-A in-process API, fork-follow tracing.
+set -u
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$HERE" || exit 1
+BIN=./bin
+TMP="$(mktemp -d /tmp/detsim-sanity.XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+
+say() { printf '%s %s\n' "$1" "$2"; }
+pass=0; fail=0
+ok()  { say PASS "$1"; pass=$((pass+1)); }
+bad() { say FAIL "$1"; fail=$((fail+1)); }
+
+echo "== detsim harness sanity ($(uname -srm), $(date -u +%FT%TZ))"
+echo "   tmp=$TMP"
+
+# 0. build already done by caller (`make`); check binaries exist
+for b in tracesample tracediff snapbranch speedbench target demo_laneA; do
+  [ -x "$BIN/$b" ] || { echo "missing $BIN/$b, run make first"; exit 1; }
+done
+
+DATA="$TMP/data.bin"; TRACE="$TMP/t.trace"
+
+# 1. same seed twice -> identical trace hash and byte-identical events
+$BIN/tracesample --trace "$TMP/a.trace" --seed 1 --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/a.out"
+$BIN/tracesample --trace "$TMP/b.trace" --seed 1 --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/b.out"
+if $BIN/tracediff "$TMP/a.trace" "$TMP/b.trace" > "$TMP/diff1.out" && cmp -s "$TMP/a.out" "$TMP/b.out"; then
+  ok "1. trace: same seed -> identical trace+result ($(head -1 "$TMP/a.out" | tr -d '\n'))"
+else
+  bad "1. trace: same seed produced different traces"; cat "$TMP/diff1.out"
+fi
+
+# 1b. different seed -> first divergence reported
+$BIN/tracesample --trace "$TMP/c.trace" --seed 2 --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/c.out"
+if $BIN/tracediff "$TMP/a.trace" "$TMP/c.trace" --first > "$TMP/diff2.out"; then
+  bad "1b. different seed did not diverge"
+else
+  if grep -q '^DIVERGE' "$TMP/diff2.out"; then
+    ok "1b. tracediff reports first divergence: $(grep -m1 DIVERGE "$TMP/diff2.out")"
+  else
+    bad "1b. tracediff output missing DIVERGE"; cat "$TMP/diff2.out"
+  fi
+fi
+
+# 2. snapshot branch compare with a fault branch
+if $BIN/snapbranch --at 8 --branch-fault disk-errno:EIO --keep "$TMP/snap" -- $BIN/target transact "$DATA" 3 > "$TMP/snap.out" 2>&1; then
+  ok "2. snapbranch: 4/4 checks ($(grep -c '^PASS' "$TMP/snap.out") PASS)"
+else
+  bad "2. snapbranch failed"; cat "$TMP/snap.out"
+fi
+
+# 3a. disk errno injection -> target returns 3 and trace carries FAULT=disk_errno
+$BIN/tracesample --trace "$TMP/disk.trace" --disk-errno EIO --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/disk.out"
+rc=$?
+if [ $rc -eq 3 ] && grep -q 'FAULT=disk_errno' "$TMP/disk.trace"; then
+  ok "3a. disk errno: target exit=$rc, $(grep -m1 FAULT= "$TMP/disk.trace" | cut -d'|' -f2- | cut -c1-60)"
+else
+  bad "3a. disk errno: rc=$rc (want 3), trace FAULT lines: $(grep -c FAULT "$TMP/disk.trace")"
+fi
+
+# 3b. net loss 100% -> recv returns EAGAIN, target returns 4
+$BIN/tracesample --trace "$TMP/net.trace" --net-loss 100 --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/net.out"
+rc=$?
+if [ $rc -eq 4 ] && grep -q 'FAULT=net_loss' "$TMP/net.trace"; then
+  ok "3b. net loss: target exit=$rc, faults=$(grep -c FAULT=net_loss "$TMP/net.trace")"
+else
+  bad "3b. net loss: rc=$rc (want 4)"
+fi
+
+# 3c. net delay 10 ms on 2 ops (4 socket calls) -> wall time >= 35 ms
+t0=$(date +%s%N)
+$BIN/tracesample --trace "$TMP/delay.trace" --net-delay 10 --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/delay.out"
+t1=$(date +%s%N)
+ms=$(( (t1 - t0) / 1000000 ))
+if [ $ms -ge 35 ]; then
+  ok "3c. net delay: wall=${ms}ms for 2 ops @10ms/socket-call"
+else
+  bad "3c. net delay: wall=${ms}ms (expected >=35)"
+fi
+
+# 3d. clock jump 5000 ms at start
+$BIN/tracesample --trace "$TMP/clk.trace" --clock-jump 5000@1 --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/clk.out"
+if grep -q 'ts=1700000005' "$TMP/clk.trace"; then
+  ok "3d. clock jump: $(grep -m1 clock_gettime "$TMP/clk.trace")"
+else
+  bad "3d. clock jump not observed: $(grep -m1 clock_gettime "$TMP/clk.trace")"
+fi
+
+# 4. speed comparing same workload native vs simulated
+if $BIN/speedbench --ops 1000 --target $BIN/target --work "$TMP" --json > "$TMP/speed.json" && grep -q '"ops":1000' "$TMP/speed.json"; then
+  ok "4. speedbench: $(cat "$TMP/speed.json")"
+else
+  bad "4. speedbench failed"; cat "$TMP/speed.json" 2>/dev/null
+fi
+
+# 5. lane A in-process trace API + tracediff
+$BIN/demo_laneA "$TMP/laneA1.trace" 7 > /dev/null
+$BIN/demo_laneA "$TMP/laneA2.trace" 7 > /dev/null
+$BIN/demo_laneA "$TMP/laneA3.trace" 8 > /dev/null
+if $BIN/tracediff "$TMP/laneA1.trace" "$TMP/laneA2.trace" > /dev/null && \
+   ! $BIN/tracediff "$TMP/laneA1.trace" "$TMP/laneA3.trace" --first > "$TMP/laneAdiff.out"; then
+  ok "5. laneA API: same seed matches, other seed diverges ($(grep -m1 DIVERGE "$TMP/laneAdiff.out" | cut -c1-60))"
+else
+  bad "5. laneA API check failed"
+fi
+
+# 5b. fast path (seccomp user-notif): deterministic + same result as ptrace and as native-seeded
+$BIN/fasttrace --trace "$TMP/fastA.trace" --seed 1 --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/fastA.out"
+$BIN/fasttrace --trace "$TMP/fastB.trace" --seed 1 --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/fastB.out"
+if $BIN/tracediff "$TMP/fastA.trace" "$TMP/fastB.trace" > /dev/null && cmp -s "$TMP/fastA.out" "$TMP/a.out"; then
+  ok "5b. fasttrace (seccomp): deterministic and matches ptrace result ($(head -1 "$TMP/fastA.out" | tr -d '\n'))"
+else
+  bad "5b. fasttrace determinism/result mismatch"; diff "$TMP/fastA.out" "$TMP/a.out" | head -4
+fi
+
+# 6. fork-follow tracing: children show up as separate pids (interleaving is not
+#    deterministic, so this checks coverage, not hash equality)
+$BIN/tracesample --trace "$TMP/follow.trace" --follow --quiet -- /bin/sh -c "/bin/echo one; /bin/echo two" > /dev/null 2>&1
+pids=$(awk -F'|' '!/^#/ {print $2}' "$TMP/follow.trace" | sort -u | wc -l | tr -d ' ')
+if [ "$pids" -ge 2 ]; then
+  ok "6. fork-follow: traced $pids pids, $(grep -c '|' "$TMP/follow.trace") events"
+else
+  bad "6. fork-follow: expected >=2 pids, got $pids"
+fi
+
+# 7. unified seed file (detsim-seed v1): C tracer hash == Python twin hash,
+#    same seed file reproduces the trace, and the file is equivalent to the legacy flags
+PYH=$(python3 src/detsim_seed.py hash tests/seeds/fault.seed)
+$BIN/tracesample --trace "$TMP/s1.trace" --seedfile tests/seeds/fault.seed --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/s1.out"
+$BIN/tracesample --trace "$TMP/s2.trace" --seedfile tests/seeds/fault.seed --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/s2.out"
+CH=$(head -1 "$TMP/s1.trace" | sed -n 's/.*plan=\([0-9a-f]\{16\}\).*/\1/p')
+$BIN/tracesample --trace "$TMP/s3.trace" --seed 1 --disk-errno EIO@10,15 --clock-jump 5000@1 --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/s3.out"
+if [ "$PYH" = "$CH" ] && $BIN/tracediff "$TMP/s1.trace" "$TMP/s2.trace" > /dev/null && \
+   $BIN/tracediff "$TMP/s1.trace" "$TMP/s3.trace" > /dev/null; then
+  ok "7. seed file: hash C==Python ($CH), same seed file -> MATCH, == legacy flags"
+else
+  bad "7. seed file check failed: py=$PYH c=$CH"
+fi
+
+# 7b. seed diff / mutate CLI
+python3 src/detsim_seed.py mutate tests/seeds/fault.seed --rng 3 --out "$TMP/mut.seed" > /dev/null
+if python3 src/detsim_seed.py diff tests/seeds/fault.seed "$TMP/mut.seed" | grep -q '^[-+]' ; then
+  ok "7b. seed mutate+diff: $(python3 src/detsim_seed.py diff tests/seeds/fault.seed "$TMP/mut.seed" | head -1)"
+else
+  bad "7b. seed mutate produced no diff"
+fi
+
+# 7c. lane A consumes the same seed notation (effect table) and records plan hash
+$BIN/demo_laneA "$TMP/la_seed.trace" 7 10 tests/seeds/lanea.seed > /dev/null
+PL=$(head -1 "$TMP/la_seed.trace" | sed -n 's/.*plan=\([0-9a-f]\{16\}\).*/\1/p')
+PYL=$(python3 src/detsim_seed.py hash tests/seeds/lanea.seed)
+if [ -n "$PL" ] && [ "$PL" = "$PYL" ] && grep -q '^# seed-event sched.pick' "$TMP/la_seed.trace"; then
+  ok "7c. laneA seed table: plan=$PL matches Python hash, sched.pick consumed ($(grep -c '^# seed-event' "$TMP/la_seed.trace") events)"
+else
+  bad "7c. laneA seed table failed: plan=$PL py=$PYL"
+fi
+
+# 8. serial deterministic scheduler: sched.pick events pick tracee interleaving
+if [ -x "$BIN/sched2" ]; then
+  for i in 1 2 3; do
+    timeout 20 $BIN/tracesample --trace "$TMP/sc$i.trace" --seedfile tests/seeds/sched_interleave.seed --quiet -- $BIN/sched2 > "$TMP/sc$i.out"
+  done
+  timeout 20 $BIN/tracesample --trace "$TMP/sc_rr.trace" --sched --quiet -- $BIN/sched2 > "$TMP/sc_rr.out"
+  if $BIN/tracediff "$TMP/sc1.trace" "$TMP/sc2.trace" > /dev/null && \
+     $BIN/tracediff "$TMP/sc2.trace" "$TMP/sc3.trace" > /dev/null && \
+     grep -q 'LOG ABABABABABAB' "$TMP/sc1.out" && grep -q 'LOG AAAAAABBBBBB' "$TMP/sc_rr.out"; then
+    ok "8. sched.pick plan: 3/3 identical traces, interleaving $(cat "$TMP/sc1.out" | tr -d '\n') vs RR $(cat "$TMP/sc_rr.out" | tr -d '\n')"
+  else
+    bad "8. serial scheduler: $(cat "$TMP/sc1.out" 2>/dev/null | tr -d '\n') / rr $(cat "$TMP/sc_rr.out" 2>/dev/null | tr -d '\n')"
+  fi
+else
+  bad "8. sched2 binary missing"
+fi
+
+echo "== summary: $pass passed, $fail failed"
+[ $fail -eq 0 ] || exit 1

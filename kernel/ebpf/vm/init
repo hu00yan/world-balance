@@ -1,0 +1,16 @@
+#!/bin/busybox sh
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+mkdir -p /sys/fs/bpf
+mount -t bpf bpf /sys/fs/bpf 2>/dev/null
+echo "=== boot ok ==="
+uname -r
+echo -n "btf: "; ls /sys/kernel/btf/ 2>&1
+echo -n "error_injection count: "; wc -l < /sys/kernel/debug/error_injection/list 2>&1
+echo "error_injection exact:"; grep -wE "__x64_sys_(getrandom|clock_gettime|gettimeofday|time)|__do_sys_getpid|ktime_get|ktime_get_real_seconds|ktime_get_mono_fast_ns|get_random_u64|get_random_u32" /sys/kernel/debug/error_injection/list 2>/dev/null | sort -u | head -20
+/tests
+echo "=== done ==="
+poweroff -f

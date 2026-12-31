@@ -1,0 +1,29 @@
+{
+  "bin": "./logq",
+  "ops": "lq.seed",
+  "plans": 100,
+  "plans_hit": {
+    "atomicity": 0,
+    "durability": 0,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_fires": {
+    "atomicity": 0,
+    "durability": 0,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_checks": {
+    "atomicity": 143,
+    "durability": 147,
+    "recovery_consistency": 208,
+    "monotonicity": 990,
+    "idempotence": 208
+  }
+}
+
+  A new version of boxd is available (v0.3.14). Update with:
+    curl -fsSL https://boxd.sh/downloads/install.sh | sh

@@ -1,0 +1,6 @@
+name = "detsim_form"
+version = "0.1.0"
+defaultTargets = ["Detsim"]
+
+[[lean_lib]]
+name = "Detsim"

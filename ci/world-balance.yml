@@ -1,0 +1,80 @@
+name: world-balance
+
+# Deterministic regression + fault-injection oracle + short coverage loop.
+# Userspace only: no kernel patches, no KVM, no sched_ext/eBPF.
+# Installed by `wb install --into <repo> --with-ci` (expects tools/world-balance).
+# Replace the sample target in "Deterministic regression" with your own binary.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  world-balance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      WB: ./tools/world-balance/wb
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FTLC (pinned release, checksum-verified)
+        run: |
+          set -euo pipefail
+          VER=$(curl -fsSL --retry 5 --retry-delay 3 https://rysana.com/ftlc/latest.txt | tr -d '\r\n')
+          echo "ftlc latest: $VER"
+          curl -fsSL --retry 5 --retry-delay 3 -o /tmp/checksums.txt \
+            "https://rysana.com/ftlc/releases/$VER/checksums.txt"
+          WANT=$(awk '$2 == "ftlc-x64-linux" {print $1}' /tmp/checksums.txt)
+          test -n "$WANT"
+          curl -fsSL --retry 5 --retry-delay 3 -o "$HOME/ftlc" \
+            "https://rysana.com/ftlc/releases/$VER/ftlc-x64-linux"
+          echo "$WANT  $HOME/ftlc" | sha256sum -c -
+          chmod +x "$HOME/ftlc"
+          "$HOME/ftlc" --version
+
+      - name: Build world-balance (harness + oracle + covloop, FTLC only)
+        run: |
+          set -euo pipefail
+          $WB doctor --build
+          $WB doctor
+
+      - name: Deterministic regression — same seed twice must MATCH
+        run: |
+          set -euo pipefail
+          # Replace ./harness/bin/target ... with your own binary and arguments.
+          # Use relative paths: each repetition runs in a fresh working directory.
+          $WB run --seed 7 -- ./tools/world-balance/harness/bin/target transact data.bin 5
+
+      - name: Fault injection + invariant oracle (known-buggy workload must fire atomicity)
+        run: |
+          set -euo pipefail
+          mkdir -p .wb
+          $WB seed new --seed 1 --disk-errno EIO@10,15,count=1 --out .wb/fault.seed
+          $WB oracle --bin tools/world-balance/oracle/bin/kvd2i_m0 \
+            --ops tools/world-balance/oracle/seeds/ops.seed \
+            --seedfile .wb/fault.seed --expect atomicity
+
+      - name: Clean workload must not fire any invariant
+        run: |
+          set -euo pipefail
+          $WB oracle --bin tools/world-balance/oracle/bin/logq \
+            --ops tools/world-balance/oracle/seeds/lq.seed --seed 1 \
+            --forbid atomicity,durability,recovery_consistency,monotonicity,idempotence
+
+      - name: Coverage loop smoke (coverage-guided + blind baseline)
+        run: |
+          set -euo pipefail
+          $WB covloop --iters 100 --reps 1 --arms covbh,blind \
+            --out tools/world-balance/covloop/results_seed.json
+
+      - name: Upload violating seeds and coverage results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: world-balance-artifacts
+          path: |
+            tools/world-balance/covloop/results_seed.json
+            tools/world-balance/covloop/run_plan/seeds/
+            .wb/
+          if-no-files-found: ignore

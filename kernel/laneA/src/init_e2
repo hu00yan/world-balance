@@ -1,0 +1,18 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+echo "=== boot ok ==="
+uname -a
+echo -n "btf: "; ls /sys/kernel/btf/ 2>&1
+if [ -x /cpubench ]; then echo "--- cpubench baseline (no scx)"; /cpubench; fi
+if [ -x /scxraw ]; then
+  echo "--- scxraw: date under raw-bpf detsim_fifo"
+  /scxraw /bin/busybox date
+  echo "--- scxraw: cpubench under raw-bpf detsim_fifo"
+  /scxraw /cpubench
+fi
+echo "=== done ==="
+poweroff -f

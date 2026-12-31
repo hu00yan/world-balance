@@ -1,0 +1,16 @@
+== detsim harness sanity (Linux 6.18.0-boxd6 x86_64, 2026-12-31T07:34:00Z)
+   tmp=/tmp/detsim-sanity.fTVV87
+PASS 1. trace: same seed -> identical trace+result (RESULT checksum=6538532bcdf82d3f ops=5)
+PASS 1b. tracediff reports first divergence: DIVERGE event index 8 (A seq 8, B seq 8)
+PASS 2. snapbranch: 4/4 checks (4 PASS)
+PASS 3a. disk errno: target exit=3, openat|dirfd=-100 path=/tmp/detsim-sanity.fTVV87/data.bin fl
+PASS 3b. net loss: target exit=4, faults=2
+PASS 3c. net delay: wall=43ms for 2 ops @10ms/socket-call
+PASS 3d. clock jump: 7|clock_gettime|clk=0 ts=1700000005.000000000|0
+PASS 4. speedbench: RESULT checksum=9606c4cc9c9820da ops=1000
+DONE sec=1700000001 nsec=0
+{"ops":1000,"native_ms":3.741,"sim_ms":253.377,"native_ops_s":267289.9,"sim_ops_s":3946.7,"slowdown":67.73,"sim_events":6010,"events_per_op":6.01,"tracer_us_per_event":42.16,"exit_native":0,"exit_sim":0,"fast_ms":99.500,"fast_ops_s":10050.2,"fast_vs_ptrace":2.55,"exit_fast":0}
+PASS 5. laneA API: same seed matches, other seed diverges (DIVERGE event index 1 (A seq 1, B seq 1))
+PASS 5b. fasttrace (seccomp): deterministic and matches ptrace result (RESULT checksum=6538532bcdf82d3f ops=5)
+PASS 6. fork-follow: traced 3 pids, 276 events
+== summary: 11 passed, 0 failed

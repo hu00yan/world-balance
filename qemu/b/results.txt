@@ -1,0 +1,49 @@
+# detsim B raw results (2026-12-31)
+
+QEMU 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); kernel Alpine vmlinuz-virt 6.6.134-0-virt
+probe: static Go /init (4 goroutines x 20000 atomics, clock_gettime, RDTSC, getrandom, mutex, sleep) -> H=sha256
+
+== Exp1 FAIL (original config, egress-a, 10 runs; no -rtc, default devices, no nowatchdog)
+run1..run10: 10 distinct H; mono0 544.84..559.28 virtual s; real0 host time varies
+diff run1 vs run2 first divergence: rtc_cmos host time (07:01:12 vs 07:01:17);
+  pci quirk_passive_release took 28956 vs 27577 usecs; ata2 device probe line diff;
+  soft lockup watchdog messages during BTF init (RIP varies)
+
+== Exp1 PASS (fixed config, egress-a 15/15, egress-b 3/3)
+egress-a e1b (5 runs) + e1c (10 runs): H=12fd4a7e9f3837d2c3e38f758503300884ed71d5f6d5a890254b2b8e65420156 (15/15)
+egress-b eb1: 3/3 H=d998e81a4f7c43de754e9219fec5ecd89826727734d7e392b28397691b4dfd3d
+wall ~5.0 s per run (boot ~4.3 s)
+fixed cfg: -machine pc -accel tcg,thread=single -smp 1 -m 512 -nodefaults -monitor none
+  -rtc base=2000-01-01T00:00:00 -cpu qemu64,-rdrand,-rdseed -net none
+  -append "console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog"
+  -icount shift=10,sleep=off,align=off
+
+== Exp2 record/replay (egress-a and egress-b)
+without blkreplay: "no block device can store vmstate for snapshot" / "Could not create snapshot for icount record"
+egress-a: record H=e9510352e41e38292dd60844f8d0c03361b3933b594a46889fe97fd542c5a529 ; replay x3 same (3/3)
+egress-b: record H=d4d681b84617ca4e4e5a734672dd756f4562a012b629ae97b6c154e6a2be3001 ; replay x3 same (3/3)
+drive: -drive file=disk.qcow2,if=none,id=img-direct -drive driver=blkreplay,if=none,image=img-direct,id=img-blkreplay -device ide-hd,drive=img-blkreplay
+
+== Exp3 savevm/loadvm mid-run BRANCH: FAILED (QEMU 8.2.2)
+replay stop + savevm x60 retries: "Error: Record/replay does not allow making snapshot right now. Try once more later."
+record stop + savevm x20 retries (with pauses): same error
+source: replay/replay-snapshot.c replay_can_snapshot() = mode==NONE || !replay_has_events();
+        replay/replay-events.c  replay_has_events() = !QTAILQ_EMPTY(&events_list)
+rrsnapshot=init (snapshot created at record start, loaded at replay start) works fine.
+
+== Exp4 SMP
+-smp 2 + icount-only: runs, 2+ min/run (smp1 ~5 s); 2 samples differ:
+  e4_1 mono0=15054.934895110 H=aa880f6e90f91e4e4ed6127326dd9c31e2d9d318f627f9d604359d37940aa02d
+  e4_2 mono0=14879.236802050 H=42c96b25253802e58f478bb723cfe5c2ff324fbf1f104810ba3f03ac279f792e
+-smp 2 + rr=record: "Record/replay: Record/replay feature is not supported for 'smp'"
+-accel tcg,thread=multi + -icount: "No MTTCG when icount is enabled" (with and without rr)
+
+== Exp5 performance (egress-b; same kernel/initramfs; wall = whole qemu invocation incl. boot)
+native ./init: wall 6.1/6.8/6.2 ms ; probe elapsed 3.49/2.38/3.39 ms
+KVM (-accel kvm -cpu host, sudo): wall 3.88 s ; elapsed 4.65 ms ; guest dmesg: Hypervisor detected: KVM
+TCG no icount: wall 4.55/4.38/4.40 s ; elapsed 14.67/14.88/13.84 ms
+TCG icount shift=10: wall 4.78 s ; elapsed 52.84 s virtual (elapsed = virtual clock)
+TCG icount shift=5:  wall 2.53 s ; elapsed 103.8 ms virtual
+TCG icount shift=3:  wall 3.12 s ; elapsed 24.2 ms virtual
+TCG icount shift=0:  wall 8.68 s ; elapsed 3.47 ms virtual
+cpu: svm (no vmx), perfmon_v2, perfctr_core, no ibs flag -> dhyve(VMX) and hardware PMU-precise counting unavailable here

@@ -1,0 +1,9 @@
+  after    busybox date: 1700000000
+  counter delta across busybox date (0 => vDSO bypassed the syscall layer): 2
+  acpi_pm  busybox date: 1700000000
+  hpet     busybox date: 1700000000
+  tsc      busybox date: 1700000000
+  kvmclk   busybox date: 1700000000
+after:  syscall(SYS_time)=1700000001  clock_gettime=1798702638.738797855
+after:  syscall(SYS_time)=1700000003  clock_gettime=1798702638.740620936
+after:  syscall(SYS_time)=1700000005  clock_gettime=1798702638.742566488

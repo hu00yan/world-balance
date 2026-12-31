@@ -1,0 +1,26 @@
+{
+  "bin": "./kvd2i_m1",
+  "ops": "ops.seed",
+  "plans": 150,
+  "plans_hit": {
+    "atomicity": 24,
+    "durability": 129,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_fires": {
+    "atomicity": 29,
+    "durability": 129,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_checks": {
+    "atomicity": 217,
+    "durability": 131,
+    "recovery_consistency": 122,
+    "monotonicity": 2025,
+    "idempotence": 122
+  }
+}

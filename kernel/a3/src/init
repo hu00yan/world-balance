@@ -1,0 +1,29 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /tmp
+echo "=== boot ok ==="
+uname -a
+cat /proc/cmdline
+if grep -q "detsim_rng.scope=optin" /proc/cmdline; then
+  echo "--- optin test"
+  /t_detrng optin
+  echo "--- bench (unscoped)"
+  /t_detrng bench 100000
+  echo "--- bench (scoped)"
+  /t_detrng bench 100000 scope
+else
+  echo "--- global test"
+  /t_detrng global
+  echo "--- bench"
+  /t_detrng bench 100000
+fi
+if [ -f /detrng_bech.ko ]; then
+  echo "--- kernel module bench"
+  insmod /detrng_bech.ko
+fi
+echo "=== done ==="
+poweroff -f

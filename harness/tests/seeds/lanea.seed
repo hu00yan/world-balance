@@ -1,0 +1,6 @@
+# detsim-seed v1 seed=7
+sched.pick at=1 actor=2
+sched.pick at=2 actor=1
+clock.jump at=1 ms=250
+effect.rand at=1 value=1234
+effect.time at=2 value=1700000005

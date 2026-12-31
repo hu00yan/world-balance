@@ -1,0 +1,4 @@
+# detsim-seed v1 seed=1
+# disk fault + clock jump plan (what --disk-errno EIO@10,15 --clock-jump 5000@1 used to be)
+disk.errno at=10 errno=EIO ops=15 count=1
+clock.jump at=1 ms=5000

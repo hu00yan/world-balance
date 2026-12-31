@@ -1,0 +1,1153 @@
+/* detsim_ptrace.c — ptrace-based deterministic recorder, virtual clock,
+ * fault injector and snapshot-branch engine for unmodified x86_64 Linux
+ * binaries. Built with FTLC; uses raw syscalls for ptrace/personality so no
+ * glibc multiarch headers are required.
+ */
+#define _GNU_SOURCE
+#include "detsim.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+/* ---------- tiny syscalls FTLC's libc may not declare ---------- */
+static long ds_syscall6(long n, long a, long b, long c, long d, long e, long f) {
+    return syscall(n, a, b, c, d, e, f);
+}
+static long ds_ptrace(int req, pid_t pid, void *addr, void *data) {
+    return ds_syscall6(101 /*SYS_ptrace*/, req, pid, (long)addr, (long)data, 0, 0);
+}
+
+static unsigned long long ds_state = 0x9e3779b97f4a7c15ULL;
+static unsigned long long ds_prng(void) {
+    unsigned long long z = (ds_state += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+unsigned long long ds_fnv1a(unsigned long long h, const void *p, size_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    for (size_t i = 0; i < n; i++) {
+        h ^= b[i];
+        h *= 0x100000001b3ULL;
+    }
+    return h;
+}
+
+int ds_parse_u64(const char *s, unsigned long long *out) {
+    char *end = NULL;
+    unsigned long long v = strtoull(s, &end, 0);
+    if (end == s) return -1;
+    *out = v;
+    return 0;
+}
+
+/* ---------- syscall name table ---------- */
+static const struct { long nr; const char *name; } ds_syscalls[] = {
+#include "syscalls_table.inc"
+};
+#define DS_NSYSCALLS (sizeof(ds_syscalls) / sizeof(ds_syscalls[0]))
+
+const char *ds_syscall_name(long nr) {
+    for (size_t i = 0; i < DS_NSYSCALLS; i++)
+        if (ds_syscalls[i].nr == nr) return ds_syscalls[i].name;
+    return NULL;
+}
+
+long ds_str_to_errno(const char *s) {
+    if (!s || !*s) return 0;
+    struct { const char *n; long v; } tab[] = {
+        {"EPERM", 1}, {"ENOENT", 2}, {"EIO", 5}, {"EBADF", 9}, {"EAGAIN", 11},
+        {"ENOMEM", 12}, {"EBUSY", 16}, {"ENODEV", 19}, {"ENOSPC", 28},
+        {"EROFS", 30}, {"EPIPE", 32}, {"ENOTEMPTY", 39}, {"ECONNRESET", 104},
+        {"ETIMEDOUT", 110}, {"EINTR", 4}, {"EINVAL", 22}, {"EDQUOT", 122},
+    };
+    for (size_t i = 0; i < sizeof(tab) / sizeof(tab[0]); i++)
+        if (!strcmp(tab[i].n, s)) return tab[i].v;
+    return strtol(s, NULL, 0);
+}
+
+/* ---------- unified seed plan: parse, canonical form, hash ---------- */
+static ds_pev_kind ds_plan_kind_of(const char *op) {
+    if (!strcmp(op, "clock.jump")) return DS_PEV_CLOCK_JUMP;
+    if (!strcmp(op, "disk.errno")) return DS_PEV_DISK_ERRNO;
+    if (!strcmp(op, "net.loss")) return DS_PEV_NET_LOSS;
+    if (!strcmp(op, "net.delay")) return DS_PEV_NET_DELAY;
+    if (!strcmp(op, "sched.pick")) return DS_PEV_SCHED_PICK;
+    if (!strncmp(op, "effect.", 7)) return DS_PEV_EFFECT;
+    return DS_PEV_UNKNOWN;
+}
+
+static long ds_parse_ops_mask(const char *v) {
+    char *end = NULL;
+    long x = strtol(v, &end, 0);
+    if (end && end != v && *end == 0) return x;
+    long m = 0;
+    char buf[64];
+    snprintf(buf, sizeof buf, "%s", v);
+    char *p = buf;
+    while (p && *p) {
+        char *c = strchr(p, ',');
+        if (c) *c = 0;
+        if (!strcmp(p, "write")) m |= 1;
+        else if (!strcmp(p, "fsync")) m |= 2;
+        else if (!strcmp(p, "open")) m |= 4;
+        else if (!strcmp(p, "read")) m |= 8;
+        else if (*p) m |= strtol(p, NULL, 0);
+        p = c ? c + 1 : NULL;
+    }
+    return m ? m : 15;
+}
+
+int ds_plan_canonical_line(const ds_plan_ev *e, char *b, size_t cap) {
+    switch (e->kind) {
+    case DS_PEV_CLOCK_JUMP: return snprintf(b, cap, "clock.jump at=%ld ms=%ld", e->at, e->ms);
+    case DS_PEV_DISK_ERRNO: return snprintf(b, cap, "disk.errno at=%ld count=%ld errno=%ld ops=%ld",
+                                            e->at, e->count, e->err, e->ops);
+    case DS_PEV_NET_LOSS: return snprintf(b, cap, "net.loss at=%ld pct=%ld", e->at, e->pct);
+    case DS_PEV_NET_DELAY: return snprintf(b, cap, "net.delay at=%ld ms=%ld", e->at, e->ms);
+    case DS_PEV_SCHED_PICK: return snprintf(b, cap, "sched.pick actor=%d at=%ld", e->actor, e->at);
+    case DS_PEV_EFFECT: return snprintf(b, cap, "%s at=%ld value=%s", e->op, e->at, e->value);
+    default: return snprintf(b, cap, "%s at=%ld value=%s", e->op, e->at, e->value);
+    }
+}
+
+static int ds_plan_cmp(const ds_plan_ev *evs, const char *lines, int stride, int a, int b) {
+    if (evs[a].at != evs[b].at) return evs[a].at < evs[b].at ? -1 : 1;
+    return strcmp(lines + (size_t)a * (size_t)stride, lines + (size_t)b * (size_t)stride);
+}
+
+unsigned long long ds_plan_hash(const ds_plan_ev *evs, int n, unsigned long long seed) {
+    if (n > DS_MAX_PLAN) n = DS_MAX_PLAN;
+    static char lines[DS_MAX_PLAN][160];
+    int ord[DS_MAX_PLAN];
+    for (int i = 0; i < n; i++) {
+        ds_plan_canonical_line(&evs[i], lines[i], sizeof lines[i]);
+        ord[i] = i;
+    }
+    for (int i = 1; i < n; i++) {
+        int k = ord[i], j = i - 1;
+        while (j >= 0 && ds_plan_cmp(evs, &lines[0][0], 160, ord[j], k) > 0) { ord[j + 1] = ord[j]; j--; }
+        ord[j + 1] = k;
+    }
+    unsigned long long h = 0xcbf29ce484222325ULL;
+    char hdr[48];
+    int hl = snprintf(hdr, sizeof hdr, "seed=%llu\n", seed);
+    h = ds_fnv1a(h, hdr, (size_t)hl);
+    for (int i = 0; i < n; i++) {
+        const char *l = lines[ord[i]];
+        h = ds_fnv1a(h, l, strlen(l));
+        h = ds_fnv1a(h, "\n", 1);
+    }
+    return h;
+}
+
+int ds_plan_has_kind(const ds_plan_ev *evs, int n, ds_pev_kind kind) {
+    for (int i = 0; i < n; i++) if (evs[i].kind == kind) return 1;
+    return 0;
+}
+
+int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
+                      unsigned long long *seed_out, unsigned long long *hash_out) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[512];
+    int n = 0;
+    unsigned long long seed = 0;
+    int seed_set = 0;
+    while (fgets(line, sizeof line, f)) {
+        size_t l = strlen(line);
+        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r' || line[l - 1] == ' ' || line[l - 1] == '\t')) line[--l] = 0;
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (!*p) continue;
+        if (*p == '#') {
+            char *sd = strstr(p, "seed=");
+            if (sd && !seed_set) { seed = strtoull(sd + 5, NULL, 0); seed_set = 1; }
+            continue;
+        }
+        char *tok[16];
+        int nt = 0;
+        char *q = p;
+        while (*q && nt < 16) {
+            while (*q == ' ' || *q == '\t') q++;
+            if (!*q) break;
+            tok[nt++] = q;
+            while (*q && *q != ' ' && *q != '\t') q++;
+            if (*q) *q++ = 0;
+        }
+        if (!nt) continue;
+        if (!strcmp(tok[0], "seed")) {
+            if (nt > 1) { seed = strtoull(tok[1], NULL, 0); seed_set = 1; }
+            continue;
+        }
+        if (n >= max) continue;
+        ds_plan_ev *e = &evs[n];
+        memset(e, 0, sizeof *e);
+        e->kind = ds_plan_kind_of(tok[0]);
+        snprintf(e->op, sizeof e->op, "%s", tok[0]);
+        e->at = 1;
+        e->ops = 15;
+        int has_at = 0;
+        for (int i = 1; i < nt; i++) {
+            char *eq = strchr(tok[i], '=');
+            if (!eq) {
+                if (e->kind == DS_PEV_EFFECT || e->kind == DS_PEV_UNKNOWN)
+                    snprintf(e->value, sizeof e->value, "%s", tok[i]);
+                continue;
+            }
+            *eq = 0;
+            const char *k = tok[i], *v = eq + 1;
+            if (!strcmp(k, "at")) { e->at = atol(v); has_at = 1; }
+            else if (!strcmp(k, "ms")) e->ms = atol(v);
+            else if (!strcmp(k, "pct")) e->pct = atol(v);
+            else if (!strcmp(k, "errno")) e->err = ds_str_to_errno(v);
+            else if (!strcmp(k, "ops")) e->ops = ds_parse_ops_mask(v);
+            else if (!strcmp(k, "count")) e->count = atol(v);
+            else if (!strcmp(k, "actor")) e->actor = atoi(v);
+            else if (!strcmp(k, "value")) snprintf(e->value, sizeof e->value, "%s", v);
+        }
+        /* at defaults to 0 for effect-table entries (no sequence gate) */
+        if ((e->kind == DS_PEV_EFFECT || e->kind == DS_PEV_UNKNOWN) && !has_at) e->at = 0;
+        n++;
+    }
+    fclose(f);
+    /* restore op names for effect lines whose op token we kept; but the
+       token loop nulled '=' in-place only for later tokens, op is intact. */
+    if (seed_out) *seed_out = seed;
+    if (hash_out) *hash_out = ds_plan_hash(evs, n, seed);
+    if (n_out) *n_out = n;
+    return 0;
+}
+
+/* ---------- trace writer ---------- */
+typedef struct {
+    FILE *f;
+    unsigned long long hash;
+    unsigned long long events;
+    int include_pid;
+} ds_tracer;
+
+static void tr_open(ds_tracer *t, const char *path, unsigned long long seed,
+                    unsigned long long plan_hash, int include_pid) {
+    t->hash = 0xcbf29ce484222325ULL;
+    t->events = 0;
+    t->include_pid = include_pid;
+    t->f = NULL;
+    if (path) {
+        t->f = fopen(path, "w");
+        if (t->f)
+            fprintf(t->f, "# detsim-trace v1 seed=%llu plan=%016llx lane=ptrace\n", seed, plan_hash);
+    }
+}
+
+/* un-hashed comment line: a seed-plan event that fired at trace seq N */
+static void tr_note(ds_tracer *t, const char *fmt, ...) {
+    if (!t->f) return;
+    char b[384];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(b, sizeof b, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if (n >= (int)sizeof b - 1) n = (int)sizeof b - 1;
+    b[n++] = '\n';
+    fwrite("# ", 1, 2, t->f);
+    fwrite(b, 1, (size_t)n, t->f);
+}
+static void tr_event(ds_tracer *t, unsigned long long seq, pid_t pid,
+                     const char *name, const char *detail, long long ret) {
+    char line[640];
+    int n;
+    if (t->include_pid) n = snprintf(line, sizeof line, "%llu|%d|%s|%s|%lld\n", seq, (int)pid, name, detail, ret);
+    else n = snprintf(line, sizeof line, "%llu|%s|%s|%lld\n", seq, name, detail, ret);
+    if (n < 0) return;
+    if (n >= (int)sizeof line) n = (int)sizeof line - 1;
+    t->hash = ds_fnv1a(t->hash, line, (size_t)n);
+    t->events++;
+    if (t->f) fwrite(line, 1, (size_t)n, t->f);
+}
+static void tr_close(ds_tracer *t, int exit_code) {
+    if (t->f) {
+        fprintf(t->f, "# hash=%016llx events=%llu exit=%d\n", t->hash, t->events, exit_code);
+        fclose(t->f);
+        t->f = NULL;
+    }
+}
+
+/* ---------- tracee memory helpers (process_vm_readv/writev) ---------- */
+struct ds_iov { void *base; size_t len; };
+static int read_mem(pid_t pid, unsigned long addr, void *buf, size_t len) {
+    struct ds_iov li = {buf, len}, ri = {(void *)addr, len};
+    long r = syscall(310 /*process_vm_readv*/, (long)pid, (long)&li, 1L, (long)&ri, 1L, 0L);
+    if (r != (long)len) {
+        if (getenv("DETSIM_DEBUG")) fprintf(stderr, "read_mem fail pid=%d addr=%lx want=%zu got=%ld errno=%d\n", (int)pid, addr, len, r, errno);
+        return -1;
+    }
+    return 0;
+}
+static int write_mem(pid_t pid, unsigned long addr, const void *buf, size_t len) {
+    struct ds_iov li = {(void *)buf, len}, ri = {(void *)addr, len};
+    long r = syscall(311 /*process_vm_writev*/, (long)pid, (long)&li, 1L, (long)&ri, 1L, 0L);
+    if (r == (long)len) return 0;
+    /* read-only mapping (e.g. vDSO): fall back to PTRACE_POKEDATA word writes */
+    const unsigned char *in = (const unsigned char *)buf;
+    size_t done = 0;
+    while (done < len) {
+        unsigned long a = addr + done;
+        unsigned long aligned = a & ~7UL;
+        size_t off = a - aligned;
+        errno = 0;
+        long w = 0;
+        if (ds_ptrace(DS_PTRACE_PEEKDATA, pid, (void *)aligned, &w) != 0) {
+            if (getenv("DETSIM_DEBUG")) fprintf(stderr, "poke read fail pid=%d addr=%lx errno=%d\n", (int)pid, aligned, errno);
+            return -1;
+        }
+        unsigned char tmp[8];
+        memcpy(tmp, &w, 8);
+        size_t n = 8 - off;
+        if (n > len - done) n = len - done;
+        memcpy(tmp + off, in + done, n);
+        memcpy(&w, tmp, 8);
+        if (ds_ptrace(DS_PTRACE_POKEDATA, pid, (void *)aligned, (void *)w) != 0) {
+            if (getenv("DETSIM_DEBUG")) fprintf(stderr, "poke write fail pid=%d addr=%lx errno=%d\n", (int)pid, aligned, errno);
+            return -1;
+        }
+        done += n;
+    }
+    return 0;
+}
+
+static int read_cstr(pid_t pid, unsigned long addr, char *out, size_t max) {
+    if (!addr || max == 0) { if (max) out[0] = 0; return -1; }
+    size_t i = 0;
+    for (; i + 1 < max; i += 8) {
+        unsigned char w[8];
+        if (read_mem(pid, addr + i, w, 8) != 0) break;
+        for (size_t k = 0; k < 8 && i + k + 1 < max; k++) {
+            out[i + k] = (char)w[k];
+            if (!w[k]) return 0;
+        }
+        if (i + 8 >= max) break;
+    }
+    out[i < max ? i : max - 1] = 0;
+    return 0;
+}
+
+/* ---------- per-process state ---------- */
+typedef enum { ACT_NONE = 0, ACT_SKIP, ACT_CLOCK, ACT_GTOD, ACT_TIME, ACT_GETRANDOM } ds_act;
+
+enum { PS_READY = 1, PS_RUNNING = 2, PS_PARKED = 3, PS_GONE = 4 };
+
+typedef struct {
+    pid_t pid;
+    int used;
+    int in_sys;
+    long nr;
+    unsigned long long args[6];
+    ds_act act;
+    long long fake_ret;
+    int buf_digest_at_exit;   /* buffer at args[1], length = ret (read/pread) */
+    int data_digest_at_entry; /* already appended to detail at entry */
+    char detail[384];
+    char fault[40];
+    int vdso_tried;
+    int net_delay_ms;         /* resolved at syscall entry */
+    /* serial scheduler state */
+    int state;
+    int ord;                  /* 1-based tracee ordinal (sched.pick actor) */
+    unsigned long park_addr;  /* futex wait piggyback for deterministic park */
+    unsigned park_val;
+    int pending_stop;         /* serial mode: initial stop of a pre-registered child */
+} ds_proc;
+
+#define DS_MAX_PROCS 128
+typedef struct {
+    ds_proc procs[DS_MAX_PROCS];
+    ds_tracer tr;
+    ds_cfg cfg;
+    ds_plan_ev plan[DS_MAX_PLAN];
+    int plan_n;
+    unsigned long long seq;
+    unsigned long long virt_ns;
+    int jump_done;
+    /* exit accounting */
+    int root_exited;
+    int root_status;
+    pid_t root;
+    long long stop_reason; /* 0 normal, 1 max_events */
+    /* serial scheduler */
+    int next_ord;
+    long sched_pt;            /* 1-based schedule decision counter */
+    int forced_actor;         /* sched.pick target requested for the current decision */
+    int forced_pt;
+    pid_t running_pid;
+    int last_ord;             /* ordinal of the last tracee that ran */
+} ds_state_t;
+
+static ds_proc *proc_find(ds_state_t *S, pid_t pid) {
+    for (int i = 0; i < DS_MAX_PROCS; i++)
+        if (S->procs[i].used && S->procs[i].pid == pid) return &S->procs[i];
+    return NULL;
+}
+static ds_proc *proc_add(ds_state_t *S, pid_t pid) {
+    for (int i = 0; i < DS_MAX_PROCS; i++) {
+        if (!S->procs[i].used) {
+            ds_proc *p = &S->procs[i];
+            memset(p, 0, sizeof(*p));
+            p->used = 1;
+            p->pid = pid;
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static int get_regs(pid_t pid, ds_regs *r) {
+    return ds_ptrace(DS_PTRACE_GETREGS, pid, NULL, r) == 0 ? 0 : -1;
+}
+static int set_regs(pid_t pid, ds_regs *r) {
+    return ds_ptrace(DS_PTRACE_SETREGS, pid, NULL, r) == 0 ? 0 : -1;
+}
+
+/* ---------- vDSO patch: force clock_gettime/gettimeofday/time through the kernel ---------- */
+static int auxv_ehdr(pid_t pid, unsigned long *out) {
+    char path[64], buf[4096];
+    snprintf(path, sizeof path, "/proc/%d/auxv", (int)pid);
+    FILE *f = fopen(path, "rb");
+    if (!f) return -1;
+    size_t n = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    for (size_t i = 0; i + 16 <= n; i += 16) {
+        unsigned long type, val;
+        memcpy(&type, buf + i, 8);
+        memcpy(&val, buf + i + 8, 8);
+        if (type == DS_AT_SYSINFO_EHDR) { *out = val; return 0; }
+        if (type == 0) break;
+    }
+    return -1;
+}
+
+static int vdso_patch_one(pid_t pid, unsigned long ehdr, unsigned long symtab,
+                          unsigned long strtab, unsigned long nsyms,
+                          const char *name, long sysnr) {
+    for (unsigned long i = 0; i < nsyms && i < 512; i++) {
+        unsigned char se[24];
+        if (read_mem(pid, symtab + i * 24, se, 24) != 0) return -1;
+        unsigned int st_name;
+        unsigned long long st_value;
+        memcpy(&st_name, se, 4);
+        memcpy(&st_value, se + 8, 8);
+        if (!st_name || !st_value) continue;
+        char nm[96];
+        if (read_cstr(pid, strtab + st_name, nm, sizeof nm) != 0) continue;
+        if (strcmp(nm, name) != 0) continue;
+        unsigned char code[8] = {0xb8, 0, 0, 0, 0, 0x0f, 0x05, 0xc3};
+        unsigned int nr = (unsigned int)sysnr;
+        memcpy(code + 1, &nr, 4);
+        if (write_mem(pid, ehdr + st_value, code, 8) != 0) return -1;
+        return 0;
+    }
+    return -1;
+}
+
+static int patch_vdso(pid_t pid) {
+    unsigned long ehdr = 0;
+    if (auxv_ehdr(pid, &ehdr) != 0 || !ehdr) return -1;
+    unsigned char hdr[64];
+    if (read_mem(pid, ehdr, hdr, 64) != 0) return -1;
+    if (hdr[0] != 0x7f || hdr[1] != 'E' || hdr[2] != 'L' || hdr[3] != 'F') return -1;
+    unsigned long phoff; unsigned short phentsize, phnum;
+    memcpy(&phoff, hdr + 0x20, 8);
+    memcpy(&phentsize, hdr + 0x36, 2);
+    memcpy(&phnum, hdr + 0x38, 2);
+    unsigned long dyn = 0, dynsz = 0;
+    for (unsigned short i = 0; i < phnum && i < 16; i++) {
+        unsigned char ph[56];
+        if (read_mem(pid, ehdr + phoff + (unsigned long)i * phentsize, ph, phentsize > 56 ? 56 : phentsize) != 0) return -1;
+        unsigned int ptype; unsigned long pvaddr, psz;
+        memcpy(&ptype, ph, 4);
+        memcpy(&pvaddr, ph + 0x10, 8);
+        memcpy(&psz, ph + 0x28, 8);
+        if (ptype == 2 /*PT_DYNAMIC*/) { dyn = ehdr + pvaddr; dynsz = psz; break; }
+    }
+    if (!dyn) return -1;
+    unsigned long symtab = 0, strtab = 0, hash = 0, gnuhash = 0;
+    for (unsigned long off = 0; off + 16 <= dynsz && off < 4096; off += 16) {
+        unsigned char de[16];
+        if (read_mem(pid, dyn + off, de, 16) != 0) break;
+        unsigned long tag, val;
+        memcpy(&tag, de, 8);
+        memcpy(&val, de + 8, 8);
+        if (tag == 5) strtab = ehdr + val;
+        else if (tag == 6) symtab = ehdr + val;
+        else if (tag == 4) hash = ehdr + val;
+        else if (tag == 0x6ffffef5UL) gnuhash = ehdr + val;
+        else if (tag == 0) break;
+    }
+    if (!symtab || !strtab) return -1;
+    unsigned long nsyms = 64;
+    if (hash) {
+        unsigned int nchain = 0;
+        if (read_mem(pid, hash + 4, &nchain, 4) == 0 && nchain) nsyms = nchain;
+    } else if (gnuhash) {
+        /* approx: max bucket depth; vDSO is tiny, 128 symbols is plenty */
+        nsyms = 128;
+    }
+    int ok = 0;
+    ok += vdso_patch_one(pid, ehdr, symtab, strtab, nsyms, "__vdso_clock_gettime", DS_NR_clock_gettime) == 0;
+    ok += vdso_patch_one(pid, ehdr, symtab, strtab, nsyms, "__vdso_gettimeofday", DS_NR_gettimeofday) == 0;
+    ok += vdso_patch_one(pid, ehdr, symtab, strtab, nsyms, "__vdso_time", DS_NR_time) == 0;
+    return ok > 0 ? 0 : -1;
+}
+
+/* ---------- detail building ---------- */
+static void det_cat(char *det, size_t cap, const char *fmt, ...) {
+    size_t n = strlen(det);
+    if (n + 1 >= cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(det + n, cap - n, fmt, ap);
+    va_end(ap);
+}
+
+static unsigned long long digest_mem(pid_t pid, unsigned long addr, size_t len) {
+    unsigned long long h = 0xcbf29ce484222325ULL;
+    unsigned char buf[2048];
+    size_t done = 0;
+    while (done < len) {
+        size_t n = len - done;
+        if (n > sizeof buf) n = sizeof buf;
+        if (read_mem(pid, addr + done, buf, n) != 0) break;
+        h = ds_fnv1a(h, buf, n);
+        done += n;
+    }
+    return h;
+}
+
+static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
+                               pid_t pid, long nr, const unsigned long long a[6]) {
+    ps->detail[0] = 0;
+    char tmp[160];
+    switch (nr) {
+    case DS_NR_read: case DS_NR_pread64:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld cnt=%llu", (long long)a[0], a[2]);
+        if (nr == DS_NR_read) ps->buf_digest_at_exit = 1;
+        break;
+    case DS_NR_write: case DS_NR_pwrite64: {
+        size_t len = a[2] > 4096 ? 4096 : (size_t)a[2];
+        unsigned long long d = digest_mem(pid, a[1], len);
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld cnt=%llu data=%016llx", (long long)a[0], a[2], d);
+        break;
+    }
+    case DS_NR_open:
+        read_cstr(pid, a[0], tmp, sizeof tmp);
+        det_cat(ps->detail, sizeof ps->detail, "path=%s flags=%llu", tmp, a[1]);
+        break;
+    case DS_NR_openat:
+        read_cstr(pid, a[1], tmp, sizeof tmp);
+        det_cat(ps->detail, sizeof ps->detail, "dirfd=%lld path=%s flags=%llu", (long long)a[0], tmp, a[2]);
+        break;
+    case DS_NR_close:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld", (long long)a[0]);
+        break;
+    case DS_NR_clock_gettime:
+        det_cat(ps->detail, sizeof ps->detail, "clk=%llu", a[0]);
+        break;
+    case DS_NR_gettimeofday:
+        det_cat(ps->detail, sizeof ps->detail, "tv=%llx tz=%llx", a[0], a[1]);
+        break;
+    case DS_NR_time:
+        det_cat(ps->detail, sizeof ps->detail, "tloc=%llx", a[0]);
+        break;
+    case DS_NR_getrandom:
+        det_cat(ps->detail, sizeof ps->detail, "len=%llu flags=%llu", a[1], a[2]);
+        break;
+    case DS_NR_nanosleep: {
+        unsigned char tsb[16];
+        if (read_mem(pid, a[0], tsb, 16) == 0) {
+            long s, ns;
+            memcpy(&s, tsb, 8);
+            memcpy(&ns, tsb + 8, 8);
+            det_cat(ps->detail, sizeof ps->detail, "sec=%ld nsec=%ld", s, ns);
+        } else det_cat(ps->detail, sizeof ps->detail, "req=%llx", a[0]);
+        break;
+    }
+    case DS_NR_clock_nanosleep: {
+        unsigned char tsb[16];
+        long s = 0, ns = 0;
+        if (read_mem(pid, a[2], tsb, 16) == 0) {
+            memcpy(&s, tsb, 8);
+            memcpy(&ns, tsb + 8, 8);
+        }
+        det_cat(ps->detail, sizeof ps->detail, "clk=%llu flags=%llu sec=%ld nsec=%ld", a[0], a[1], s, ns);
+        break;
+    }
+    case DS_NR_socket:
+        det_cat(ps->detail, sizeof ps->detail, "domain=%llu type=%llu proto=%llu", a[0], a[1], a[2]);
+        break;
+    case DS_NR_socketpair:
+        det_cat(ps->detail, sizeof ps->detail, "domain=%llu type=%llu proto=%llu", a[0], a[1], a[2]);
+        break;
+    case DS_NR_connect: case DS_NR_bind: {
+        size_t len = a[2] > 128 ? 128 : (size_t)a[2];
+        unsigned long long d = digest_mem(pid, a[1], len);
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld addrlen=%llu addr=%016llx", (long long)a[0], a[2], d);
+        break;
+    }
+    case DS_NR_listen:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld backlog=%llu", (long long)a[0], a[1]);
+        break;
+    case DS_NR_accept: case DS_NR_accept4:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld flags=%llu", (long long)a[0], a[2]);
+        break;
+    case DS_NR_sendto: {
+        size_t len = a[2] > 4096 ? 4096 : (size_t)a[2];
+        unsigned long long d = digest_mem(pid, a[1], len);
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld len=%llu data=%016llx", (long long)a[0], a[2], d);
+        if (a[4] && a[5]) {
+            unsigned long long ad = digest_mem(pid, a[4], a[5] > 128 ? 128 : (size_t)a[5]);
+            det_cat(ps->detail, sizeof ps->detail, " addr=%016llx", ad);
+        }
+        break;
+    }
+    case DS_NR_recvfrom:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld cnt=%llu", (long long)a[0], a[2]);
+        ps->buf_digest_at_exit = 2; /* buffer at args[1] length = ret */
+        break;
+    case DS_NR_sendmsg: case DS_NR_recvmsg:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld msg=%llx flags=%llu", (long long)a[0], a[1], a[2]);
+        break;
+    case DS_NR_fsync: case DS_NR_fdatasync:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld", (long long)a[0]);
+        break;
+    case DS_NR_fsync_range:
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld", (long long)a[0]);
+        break;
+    case DS_NR_futex: {
+        unsigned long long val = a[2];
+        if (S && S->cfg.serial) {
+            ds_proc *cp = proc_find(S, (pid_t)val);
+            if (cp && cp->ord) val = (unsigned long long)cp->ord;
+        }
+        det_cat(ps->detail, sizeof ps->detail, "uaddr=%llx op=%llu val=%llu", a[0], a[1], val);
+        break;
+    }
+    case DS_NR_epoll_wait: case DS_NR_epoll_pwait:
+        det_cat(ps->detail, sizeof ps->detail, "epfd=%lld maxevents=%lld timeout=%lld", (long long)a[0], (long long)a[2], (long long)a[3]);
+        break;
+    case DS_NR_exit: case DS_NR_exit_group:
+        det_cat(ps->detail, sizeof ps->detail, "status=%llu", a[0]);
+        break;
+    case DS_NR_execve:
+        read_cstr(pid, a[0], tmp, sizeof tmp);
+        det_cat(ps->detail, sizeof ps->detail, "path=%s", tmp);
+        break;
+    case DS_NR_unlink: case DS_NR_unlinkat:
+        read_cstr(pid, nr == DS_NR_unlink ? a[0] : a[1], tmp, sizeof tmp);
+        det_cat(ps->detail, sizeof ps->detail, "path=%s", tmp);
+        break;
+    default:
+        det_cat(ps->detail, sizeof ps->detail, "a0=%llx a1=%llx a2=%llx a3=%llx", a[0], a[1], a[2], a[3]);
+        break;
+    }
+    (void)S; (void)ps; (void)r;
+}
+
+static int disk_op_matches(int ops, long nr) {
+    if ((ops & 1) && (nr == DS_NR_write || nr == DS_NR_pwrite64)) return 1;
+    if ((ops & 2) && (nr == DS_NR_fsync || nr == DS_NR_fdatasync || nr == DS_NR_fsync_range)) return 1;
+    if ((ops & 4) && (nr == DS_NR_open || nr == DS_NR_openat)) return 1;
+    if ((ops & 8) && (nr == DS_NR_read || nr == DS_NR_pread64)) return 1;
+    return 0;
+}
+
+static int is_sockio(long nr) {
+    return nr == DS_NR_sendto || nr == DS_NR_recvfrom || nr == DS_NR_sendmsg || nr == DS_NR_recvmsg;
+}
+
+/* ---------- syscall stop handling ---------- */
+static void handle_stop(ds_state_t *S, ds_proc *ps) {
+    ds_regs r;
+    if (get_regs(ps->pid, &r) != 0) return;
+    const ds_cfg *cfg = &S->cfg;
+
+    if (!ps->in_sys) {
+        /* ---- entry ---- */
+        S->seq++;
+        ps->in_sys = 1;
+        ps->nr = (long)r.orig_rax;
+        ps->args[0] = r.rdi; ps->args[1] = r.rsi; ps->args[2] = r.rdx;
+        ps->args[3] = r.r10; ps->args[4] = r.r8;  ps->args[5] = r.r9;
+        ps->act = ACT_NONE;
+        ps->fake_ret = 0;
+        ps->buf_digest_at_exit = 0;
+        ps->fault[0] = 0;
+        long nr = ps->nr;
+        const unsigned long long *a = ps->args;
+        build_entry_detail(S, ps, &r, ps->pid, nr, a);
+
+        /* ---- seed plan: clock jumps (each fires once at/after its `at`) ---- */
+        for (int pi = 0; pi < S->plan_n; pi++) {
+            ds_plan_ev *pe = &S->plan[pi];
+            if (pe->kind == DS_PEV_CLOCK_JUMP && !pe->fired && S->seq >= (unsigned long long)pe->at) {
+                S->virt_ns += (unsigned long long)pe->ms * 1000000ULL;
+                pe->fired = 1;
+                pe->fired_at = (long)S->seq;
+                tr_note(&S->tr, "seed-event clock.jump at=%ld ms=%ld seq=%llu", pe->at, pe->ms, S->seq);
+            }
+        }
+
+        if (cfg->virtclock) {
+            if (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause) {
+                ps->act = ACT_SKIP; ps->fake_ret = 0; strcpy(ps->fault, "virt_sleep");
+            } else if (nr == DS_NR_clock_gettime) ps->act = ACT_CLOCK;
+            else if (nr == DS_NR_gettimeofday) ps->act = ACT_GTOD;
+            else if (nr == DS_NR_time) ps->act = ACT_TIME;
+            else if (nr == DS_NR_getrandom) ps->act = ACT_GETRANDOM;
+        }
+        /* ---- seed plan: net loss / net delay: the last event with at<=seq is active ---- */
+        ps->net_delay_ms = 0;
+        if (is_sockio(nr)) {
+            long pct = 0, dms = 0;
+            for (int pi = 0; pi < S->plan_n; pi++) {
+                ds_plan_ev *pe = &S->plan[pi];
+                if (pe->kind == DS_PEV_NET_LOSS && S->seq >= (unsigned long long)pe->at) {
+                    pct = pe->pct;
+                    if (!pe->fired) {
+                        pe->fired = 1; pe->fired_at = (long)S->seq;
+                        tr_note(&S->tr, "seed-event net.loss at=%ld pct=%ld seq=%llu", pe->at, pe->pct, S->seq);
+                    }
+                }
+                if (pe->kind == DS_PEV_NET_DELAY && S->seq >= (unsigned long long)pe->at) {
+                    dms = pe->ms;
+                    if (!pe->fired) {
+                        pe->fired = 1; pe->fired_at = (long)S->seq;
+                        tr_note(&S->tr, "seed-event net.delay at=%ld ms=%ld seq=%llu", pe->at, pe->ms, S->seq);
+                    }
+                }
+            }
+            ps->net_delay_ms = (int)dms;
+            if (pct > 0) {
+                int roll = (int)(ds_prng() % 100);
+                if (roll < pct) {
+                    ps->act = ACT_SKIP;
+                    if (nr == DS_NR_sendto) ps->fake_ret = (long long)a[2];
+                    else if (nr == DS_NR_sendmsg) ps->fake_ret = 0;
+                    else ps->fake_ret = -DS_EAGAIN;
+                    strcpy(ps->fault, "net_loss");
+                }
+            }
+        }
+        /* ---- seed plan: disk errno (first matching event wins; count 0 = unlimited) ---- */
+        for (int pi = 0; pi < S->plan_n; pi++) {
+            ds_plan_ev *pe = &S->plan[pi];
+            if (pe->kind != DS_PEV_DISK_ERRNO || pe->err == 0) continue;
+            if (S->seq < (unsigned long long)pe->at) continue;
+            if (pe->count > 0 && pe->fired >= pe->count) continue;
+            int is_stdio = (nr == DS_NR_read || nr == DS_NR_write || nr == DS_NR_pread64 ||
+                            nr == DS_NR_pwrite64 || nr == DS_NR_fsync || nr == DS_NR_fdatasync ||
+                            nr == DS_NR_fsync_range) && (long)a[0] >= 0 && (long)a[0] <= 2;
+            if (is_stdio || !disk_op_matches((int)pe->ops, nr)) continue;
+            ps->act = ACT_SKIP;
+            ps->fake_ret = -(long long)pe->err;
+            strcpy(ps->fault, "disk_errno");
+            pe->fired++;
+            pe->fired_at = (long)S->seq;
+            if (pe->fired == 1)
+                tr_note(&S->tr, "seed-event disk.errno at=%ld errno=%ld ops=%ld seq=%llu",
+                        pe->at, pe->err, pe->ops, S->seq);
+            break;
+        }
+        if (ps->act == ACT_SKIP) {
+            r.orig_rax = DS_NR_getpid;
+            set_regs(ps->pid, &r);
+        }
+    } else {
+        /* ---- exit ---- */
+        ps->in_sys = 0;
+        long nr = ps->nr;
+        long long ret = (long long)r.rax;
+        int need_setregs = 0;
+
+        if (ps->act == ACT_SKIP) {
+            ret = ps->fake_ret;
+            r.rax = (unsigned long long)ret;
+            need_setregs = 1;
+        } else if (ps->act == ACT_CLOCK) {
+            long long ns = (long long)S->virt_ns;
+            S->virt_ns += (unsigned long long)cfg->virt_step_ns;
+            long ts[2];
+            ts[0] = ns / 1000000000LL;
+            ts[1] = ns % 1000000000LL;
+            if (write_mem(ps->pid, ps->args[1], ts, 16) != 0) { /* ignore */ }
+            ret = 0;
+            r.rax = 0;
+            need_setregs = 1;
+            det_cat(ps->detail, sizeof ps->detail, " ts=%lld.%09ld", (long long)ts[0], ts[1]);
+        } else if (ps->act == ACT_GTOD) {
+            long long ns = (long long)S->virt_ns;
+            S->virt_ns += (unsigned long long)cfg->virt_step_ns;
+            long tv[2];
+            tv[0] = ns / 1000000000LL;
+            tv[1] = (ns % 1000000000LL) / 1000;
+            if (write_mem(ps->pid, ps->args[0], tv, 16) != 0) { /* ignore */ }
+            ret = 0;
+            r.rax = 0;
+            need_setregs = 1;
+            det_cat(ps->detail, sizeof ps->detail, " tv=%lld.%06ld", (long long)tv[0], tv[1]);
+        } else if (ps->act == ACT_TIME) {
+            long long ns = (long long)S->virt_ns;
+            S->virt_ns += (unsigned long long)cfg->virt_step_ns;
+            ret = ns / 1000000000LL;
+            r.rax = (unsigned long long)ret;
+            need_setregs = 1;
+            if (ps->args[0]) {
+                long t = (long)ret;
+                write_mem(ps->pid, ps->args[0], &t, 8);
+            }
+            det_cat(ps->detail, sizeof ps->detail, " t=%lld", ret);
+        } else if (ps->act == ACT_GETRANDOM) {
+            if (ret > 0) {
+                size_t len = (size_t)ret;
+                if (len > 4096) len = 4096;
+                unsigned char buf[4096];
+                for (size_t i = 0; i < len; i++) buf[i] = (unsigned char)(ds_prng() & 0xff);
+                write_mem(ps->pid, ps->args[0], buf, len);
+                unsigned long long h = ds_fnv1a(0xcbf29ce484222325ULL, buf, len);
+                det_cat(ps->detail, sizeof ps->detail, " data=%016llx", h);
+            }
+        }
+
+        if (ps->buf_digest_at_exit && ret > 0) {
+            size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
+            unsigned long long d = digest_mem(ps->pid, ps->args[1], len);
+            det_cat(ps->detail, sizeof ps->detail, " data=%016llx", d);
+        }
+        if (ps->fault[0]) {
+            det_cat(ps->detail, sizeof ps->detail, " FAULT=%s", ps->fault);
+        }
+
+        const char *nm = ds_syscall_name(nr);
+        char nmbuf[32];
+        if (!nm) { snprintf(nmbuf, sizeof nmbuf, "sys_%ld", nr); nm = nmbuf; }
+        /* serial mode: the trace records deterministic tracee ordinals instead of pids */
+        long long logged_ret = ret;
+        if (S->cfg.serial && ret > 0) {
+            /* any return value that is a traced pid/tid (clone, gettid, getpid, ...)
+               is recorded as the deterministic tracee ordinal */
+            ds_proc *cp = proc_find(S, (pid_t)ret);
+            if (cp && cp->ord) logged_ret = cp->ord;
+        }
+        tr_event(&S->tr, S->seq, (S->cfg.serial && ps->ord) ? ps->ord : ps->pid, nm, ps->detail, logged_ret);
+
+        if (is_sockio(nr) && ps->net_delay_ms > 0) {
+            usleep((useconds_t)ps->net_delay_ms * 1000);
+        }
+        if (need_setregs) set_regs(ps->pid, &r);
+    }
+}
+
+/* ---------- main run loop ---------- */
+void ds_cfg_init(ds_cfg *c) {
+    memset(c, 0, sizeof(*c));
+    c->seed = 1;
+    c->virtclock = 1;
+    c->virt_epoch_sec = 1700000000L;
+    c->virt_step_ns = 1000000L;
+}
+
+/* ---------- serial deterministic scheduler (multi-tracee, sched.pick plan) ---------- */
+static long plan_pick_actor(ds_state_t *S, long pt) {
+    for (int i = 0; i < S->plan_n; i++) {
+        ds_plan_ev *pe = &S->plan[i];
+        if (pe->kind == DS_PEV_SCHED_PICK && !pe->fired && pe->at == pt) {
+            pe->fired = 1;
+            pe->fired_at = pt;
+            return pe->actor;
+        }
+    }
+    return -1;
+}
+
+static int futex_would_block(ds_proc *ps, const unsigned long long *a) {
+    if (ps->nr != DS_NR_futex) return 0;
+    long op = (long)a[1] & 0x7f;
+    if (op != 0 /*FUTEX_WAIT*/ && op != 9 /*FUTEX_WAIT_BITSET*/) return 0;
+    unsigned v = 0;
+    if (read_mem(ps->pid, (unsigned long)a[0], &v, 4) != 0) return 0;
+    if (v != (unsigned)(a[2] & 0xffffffffULL)) return 0;
+    ps->park_addr = (unsigned long)a[0];
+    ps->park_val = v;
+    return 1;
+}
+
+static int serial_pick(ds_state_t *S) {
+    for (int i = 0; i < DS_MAX_PROCS; i++) {
+        ds_proc *p = &S->procs[i];
+        if (!p->used || p->state != PS_PARKED) continue;
+        unsigned v = 0;
+        if (p->park_addr && read_mem(p->pid, p->park_addr, &v, 4) == 0 && v != p->park_val)
+            p->state = PS_READY;
+    }
+    int target = S->forced_actor;
+    S->forced_actor = 0;
+    if (target > 0) {
+        for (int i = 0; i < DS_MAX_PROCS; i++)
+            if (S->procs[i].used && S->procs[i].state == PS_READY && S->procs[i].ord == target)
+                return S->procs[i].pid;
+    }
+    int best = -1, best_ord = 0x7fffffff;
+    for (int i = 0; i < DS_MAX_PROCS; i++) {
+        ds_proc *p = &S->procs[i];
+        if (!p->used || p->state != PS_READY) continue;
+        if (p->ord > S->last_ord && p->ord < best_ord) { best_ord = p->ord; best = i; }
+    }
+    if (best < 0)
+        for (int i = 0; i < DS_MAX_PROCS; i++) {
+            ds_proc *p = &S->procs[i];
+            if (!p->used || p->state != PS_READY) continue;
+            if (p->ord < best_ord) { best_ord = p->ord; best = i; }
+        }
+    return best >= 0 ? S->procs[best].pid : 0;
+}
+
+static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
+    for (int i = 0; i < DS_MAX_PROCS; i++)
+        if (S->procs[i].used) { S->procs[i].state = PS_READY; S->procs[i].ord = ++S->next_ord; }
+    while (*alive) {
+        if (!S->running_pid) {
+            pid_t nxt = serial_pick(S);
+            if (!nxt) {
+                int any = 0;
+                for (int i = 0; i < DS_MAX_PROCS; i++) if (S->procs[i].used) any = 1;
+                if (any) tr_note(&S->tr, "seed-event sched.deadlock at=%ld", S->sched_pt);
+                break;
+            }
+            ds_proc *ps = proc_find(S, nxt);
+            ps->state = PS_RUNNING;
+            S->last_ord = ps->ord;
+            S->running_pid = nxt;
+            ds_ptrace(DS_PTRACE_SYSCALL, nxt, NULL, NULL);
+        }
+        int st;
+        pid_t p = 0;
+        int spins = 0;
+        for (;;) {
+            p = waitpid(-1, &st, 1 /*WNOHANG*/);
+            if (p != 0) break;
+            if (++spins > 250) break;
+            usleep(200);
+        }
+        if (p == 0) {
+            ds_proc *rp = proc_find(S, S->running_pid);
+            if (rp) rp->state = PS_PARKED;
+            S->running_pid = 0;
+            continue;
+        }
+        if (p < 0) break;
+        if (WIFEXITED(st) || WIFSIGNALED(st)) {
+            ds_proc *ps = proc_find(S, p);
+            if (ps) { ps->used = 0; ps->state = PS_GONE; }
+            if (p == child) {
+                S->root_exited = 1;
+                S->root_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+            }
+            if (p == S->running_pid) S->running_pid = 0;
+            int any = 0;
+            for (int i = 0; i < DS_MAX_PROCS; i++) if (S->procs[i].used) any = 1;
+            if (!any) *alive = 0;
+            continue;
+        }
+        if (!WIFSTOPPED(st)) continue;
+        int sig = WSTOPSIG(st);
+        int ev = st >> 16;
+        ds_proc *ps = proc_find(S, p);
+        if (!ps) {
+            ps = proc_add(S, p);
+            if (ps) {
+                ps->state = PS_READY;
+                ps->ord = ++S->next_ord;
+                ds_ptrace(DS_PTRACE_SETOPTIONS, p, NULL, (void *)opts);
+            }
+            continue;
+        }
+        if (ps->pending_stop) { ps->pending_stop = 0; continue; }
+        if (p != S->running_pid) { S->running_pid = p; ps->state = PS_RUNNING; }
+        if (sig == (SIGTRAP | 0x80)) {
+            int was_in = ps->in_sys;
+            handle_stop(S, ps);
+            if (S->cfg.max_events > 0 && (long)S->seq >= S->cfg.max_events) {
+                S->stop_reason = 1;
+                kill(child, SIGKILL);
+                *alive = 0;
+                break;
+            }
+            if (!was_in) {
+                if (futex_would_block(ps, ps->args)) {
+                    ps->state = PS_PARKED;
+                    S->running_pid = 0;
+                    continue;
+                }
+                ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+            } else {
+                S->sched_pt++;
+                long actor = plan_pick_actor(S, S->sched_pt);
+                if (actor > 0 && actor != ps->ord) {
+                    ps->state = PS_READY;
+                    S->running_pid = 0;
+                    S->forced_actor = (int)actor;
+                    tr_note(&S->tr, "seed-event sched.pick at=%ld actor=%ld seq=%llu",
+                            S->sched_pt, actor, S->seq);
+                } else {
+                    ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+                }
+            }
+        } else if (sig == SIGTRAP && ev == DS_PTRACE_EVENT_EXEC) {
+            if (S->cfg.virtclock && !ps->vdso_tried) {
+                ps->vdso_tried = 1;
+                patch_vdso(p);
+            }
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else if (sig == SIGTRAP && (ev == DS_PTRACE_EVENT_FORK || ev == DS_PTRACE_EVENT_VFORK || ev == DS_PTRACE_EVENT_CLONE)) {
+            unsigned long msg = 0;
+            if (ds_ptrace(DS_PTRACE_GETEVENTMSG, p, NULL, &msg) == 0 && msg > 0 && !proc_find(S, (pid_t)msg)) {
+                ds_proc *cp = proc_add(S, (pid_t)msg);
+                if (cp) {
+                    cp->state = PS_READY;
+                    cp->ord = ++S->next_ord;
+                    cp->pending_stop = 1;
+                    ds_ptrace(DS_PTRACE_SETOPTIONS, (pid_t)msg, NULL, (void *)opts);
+                }
+            }
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else if (sig == SIGSTOP || sig == SIGTRAP) {
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else {
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, (void *)(long)sig);
+        }
+    }
+}
+
+int ds_trace_run(char *const argv[], const ds_cfg *cfg, ds_result *res) {
+    ds_state_t *S = (ds_state_t *)calloc(1, sizeof(ds_state_t));
+    if (!S) return -1;
+    S->cfg = *cfg;
+    S->virt_ns = (unsigned long long)cfg->virt_epoch_sec * 1000000000ULL;
+    ds_state = cfg->seed ? cfg->seed : 0x9e3779b97f4a7c15ULL;
+    S->plan_n = cfg->plan_n;
+    if (S->plan_n > DS_MAX_PLAN) S->plan_n = DS_MAX_PLAN;
+    if (cfg->plan && S->plan_n > 0) memcpy(S->plan, cfg->plan, (size_t)S->plan_n * sizeof(ds_plan_ev));
+    for (int i = 0; i < S->plan_n; i++) { S->plan[i].fired = 0; S->plan[i].fired_at = 0; }
+    unsigned long long phash = cfg->plan_hash;
+    if (!phash) phash = ds_plan_hash(S->plan, S->plan_n, cfg->seed);
+    tr_open(&S->tr, cfg->trace_path, cfg->seed, phash, cfg->follow);
+
+    pid_t child = fork();
+    if (child < 0) { free(S); return -1; }
+    if (child == 0) {
+        syscall(135 /*personality*/, 0x0040000UL /*ADDR_NO_RANDOMIZE*/);
+        ds_ptrace(DS_PTRACE_TRACEME, 0, NULL, NULL);
+        kill(getpid(), SIGSTOP);
+        execvp(argv[0], argv);
+        _exit(127);
+    }
+    S->root = child;
+    proc_add(S, child);
+    int st;
+    if (waitpid(child, &st, 0) < 0) { free(S); return -1; }
+    long opts = DS_O_TRACESYSGOOD | DS_O_TRACEEXEC;
+    if (cfg->follow) opts |= DS_O_TRACEFORK | DS_O_TRACEVFORK | DS_O_TRACECLONE;
+    ds_ptrace(DS_PTRACE_SETOPTIONS, child, NULL, (void *)opts);
+    int alive = 1;
+    if (cfg->serial && cfg->follow) {
+        serial_run(S, child, opts, &alive);
+        goto done;
+    }
+    ds_ptrace(DS_PTRACE_SYSCALL, child, NULL, NULL);
+
+    while (alive) {
+        pid_t p = waitpid(-1, &st, DS_WALL);
+        if (p < 0) break;
+        if (WIFEXITED(st) || WIFSIGNALED(st)) {
+            ds_proc *ps = proc_find(S, p);
+            if (ps) ps->used = 0;
+            if (p == child) {
+                S->root_exited = 1;
+                if (WIFEXITED(st)) S->root_status = WEXITSTATUS(st);
+                else S->root_status = 128 + WTERMSIG(st);
+                if (!cfg->follow) alive = 0;
+            }
+            int any = 0;
+            for (int i = 0; i < DS_MAX_PROCS; i++) if (S->procs[i].used) any = 1;
+            if (!any) alive = 0;
+            continue;
+        }
+        if (!WIFSTOPPED(st)) continue;
+        int sig = WSTOPSIG(st);
+        int ev = st >> 16;
+        ds_proc *ps = proc_find(S, p);
+        if (!ps) {
+            ps = proc_add(S, p);
+            if (ps) {
+                ds_ptrace(DS_PTRACE_SETOPTIONS, p, NULL, (void *)opts);
+            }
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+            continue;
+        }
+        if (sig == (SIGTRAP | 0x80)) {
+            handle_stop(S, ps);
+            if (cfg->max_events > 0 && (long)S->seq >= cfg->max_events) {
+                S->stop_reason = 1;
+                kill(child, SIGKILL);
+                alive = 0;
+                break;
+            }
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else if (sig == SIGTRAP && ev == DS_PTRACE_EVENT_EXEC) {
+            if (cfg->virtclock && !ps->vdso_tried) {
+                ps->vdso_tried = 1;
+                if (patch_vdso(p) == 0) S->tr.events += 0;
+            }
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else if (sig == SIGTRAP && (ev == DS_PTRACE_EVENT_FORK || ev == DS_PTRACE_EVENT_VFORK || ev == DS_PTRACE_EVENT_CLONE)) {
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else if (sig == SIGSTOP || sig == SIGTRAP) {
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else {
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, (void *)(long)sig);
+        }
+    }
+done:
+    if (!S->root_exited) {
+        /* killed because of max_events */
+        int st2;
+        waitpid(child, &st2, 0);
+        S->root_status = 128 + SIGKILL;
+    }
+    tr_close(&S->tr, S->root_status);
+    if (res) {
+        res->hash = S->tr.hash;
+        res->events = S->tr.events;
+        res->exit_code = S->root_status;
+        res->vdso_patched = 0;
+    }
+    free(S);
+    return 0;
+}
+
+/* ---------- exported helpers for the fast (seccomp user-notif) tracer ---------- */
+int ds_patch_vdso(pid_t pid) { return patch_vdso(pid); }
+int ds_read_mem(pid_t pid, unsigned long addr, void *buf, size_t len) { return read_mem(pid, addr, buf, len); }
+int ds_write_mem(pid_t pid, unsigned long addr, const void *buf, size_t len) { return write_mem(pid, addr, buf, len); }
+unsigned long long ds_digest_mem(pid_t pid, unsigned long addr, size_t len) { return digest_mem(pid, addr, len); }
+int ds_read_cstr(pid_t pid, unsigned long addr, char *out, size_t max) { return read_cstr(pid, addr, out, max); }

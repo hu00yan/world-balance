@@ -1,0 +1,19 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+echo "=== boot ok ==="
+uname -a
+echo "nproc=$(nproc)"
+echo "--- CFS baseline (no sched_ext)"
+i=0; while [ $i -lt 6 ]; do /workload 4 200; i=$((i+1)); done
+echo "--- SCX FIFO"
+i=0; while [ $i -lt 3 ]; do python3 /scxrun.py /detsched.bpf.o 0 0 /workload 4 200; i=$((i+1)); done
+for seed in 1 2 3; do
+  echo "--- SCX SEED $seed"
+  i=0; while [ $i -lt 3 ]; do echo "T $(cut -d" " -f1 /proc/uptime)"; python3 /scxrun.py /detsched.bpf.o 1 $seed /workload 4 200; i=$((i+1)); done
+done
+echo "=== done ==="
+poweroff -f

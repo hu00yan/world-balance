@@ -1,0 +1,17 @@
+# build outputs
+harness/bin/
+oracle/bin/
+covloop/bin/
+formal/.lake/
+__pycache__/
+*.pyc
+
+# run outputs
+.wb/
+covloop/run_plan/
+covloop/results_seed.json
+*.trace
+
+# macOS
+.DS_Store
+._*

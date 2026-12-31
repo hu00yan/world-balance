@@ -1,0 +1,281 @@
+---
+name: world-balance
+description: Install and use world-balance to make a Linux program's runs reproducible — deterministic regression (same seed twice, compare syscall traces), fault injection with an invariant oracle, and a coverage-guided fault-plan loop. Use when you need to reproduce a flaky bug deterministically, verify a repo is deterministic in CI, or fuzz fault handling.
+---
+
+# world-balance (wb) — agent workflow
+
+World-balance gives you three things for a Linux program:
+
+1. **deterministic regression** — run a binary under a seeded tracer twice, compare the
+   syscall traces (`wb run`). Same seed must mean same trace.
+2. **fault injection + invariant oracle** — inject disk/clock/network/scheduler faults from
+   a seed file at an exact syscall sequence point and check state invariants (`wb oracle`).
+3. **coverage-guided exploration** — mutate seed files, keep the ones that add coverage or
+   behavior, save violating seeds (`wb covloop`).
+
+All instructions below are tested on Linux x86_64. Seed tooling alone (`wb seed …`) works
+on any OS.
+
+## Prerequisites
+
+- Linux x86_64 machine (the tracer uses ptrace and x86_64 syscall numbers).
+- `python3` (>= 3.8), `make`.
+- **FTLC** compiler (Tenghu's projects build with FTLC only; no gcc/clang). Check with
+  `command -v ftlc || ls ~/ftlc`. If missing, install the release binary:
+  ```sh
+  VER=$(curl -fsSL https://rysana.com/ftlc/latest.txt | tr -d '\r\n')
+  curl -fsSL -o "$HOME/ftlc" "https://rysana.com/ftlc/releases/$VER/ftlc-x64-linux"
+  chmod +x "$HOME/ftlc" && "$HOME/ftlc" --version
+  ```
+  (If you are on the crew's Mac with a Linux container / egress box, the box already has
+  `~/ftlc`.)
+- ptrace must be permitted for your user (`/proc/sys/kernel/yama/ptrace_scope` 0 or 1; child
+  tracing works with the default 1). `wb doctor` verifies this with a real trace.
+
+## Step 0 — put world-balance into your repo
+
+If you have the world-balance checkout locally:
+
+```sh
+cd /path/to/world-balance
+./wb install --into /path/to/your/repo --with-skill --with-ci
+```
+
+This copies the whole tool to `your-repo/tools/world-balance/`, installs the skill at
+`your-repo/.agents/skills/world-balance/SKILL.md`, and the CI template at
+`your-repo/.github/workflows/world-balance.yml`.
+
+Or clone it directly (repo is `hu00yan/world-balance`, private):
+
+```sh
+git clone https://github.com/hu00yan/world-balance /path/to/your/repo/tools/world-balance
+```
+
+From now on, inside your repo:
+
+```sh
+cd /path/to/your/repo
+./tools/world-balance/wb doctor --build
+```
+
+Expected last line: `doctor: READY — run wb run ...`. `--build` compiles the harness,
+oracle and covloop workloads with FTLC (first build ~30 s).
+
+**If doctor fails:**
+- `platform FAIL` → you are not on Linux x86_64; tracing cannot run here (seed tooling can).
+- `ftlc WARN/FAIL` → set `FTLC=/path/to/ftlc` or on `PATH`.
+- `harness binaries FAIL` → run `wb build` and look at the compiler output.
+- `ptrace trace self-test FAIL` with `DIVERGE` → the tracer runs but two identical runs
+  differed; re-run `wb doctor` once — if it persists, check `/proc/sys/kernel/yama/ptrace_scope`
+  and retry as root.
+
+## Step 1 — deterministic regression (same seed twice, compare traces)
+
+Pick a deterministic binary in your repo (a CLI tool, a test harness, a converter). It must
+not depend on real time (the tracer virtualises `clock_gettime`/`gettimeofday`/`time` and
+`getrandom(2)`), and must start from the same initial state each run — `wb run` gives each
+repetition a **fresh working directory**, so use relative paths for the files the program
+creates.
+
+```sh
+cd /path/to/your/repo
+./tools/world-balance/wb run --seed 7 -- ./build/your-binary --input test.dat
+```
+
+Expected output:
+
+```
+seed   7  plan=5095a5745dece7e9  events=0
+outdir .../.wb/runs/run-YYYYMMDD-HHMMSS
+rep1  exit=0   events=39   hash=... events=39 exit=0
+rep2  exit=0   events=39   hash=... events=39 exit=0
+diff  rep1 vs rep2: MATCH events=39 hash=...
+RESULT: MATCH
+```
+
+Exit code 0 = deterministic. Exit code 1 = divergence; the output prints the first
+differing event (`DIVERGE event index i ... A: <line> B: <line>`).
+
+**If it diverges, look at:**
+- `outdir/rep1.trace` vs `outdir/rep2.trace` around the reported event index — the event
+  name and detail tell you what changed.
+- `open/openat` path differences → you passed an absolute path; use relative paths inside
+  the fresh cwd.
+- `getrandom`/`clock_gettime` should never diverge (seeded). If they do, check you are not
+  passing `--no-virtclock`.
+- Reads of `/dev/urandom` are plain file reads and are **not** seeded — the program must use
+  `getrandom(2)`.
+- `clone`/threads: the tracer records interleavings but does not control them; a
+  multithreaded target will usually diverge (use `wb run --seedfile` with `sched.pick`
+  events or accept that this is the known SMP gap).
+- Different host environment (env vars, `pwd`, hostname, `/proc`) leaking into the trace:
+  set the env explicitly, run from the fresh cwd.
+
+Inspect a difference:
+
+```sh
+./tools/world-balance/wb diff run1.trace run2.trace --first
+```
+
+Runtime: ~42 µs per traced syscall (ptrace); keep regression targets small.
+
+## Step 2 — fault injection + invariant oracle
+
+A seed file injects faults at a syscall sequence point. Create one with the CLI (no need to
+remember grammar):
+
+```sh
+./tools/world-balance/wb seed new --seed 1 \
+  --disk-errno EIO@10,15,count=1 --clock-jump 5000@1 --out .wb/fault.seed
+./tools/world-balance/wb seed show .wb/fault.seed      # canonical form + hash
+```
+
+Run it against the bundled oracle-attached workloads (kvd2i = known-buggy KV store mutants
+`m0..m4`, `logq` = clean):
+
+```sh
+# m0 has the original atomicity bug: EIO at seq 10 must fire `atomicity`
+./tools/world-balance/wb oracle --bin tools/world-balance/oracle/bin/kvd2i_m0 \
+  --ops tools/world-balance/oracle/seeds/ops.seed \
+  --seedfile .wb/fault.seed --expect atomicity
+```
+
+Expected: `INVSTAT checks ...`, `fires atomicity=...`, `RESULT: PASS — expected
+invariant(s) fired: atomicity`. Exit 0 = the invariant fired as expected (exit 3 = it did
+not). To show the clean workload is quiet:
+
+```sh
+./tools/world-balance/wb oracle --bin tools/world-balance/oracle/bin/logq \
+  --ops tools/world-balance/oracle/seeds/lq.seed --seed 1 \
+  --forbid atomicity,durability,recovery_consistency,monotonicity,idempotence
+```
+
+**Attach the oracle to your own C workload** (FTLC-compiled, single .c + `inv.c`):
+
+1. Copy `tools/world-balance/oracle/src/inv.h` and `inv.c` next to your code (or `#include`
+   them by path).
+2. Fill the callback struct and instrument operations:
+
+```c
+#include "inv.h"
+static uint32_t my_sig(void *ctx)         { return state_signature(ctx); }
+static uint32_t my_durable(void *ctx)     { return replay_journal(ctx); } /* INV_UNREADABLE on read error */
+static size_t   my_size(void *ctx)        { return journal_len(ctx); }
+static int      my_recover(void *ctx)     { return do_recover(ctx); }
+
+int main(void) {
+    inv_env env = { .ctx = &st, .sig = my_sig, .durable_sig = my_durable,
+                    .size = my_size, .recover = my_recover };
+    inv_init(&env);
+    ...
+    inv_op_begin("put", OP_PUT); rc = do_put(...); inv_op_end(rc, 0);
+    inv_fsync_done(rc);          /* after a successful fsync */
+    inv_recover_done(rc);        /* after a successful recover */
+    inv_summary();               /* prints INVSTAT ... */
+}
+```
+
+3. Build with FTLC: `ftlc -O2 -o your-workload your_workload.c .../oracle/src/inv.c`
+4. Run under a seed:
+   ```sh
+   ./tools/world-balance/wb oracle --bin ./your-workload --ops your_input.seed \
+     --seedfile .wb/fault.seed --expect atomicity
+   ```
+
+The five invariants: `atomicity` (failed op must not change committed state), `durability`
+(after fsync, replayed durable log == committed state), `recovery_consistency` (after
+recover, replay == state), `monotonicity` (journal length never shrinks except on
+compact/recover), `idempotence` (second recover changes nothing).
+
+**If it fails, look at:**
+- `ERROR no oracle output` → your binary is not linked with `inv.c` or does not call
+  `inv_summary()`.
+- `RESULT: FAIL — expected invariant(s) did not fire` → try another seed:
+  `wb seed new --seed 1 --disk-errno EIO@10,15 --out .wb/fault.seed`, or run without
+  `--expect` to see which invariants fire, or scan many random plans:
+  `python3 tools/world-balance/oracle/src/scan.py --bin ./your-workload --ops your_input.seed --n 150 --rng 7 --out scan.json`
+  (needs `WB_TRACESAMPLE` default: `tools/world-balance/harness/bin/tracesample`).
+- `INVARIANT <kind> ...` lines in `--print-output` name the operation and key.
+
+## Step 3 — coverage loop
+
+```sh
+./tools/world-balance/wb covloop --iters 300 --reps 1 --arms covbh,blind
+```
+
+It prints per-rep lines like:
+
+```
+[seed] rep=0 arm=covbh  cov= 38 corpus= 16 behaviors=  13 viol=yes@2 time=4.2s
+[seed] rep=0 arm=blind  cov= 33 corpus=  1 behaviors=   2 viol=yes@1 time=3.8s
+```
+
+and writes `tools/world-balance/covloop/results_seed.json`. The initial seed is checked for
+determinism first (two runs must agree, otherwise the loop aborts). Violating seeds are saved
+to `covloop/run_plan/seeds/viol_<arm>_rep<N>.seed` — replay one with:
+
+```sh
+./tools/world-balance/wb oracle --bin tools/world-balance/covloop/bin/kvd3 \
+  --ops tools/world-balance/covloop/seeds/ops.seed \
+  --seedfile tools/world-balance/covloop/run_plan/seeds/viol_covbh_rep0.seed
+```
+
+To point the loop at your own workload, it must print `COV id:count,...` on stdout, a
+`RESULT hash=<16hex> used=<n> violations=<n>` line, and (optionally) `INVARIANT <kind>`
+lines — see `covloop/workload/kvd3.c` for the pattern. Then:
+`wb covloop --target ./your-bin --ops your-input.seed --iters 300 --reps 1`.
+
+**If it fails, look at:**
+- `cannot run .../tracesample` → run `wb build`.
+- `non-deterministic run on same seed` assertion → the target itself is not deterministic
+  under the tracer (Step 1 will tell you why).
+- `cov=0` → your target never prints a `COV ...` line.
+
+## Step 4 — CI
+
+`wb install --into REPO --with-ci` (or copy `ci/world-balance.yml` manually) adds a GitHub
+Actions workflow that:
+
+1. downloads FTLC (checksum-verified),
+2. runs `wb doctor --build`,
+3. runs `wb run --seed 7 -- <target>` (deterministic regression),
+4. runs `wb oracle ... --expect atomicity` and a clean `--forbid` check,
+5. runs a short `wb covloop --iters 100 --reps 1`.
+
+Edit the two example commands (`wb run ... -- ./harness/bin/target ...` and the oracle
+lines) to point at **your** binary and input. CI can only run the userspace part; kernel
+patches, eBPF/sched_ext and QEMU/KVM boot tests stay out of hosted CI (see README).
+
+## Step 5 — advanced (kernel-level determinism, manual)
+
+These need a box with QEMU/KVM and a Linux 6.12.99 tree; they are documented recipes, not
+one-command installs:
+- `tools/world-balance/kernel/laneA/README.md` — vDSO/timekeeping patch + eBPF raw
+  tracepoint loader + **E2 FTLC-only sched_ext struct_ops loader** (`scxraw.c`).
+- `tools/world-balance/kernel/a3/README.md` — kernel deterministic RNG patch.
+- `tools/world-balance/kernel/ebpf/README.md` — what stock kernels allow.
+- `tools/world-balance/qemu/b2/README.md` — deterministic QEMU TCG config
+  (`-icount shift=0,sleep=off,align=off`).
+- `tools/world-balance/formal/README.md` — Lean 4 model (`lake build`).
+
+## Command cheat sheet
+
+| command | does |
+|---|---|
+| `wb doctor [--build] [--json]` | check machine, FTLC, binaries, kernel caps; self-test a real trace |
+| `wb build [--ftlc PATH]` | build harness + oracle + covloop workloads with FTLC |
+| `wb seed new --seed N [--disk-errno …] [--clock-jump …] [--net-loss …] [--net-delay …] [--sched-pick …]` | create a seed file |
+| `wb seed show/hash/check/diff/mutate FILE` | inspect / validate / mutate seeds |
+| `wb run [--seed N \| --seedfile F] [--repeat K] [--cwd DIR] [--trace-dir DIR] -- CMD…` | run CMD K times under the tracer, compare traces |
+| `wb diff A B [--first] [--ignore-pid]` | first divergence between two traces |
+| `wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K] [--print-output]` | run under a fault plan and report invariants |
+| `wb covloop [--iters N] [--reps N] [--arms covbh,blind] [--target BIN] [--ops FILE]` | coverage-guided seed loop |
+| `wb install --into REPO [--with-skill] [--with-ci] [--force]` | vendor into another repo |
+
+## Exact output contract (for scripts)
+
+- `wb run`: exit 0 = MATCH, 1 = DIVERGED, 2 = setup error. Last line `RESULT: MATCH|DIVERGED`.
+- `wb oracle --expect K`: exit 0 = K fired, 3 = K did not fire, 2 = oracle missing.
+- `wb oracle --forbid K`: exit 0 = K did not fire, 3 = K fired.
+- `wb doctor`: exit 0 = READY, 1 = NOT READY.

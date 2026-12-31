@@ -1,0 +1,24 @@
+#!/bin/sh
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+/bin/busybox --install -s /bin
+mount -t proc proc /proc
+mount -t sysfs sys /sys
+mount -t devtmpfs dev /dev
+mkdir -p /sys/kernel/tracing
+mount -t tracefs tracefs /sys/kernel/tracing
+mount -t debugfs debugfs /sys/kernel/debug
+echo "=== boot ok ==="
+uname -a
+echo -n "btf: "; ls /sys/kernel/btf/ 2>&1
+echo -n "tracefs raw_syscalls: "; ls /sys/kernel/tracing/events/raw_syscalls 2>&1 | tr '\n' ' '; echo
+echo -n "error_injection list: "; cat /sys/kernel/debug/error_injection/list 2>&1 | head -c 600; echo
+if [ -x /t_clock ]; then echo "--- t_clock"; /t_clock; fi
+if [ -x /t_rand ]; then echo "--- t_rand"; /t_rand; fi
+echo -n "clocksource avail: "; cat /sys/devices/system/clocksource/clocksource0/available_clocksource 2>&1
+echo -n "clocksource cur: "; cat /sys/devices/system/clocksource/clocksource0/current_clocksource 2>&1
+if [ -x /bpfdet ]; then echo "--- bpfdet"; /bpfdet; fi
+if [ -x /bpfmodret ]; then echo "--- bpfmodret"; /bpfmodret; fi
+if [ -x /cpubench ]; then echo "--- cpubench baseline (no scx)"; /cpubench; fi
+if [ -x /scxload ]; then echo "--- scxload date + cpubench under scx"; /scxload /fifo.bpf.o /bin/busybox date; /scxload /fifo.bpf.o /cpubench; fi
+echo "=== done ==="
+poweroff -f

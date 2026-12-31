@@ -1,0 +1,38 @@
+bench: baseline (no seed, true CRNG) vs global detsim_rng (seed 0xD37151A3), 3 boots each, mean/min/max cycles per op
+metric                            baseline mean [min,max]             det mean [min,max]     delta
+getrandom(1)                  2071.9 [2037.1,2131.0]      1588.5 [1580.0,1592.8]    -23.3%
+getrandom(8)                  2012.5 [1997.8,2036.5]      1551.3 [1542.2,1561.4]    -22.9%
+getrandom(16)                 2090.7 [2037.4,2161.7]      1575.9 [1560.0,1595.3]    -24.6%
+getrandom(32)                 2198.8 [2164.9,2248.0]      1620.6 [1590.5,1666.5]    -26.3%
+getrandom(64)                 2470.2 [2450.9,2490.4]      1853.1 [1827.6,1869.3]    -25.0%
+urandom_read(16)              2486.4 [2367.6,2624.9]      1884.5 [1876.0,1898.1]    -24.2%
+kmod:get_random_u64            154.4 [132.2,175.9]        64.7 [62.3,66.9]    -58.1%
+kmod:get_random_u32            103.7 [88.7,115.5]        56.3 [56.1,56.7]    -45.7%
+kmod:get_random_bytes16        665.0 [615.8,736.8]        63.6 [62.7,64.6]    -90.4%
+
+optin scoped bench (o1/o2):
+  getrandom(1)         1545.2 / 1531.8
+  getrandom(8)         1531.7 / 1524.7
+  getrandom(16)        1584.3 / 1553.6
+  getrandom(32)        1709.8 / 1612.3
+  getrandom(64)        1658.7 / 1647.2
+  urandom_read(16)     1860.7 / 1903.0
+optin unscoped bench (o1/o2):
+  getrandom(1)         2444.0 / 2076.0
+  getrandom(8)         2060.4 / 2219.0
+  getrandom(16)        2214.8 / 2069.3
+  getrandom(32)        2130.7 / 2201.9
+  getrandom(64)        2383.2 / 2376.5
+  urandom_read(16)     2320.1 / 2330.9
+
+determinism:
+ global test (parent/child bytes): g1==g2==g3: True
+ different seed s2 == g1: False
+ baseline base1==base2: False
+ optin scoped-1: o1==o2: True
+ optin scoped-2: o1==o2: True
+ optin child-inherited-1: o1==o2: True
+ optin parent-post: o1==o2: True
+ optin bench-first: o1==o2: True
+ optin unscoped-1 (must differ): True
+ optin child-disabled (must differ): True

@@ -1,0 +1,17 @@
+BPF_PROG_LOAD probe (minimal program, requires CAP_BPF/root):
+  type  1 SOCKET_FILTER (control)      LOAD OK
+  type  2 KPROBE                       REJECTED (EINVAL: type not enabled)
+  type  5 TRACEPOINT                   REJECTED (EINVAL: type not enabled)
+  type  7 PERF_EVENT                   REJECTED (EINVAL: type not enabled)
+  type 17 RAW_TRACEPOINT               REJECTED (EINVAL: type not enabled)
+  type 24 RAW_TRACEPOINT_WRITABLE      REJECTED (EINVAL: type not enabled)
+  type 26 TRACING (fentry/fexit)       REJECTED (EINVAL: type not enabled)
+  type 28 EXT                          REJECTED (EINVAL: type not enabled)
+  type 29 LSM                          REJECTED (EINVAL: type not enabled)
+  type 31 SYSCALL                      REJECTED (EINVAL: type not enabled)
+
+kernel environment:
+  /sys/kernel/btf/vmlinux: ABSENT (no BTF -> no fentry/fmod_ret)
+  /sys/kernel/tracing:     ABSENT (tracefs not mounted)
+  /sys/kernel/debug/tracing: ABSENT
+  perf PMUs (/sys/bus/event_source/devices): kprobe=no tracepoint=no uprobe=no cpu=yes software=yes 

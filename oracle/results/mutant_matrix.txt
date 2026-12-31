@@ -1,0 +1,203 @@
+=== m0 (no fault)
+INVSTAT checks atomicity=0 durability=1 recovery_consistency=1 monotonicity=15 idempotence=1 fires atomicity=0 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+=== m0 (EIO at seq 10)
+INVARIANT atomicity op=put type=0 before=3e75fafe after=7e955ba8
+INVARIANT atomicity op=put type=0 before=7e955ba8 after=eb0f2316
+INVARIANT atomicity op=put type=0 before=eb0f2316 after=6836cb9e
+INVARIANT atomicity op=del type=2 before=6836cb9e after=d1815a26
+INVARIANT atomicity op=recover type=7 before=d1815a26 after=c1b82605
+INVSTAT checks atomicity=8 durability=0 recovery_consistency=0 monotonicity=15 idempotence=0 fires atomicity=5 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+=== m1 (no fault)
+INVARIANT durability op=fsync type=3 disk=c1b82605 mem=7e955ba8
+INVSTAT checks atomicity=1 durability=1 recovery_consistency=1 monotonicity=15 idempotence=1 fires atomicity=0 durability=1 recovery_consistency=0 monotonicity=0 idempotence=0
+=== m1 (EIO at seq 10)
+INVARIANT durability op=fsync type=3 disk=c1b82605 mem=7e955ba8
+INVARIANT atomicity op=del type=2 before=01d73ae4 after=b1d821cc
+INVARIANT atomicity op=recover type=7 before=b1d821cc after=c1b82605
+INVSTAT checks atomicity=4 durability=1 recovery_consistency=0 monotonicity=15 idempotence=0 fires atomicity=2 durability=1 recovery_consistency=0 monotonicity=0 idempotence=0
+=== m2 (no fault)
+INVARIANT recovery_consistency op=recover type=7 disk=b1d821cc mem=01d73ae4
+INVSTAT checks atomicity=0 durability=1 recovery_consistency=1 monotonicity=15 idempotence=1 fires atomicity=0 durability=0 recovery_consistency=1 monotonicity=0 idempotence=0
+=== m2 (EIO at seq 10)
+INVARIANT atomicity op=put type=0 before=3e75fafe after=7e955ba8
+INVARIANT atomicity op=put type=0 before=7e955ba8 after=eb0f2316
+INVARIANT atomicity op=put type=0 before=eb0f2316 after=6836cb9e
+INVARIANT atomicity op=del type=2 before=6836cb9e after=d1815a26
+INVARIANT atomicity op=recover type=7 before=d1815a26 after=c1b82605
+INVSTAT checks atomicity=8 durability=0 recovery_consistency=0 monotonicity=15 idempotence=0 fires atomicity=5 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+=== m3 (no fault)
+INVSTAT checks atomicity=0 durability=1 recovery_consistency=1 monotonicity=15 idempotence=1 fires atomicity=0 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+=== m3 (EIO at seq 10)
+INVARIANT atomicity op=put type=0 before=3e75fafe after=7e955ba8
+INVARIANT monotonicity op=put type=0 size=18->0
+INVARIANT atomicity op=put type=0 before=7e955ba8 after=3f9b97e8
+INVARIANT atomicity op=put type=0 before=3f9b97e8 after=660e146e
+INVARIANT atomicity op=del type=2 before=660e146e after=97fe2116
+INVARIANT atomicity op=recover type=7 before=97fe2116 after=c1b82605
+INVSTAT checks atomicity=8 durability=0 recovery_consistency=0 monotonicity=15 idempotence=0 fires atomicity=5 durability=0 recovery_consistency=0 monotonicity=1 idempotence=0
+=== m4 (no fault)
+INVARIANT idempotence op=recover rc2=7 before=b1d821cc after=ba3c0588
+INVSTAT checks atomicity=0 durability=1 recovery_consistency=1 monotonicity=15 idempotence=1 fires atomicity=0 durability=0 recovery_consistency=0 monotonicity=0 idempotence=1
+=== m4 (EIO at seq 10)
+INVARIANT atomicity op=put type=0 before=3e75fafe after=7e955ba8
+INVARIANT atomicity op=put type=0 before=7e955ba8 after=eb0f2316
+INVARIANT atomicity op=put type=0 before=eb0f2316 after=6836cb9e
+INVARIANT atomicity op=del type=2 before=6836cb9e after=d1815a26
+INVARIANT atomicity op=recover type=7 before=d1815a26 after=c1b82605
+INVSTAT checks atomicity=8 durability=0 recovery_consistency=0 monotonicity=15 idempotence=0 fires atomicity=5 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+{
+  "bin": "./kvd2i_m0",
+  "ops": "ops.seed",
+  "plans": 150,
+  "plans_hit": {
+    "atomicity": 40,
+    "durability": 3,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_fires": {
+    "atomicity": 137,
+    "durability": 3,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_checks": {
+    "atomicity": 250,
+    "durability": 115,
+    "recovery_consistency": 111,
+    "monotonicity": 2025,
+    "idempotence": 111
+  }
+}
+{
+  "bin": "./kvd2i_m1",
+  "ops": "ops.seed",
+  "plans": 150,
+  "plans_hit": {
+    "atomicity": 24,
+    "durability": 129,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_fires": {
+    "atomicity": 29,
+    "durability": 129,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_checks": {
+    "atomicity": 217,
+    "durability": 131,
+    "recovery_consistency": 122,
+    "monotonicity": 2025,
+    "idempotence": 122
+  }
+}
+{
+  "bin": "./kvd2i_m2",
+  "ops": "ops.seed",
+  "plans": 150,
+  "plans_hit": {
+    "atomicity": 40,
+    "durability": 3,
+    "recovery_consistency": 108,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_fires": {
+    "atomicity": 137,
+    "durability": 3,
+    "recovery_consistency": 108,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_checks": {
+    "atomicity": 250,
+    "durability": 115,
+    "recovery_consistency": 111,
+    "monotonicity": 2025,
+    "idempotence": 111
+  }
+}
+{
+  "bin": "./kvd2i_m3",
+  "ops": "ops.seed",
+  "plans": 150,
+  "plans_hit": {
+    "atomicity": 40,
+    "durability": 3,
+    "recovery_consistency": 0,
+    "monotonicity": 23,
+    "idempotence": 0
+  },
+  "total_fires": {
+    "atomicity": 137,
+    "durability": 3,
+    "recovery_consistency": 0,
+    "monotonicity": 23,
+    "idempotence": 0
+  },
+  "total_checks": {
+    "atomicity": 250,
+    "durability": 115,
+    "recovery_consistency": 111,
+    "monotonicity": 2025,
+    "idempotence": 111
+  }
+}
+{
+  "bin": "./kvd2i_m4",
+  "ops": "ops.seed",
+  "plans": 150,
+  "plans_hit": {
+    "atomicity": 40,
+    "durability": 3,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 108
+  },
+  "total_fires": {
+    "atomicity": 137,
+    "durability": 3,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 108
+  },
+  "total_checks": {
+    "atomicity": 250,
+    "durability": 115,
+    "recovery_consistency": 111,
+    "monotonicity": 2025,
+    "idempotence": 111
+  }
+}
+{
+  "bin": "./logq",
+  "ops": "lq.seed",
+  "plans": 100,
+  "plans_hit": {
+    "atomicity": 0,
+    "durability": 0,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_fires": {
+    "atomicity": 0,
+    "durability": 0,
+    "recovery_consistency": 0,
+    "monotonicity": 0,
+    "idempotence": 0
+  },
+  "total_checks": {
+    "atomicity": 143,
+    "durability": 147,
+    "recovery_consistency": 208,
+    "monotonicity": 990,
+    "idempotence": 208
+  }
+}
