@@ -1,6 +1,7 @@
 /* detsim A4 integrated workload: 4 threads x 24 iterations.
  * Each iteration uses a timer (clock_nanosleep), clock_gettime (vDSO->syscall),
- * getrandom, time() (fmod_ret path), then claims a log slot (scheduler order).
+ * getrandom, time() (fmod_ret path), glibc gettimeofday (vDSO->syscall 96),
+ * then claims a log slot (scheduler order).
  * Prints TRACE hash over the resulting event log.
  */
 #define _GNU_SOURCE
@@ -16,6 +17,7 @@
 #include <sys/wait.h>
 #include <fcntl.h>
 #include <time.h>
+#include <sys/time.h>
 
 #define NTH 4
 #define ITERS 24
@@ -30,6 +32,8 @@ struct rec {
 	unsigned long long rnd;
 	long long tval;
 	long sret;
+	long long gsec;
+	long gusec;
 };
 
 static atomic_int seq;
@@ -59,6 +63,7 @@ static void *worker(void *arg)
 		long gr = syscall(SYS_getrandom, &rnd, 8, 0);
 		(void)gr;
 		long long tv = (long long)syscall(201, (void *)0);
+		struct timeval gtv; gettimeofday(&gtv, (void *)0);
 		int slot = atomic_fetch_add(&seq, 1);
 		if (slot < LOGMAX) {
 			lg[slot].thr = (int)id;
@@ -68,6 +73,8 @@ static void *worker(void *arg)
 			lg[slot].rnd = rnd;
 			lg[slot].tval = tv;
 			lg[slot].sret = sret;
+			lg[slot].gsec = (long long)gtv.tv_sec;
+			lg[slot].gusec = (long)gtv.tv_usec;
 		}
 		sched_yield();
 	}
@@ -124,7 +131,8 @@ int main(void)
 		}
 	}
 	printf("TRACE n=%d hash=%016llx date=%lld\n", total, (unsigned long long)h, dsec);
-	printf("REC0 thr=%d iter=%d sec=%lld nsec=%lld rnd=%016llx tv=%lld sret=%ld\n",
-	       lg[0].thr, lg[0].iter, lg[0].sec, lg[0].nsec, lg[0].rnd, lg[0].tval, lg[0].sret);
+	printf("REC0 thr=%d iter=%d sec=%lld nsec=%lld rnd=%016llx tv=%lld sret=%ld gtod=%lld.%06ld\n",
+	       lg[0].thr, lg[0].iter, lg[0].sec, lg[0].nsec, lg[0].rnd, lg[0].tval, lg[0].sret,
+	       lg[0].gsec, lg[0].gusec);
 	return 0;
 }

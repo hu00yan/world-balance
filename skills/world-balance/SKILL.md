@@ -298,10 +298,14 @@ one-command installs:
   `make formal` (`lake build` + axiom audit + witnesses + differential).
 - `tools/world-balance/kernel/arm64/README.md` — **arm64** deterministic kernel route
   (Linux 6.12.99 built for arm64, QEMU `-M virt -accel hvf` on Apple Silicon): build
-  recipe, initramfs (`build_initrd.sh`), run `./run.sh <seed> <mask> <scx> [rng] [smp]`
-  (e.g. `./run.sh 1 13 1 1 1` → same hash on 100/100 runs). Needs `ftlc-a64-linux` for
-  `workload.c` / `detsim_eff_arm64.c`, clang-18 only for the BPF object, `-smp 1`.
-  The x86→arm64 difference table is in `tools/world-balance/docs/arm64-port.md`.
+  recipe, initramfs (`build_initrd.sh`), run
+  `./run.sh <seed> <mask> <scx> [rng] [smp] [mode] [wl]`
+  (e.g. `./run.sh 1 13 1 1 1 0 workload` → `7b723751aa86c9b5` on 100/100 runs, same hash as
+  x86; `./run.sh 1 13 1 1 4 2 workload_mt` → seeded sched_ext on 4 vCPUs, 100/100).
+  Needs `ftlc-a64-linux` for `workload.c` / `workload_mt.c` / `detsim_eff_arm64.c`,
+  clang-18 only for the BPF objects; plain FIFO needs `-smp 1`, SMP uses `detsched2.bpf.c`.
+  Parity table (x86 ↔ arm64, measured): `tools/world-balance/docs/arm64-parity.md`;
+  port/difference table: `tools/world-balance/docs/arm64-port.md`.
 
 ## Command cheat sheet
 

@@ -1,7 +1,7 @@
 /* detsim A4: unified eBPF effect layer for the integrated deterministic guest.
  *
  * Usage: detsim_eff <seed> <mask> -- <cmd> [args...]
- *   mask bit 1  : raw tracepoint rewrite of clock_gettime(228)  [virtual clock]
+ *   mask bit 1  : raw tracepoint rewrite of clock_gettime(228) + gettimeofday(96)  [virtual clock]
  *   mask bit 2  : raw tracepoint rewrite of getrandom(318)      [virtual random]
  *   mask bit 4  : fmod_ret on __x64_sys_time (syscall boundary) [time() hook]
  *                 (replaces the expensive fmod_ret on ktime_get_real_seconds)
@@ -270,17 +270,27 @@ static int build_enter(int mc, int mr, int do_clock, int do_rand) {
     mov_reg(&p, 6, 1);
     ldx_dw(&p, 7, 6, 0);
     ldx_dw(&p, 2, 6, 8);
-    int j_clock = -1, j_rand = -1;
-    if (do_clock) j_clock = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 2, 0, 0, 228));
+    int j_clock = -1, j_rand = -1, j_gtod = -1;
+    if (do_clock) {
+        j_clock = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 2, 0, 0, 228));
+        j_gtod  = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 2, 0, 0, 96));
+    }
     if (do_rand)  j_rand  = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 2, 0, 0, 318));
     int j_exit  = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
 
     int l_clock = -1, l_rand = -1;
     if (do_clock) {
         l_clock = p.n;
+        mov_imm(&p, 8, 104);            /* clock_gettime: tp = si (regs+104) */
+        int j_to_body = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+        int l_gtod = p.n;
+        mov_imm(&p, 8, 112);            /* gettimeofday: tv = di (regs+112) */
+        int l_body = p.n;
+        p.ins[j_to_body].off = (s16)(l_body - j_to_body - 1);
+        p.ins[j_gtod].off    = (s16)(l_gtod - j_gtod - 1);
         mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -16);
         mov_imm(&p, 2, 8);
-        mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, 104);
+        mov_reg(&p, 3, 7); alu_x(&p, BPF_ADD, 3, 8);
         E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
         int j_c0 = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
         mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
@@ -296,7 +306,6 @@ static int build_enter(int mc, int mr, int do_clock, int do_rand) {
         mov_imm(&p, 0, 0);
         E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
 
-        p.ins[j_clock].off = 0; l_clock = l_clock; /* patched below */
         p.ins[j_c0].off    = (s16)(l_exit  - j_c0    - 1);
         p.ins[j_c1].off    = (s16)(l_exit  - j_c1    - 1);
         p.ins[j_cdone].off = (s16)(l_exit  - j_cdone - 1);
@@ -356,8 +365,11 @@ static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_ra
     mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, 120);
     E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
     ldx_dw(&p, 7, 10, -40);
-    int j_clock = -1, j_rand = -1;
-    if (do_clock) j_clock = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 228));
+    int j_clock = -1, j_gtod = -1, j_rand = -1;
+    if (do_clock) {
+        j_clock = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 228));
+        j_gtod  = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 96));
+    }
     if (do_rand)  j_rand  = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 318));
     ja_end[nja++] = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
 
@@ -392,6 +404,39 @@ static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_ra
         E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_write_user));
         ja_end[nja++] = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
         p.ins[j_clock].off = (s16)(l_clock - j_clock - 1);
+    }
+    if (do_clock) {
+        /* gettimeofday(96): same virtual clock, struct timeval = (sec, usec) */
+        int l_gtod = p.n;
+        mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+        E(&p, I(BPF_ST|BPF_W|BPF_MEM, 2, 0, 0, 0));
+        ld_map(&p, 1, mc);
+        E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+        ja_end[nja++] = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+        ldx_dw(&p, 7, 0, 0);
+        mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+        E(&p, I(BPF_ST|BPF_W|BPF_MEM, 2, 0, 0, 0));
+        ld_map(&p, 1, mctr);
+        E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+        ja_end[nja++] = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+        ldx_dw(&p, 8, 0, 0);
+        mov_reg(&p, 9, 8);
+        alu(&p, BPF_ADD, 9, 1);
+        stx_dw(&p, 0, 9, 0);
+        mov_reg(&p, 2, 8);
+        alu(&p, BPF_DIV, 2, 1000);
+        alu(&p, BPF_ADD, 2, 1700000000);
+        mov_reg(&p, 3, 8);
+        alu(&p, BPF_MOD, 3, 1000);
+        alu(&p, BPF_MUL, 3, 1000);
+        E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 2, -24, 0));
+        E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 3, -16, 0));
+        mov_reg(&p, 1, 7);
+        mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -24);
+        mov_imm(&p, 3, 16);
+        E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_write_user));
+        ja_end[nja++] = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+        p.ins[j_gtod].off = (s16)(l_gtod - j_gtod - 1);
     }
     if (do_rand) {
         int l_rand = p.n;

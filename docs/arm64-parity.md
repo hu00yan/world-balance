@@ -14,14 +14,14 @@ means not implemented on that side.
 | vDSO bypass | kernel patch `arch_vdso_clocksource_ok()→false`; `__vdso_time` → `clock_gettime_fallback` | `arm_arch_timer.c` `vdso_default = VDSO_CLOCKMODE_NONE`; `vgetrandom.c` always `getrandom_syscall()` (arm64 CHACHA vDSO removed) | both via kernel patch, different mechanism |
 | vDSO user read | TSC readable; glibc falls back after patch | `CNTVCT_EL0` readable at EL0, not eBPF-hookable → patch required | same outcome |
 | `clock_gettime(2)` | raw tp `sys_enter/sys_exit`, nr 228, hand-written BPF | raw tp `sys_exit`, nr 113, `pt_regs` arg (x1 at +8) | = |
-| `gettimeofday(2)` | **not hooked** (nr 96 untouched; `busybox date` works only because x86 has `__vdso_time` → 228) | **hooked** (nr 169, pointer from `orig_x0` at +272); glibc + raw syscall verified | arm64 now ahead of main |
+| `gettimeofday(2)` | **hooked** (nr 96, pointer saved at `sys_enter` from `di`; writes `timeval` `(sec, usec)` on the shared virtual clock; glibc consumer verified) | **hooked** (nr 169, pointer from `orig_x0` at +272); glibc + raw syscall verified | = (x86 gap closed 2027-01-01) |
 | `time()` | fmod_ret `__x64_sys_time` | fmod_ret `__arm64_sys_times` (arm64 has no `time` syscall; nr 153 is `times`) | = (different syscall) |
 | `clock_nanosleep`/`nanosleep` skip | fmod_ret return 1 | fmod_ret return 1 | = |
 | kernel RNG patch | `apply_rng_patch.py` (per-task SplitMix64, `detsim_rng.seed=`) | same script unchanged | = |
 | eBPF `getrandom` hook | raw tp nr 318, mask bit 2, 100/100 | raw tp nr 278, mask bit 2, **fixed** (buffer is in x0, read from `orig_x0`), 10/10 with kernel RNG off | = |
 | sched_ext FIFO (single DSQ) | `detsched.bpf.c` + E2 raw loader; `-smp 1` | `detsched.bpf.c` + C libbpf loader; `-smp 1` | = |
 | sched_ext seeded buckets (4 vCPU) | `detsched2.bpf.c` (handoff `ARM2`, not yet merged to `main`) | `detsched2.bpf.c`, verified in this change: 100/100, seeds 2–4 differ, CFS nondeterministic, identical order hash to x86 | = |
-| A4 integration acceptance | 100/100 `0d91573572bd6147` (seed 1), 6 ablations nondeterministic | 100/100 `7b723751aa86c9b5` (seed 1, now includes `gettimeofday`), 7 ablations nondeterministic | = |
+| A4 integration acceptance | 100/100 `7b723751aa86c9b5` (seed 1, includes `gettimeofday`), seed2 20/20 `8976574a764f24f8`, 6 ablations nondeterministic | 100/100 `7b723751aa86c9b5` (seed 1, includes `gettimeofday`), seed2 20/20 `8976574a764f24f8`, 7 ablations nondeterministic | = (same hash on both arches) |
 | QEMU TCG + `-icount` virtual time | lane B, measured 1.7× | — | **missing** (HVF has no icount) |
 | QEMU record/replay + `savevm/loadvm` | patched QEMU 8.2.2, H_record==H0==H1==H2 | — | **missing** |
 | eBPFOS 7.1.8 kernel components | clock + vvar `clock_mode=0` component, scope publish/rollback (detsim G) | — (x86-64 only image) | **missing** |
@@ -30,6 +30,37 @@ means not implemented on that side.
 | harness (ptrace/seccomp, oracle, covloop, `wb`) | present | inherited from `main` | = |
 | SMP record/replay | unsolved (APIC IRQ mismatch) | — | both open |
 | ASLR/PID/network/timerfd effects | not hooked | not hooked | = |
+
+## What this change fixed on x86 (`main`)
+
+`gettimeofday(2)` (nr 96) was not hooked by the x86 A4 eBPF clock program: only
+syscall 228 was rewritten, and the gap stayed invisible because the old workload
+consumer (`busybox date` → `time()`) went through the vDSO-patch/time syscall path.
+Added to `kernel/a4/src/detsim_eff.c` (mask bit 1):
+
+- `sys_enter`: for 228 save `si`, for 96 save `di` into the same pointer map.
+- `sys_exit`: a second branch for 96 writes `struct timeval` `(sec, usec)` from the
+  same virtual-clock counter — `sec = 1700000000 + (seed*1e6+n)/1000`,
+  `usec = (n%1000)*1000` (the 228 branch writes `timespec` nsec instead).
+- Test case: `kernel/a4/src/workload.c` now calls glibc `gettimeofday` in every
+  iteration and folds `tv_sec/tv_usec` into the record hash; `REC0` prints `gtod=`.
+
+Measured on egress-a (2027-01-01, `kernel/a4/results/out_gtod_*.txt`):
+
+| arm | runs | distinct hashes | result |
+|---|---:|---:|---|
+| full integration, seed=1 (mask 13, scx 1, kernel rng) | 100 | **1** (`7b723751aa86c9b5`) | PASS |
+| full integration, seed=2 | 20 | **1** (`8976574a764f24f8`) | PASS (same as arm64) |
+| remove eBPF clock rewrite (mask 12, drops 228+96) | 10 | 10 | nondeterministic |
+| remove kernel RNG | 10 | 10 | nondeterministic |
+| remove fmod_ret time (mask 9) | 10 | 2 | nondeterministic |
+| remove timer effect (mask 5) | 10 | 10 | nondeterministic |
+| remove sched_ext (scx 0) | 10 | 10 | nondeterministic |
+| remove vDSO patch (rebuilt `bzImage.novdso2`) | 10 | 2 | nondeterministic |
+
+The previous `bzImage.novdso` on egress-a still contained the vDSO patch (10/10
+identical, a false pass), so the ablation kernel was rebuilt from the reverted
+two files for this run.
 
 ## What this change fixed on arm64
 
@@ -91,4 +122,9 @@ bash build_initrd.sh
 # on the Mac: run.sh <seed> <mask> <scx> [rng=1] [smp=1] [mode=0] [wl=workload]
 ./run.sh 1 13 1 1 1 0 workload                   # A4 workload, 100/100 7b723751aa86c9b5
 seq 1 100 | xargs -P2 -I{} ./run.sh 1 13 1 1 4 2 workload_mt   # 100/100 0b7b1e31c631ef1f
+
+# on egress-a (x86 KVM, /home/boxd/detsimA4):
+cd /home/boxd/detsimA4 && bash src/build.sh
+bash run2.sh bzImage.rng 1 13 1 1 1         # A4 workload incl. gettimeofday
+seq 1 100 | xargs -P6 -I{} bash run2.sh bzImage.rng 1 13 1 1 1   # 100/100 7b723751aa86c9b5
 ```
