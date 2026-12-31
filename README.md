@@ -13,8 +13,9 @@ and the command that reproduces it.
 ## What you get in 60 seconds
 
 ```sh
-# 0. prerequisites: Linux x86_64, python3, FTLC (https://rysana.com/ftlc/)
-./wb doctor --build                         # builds harness + oracle + covloop workloads
+# 0. prerequisites: Linux x86_64, make, FTLC (https://rysana.com/ftlc/)
+make                                        # builds the C++23 wb binary + harness + oracle + covloop (FTLC only)
+./wb doctor --build                         # checks + rebuilds any missing workload
 
 # 1. deterministic regression: same seed twice -> compare traces
 ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
@@ -27,7 +28,8 @@ and the command that reproduces it.
 ./wb covloop --iters 300 --reps 1 --arms covbh,blind
 ```
 
-To put it in **your own repo** (vendors the tool and optionally the skill + CI workflow):
+To put it in **your own repo** (vendors the tool, builds it with FTLC, and optionally installs
+the agent skill + CI workflow):
 
 ```sh
 ./wb install --into /path/to/your/repo --with-skill --with-ci
@@ -38,6 +40,8 @@ To put it in **your own repo** (vendors the tool and optionally the skill + CI w
 
 The agent-facing instructions are in [`skills/world-balance/SKILL.md`](skills/world-balance/SKILL.md);
 the GitHub Actions template is [`ci/world-balance.yml`](ci/world-balance.yml).
+The `wb` CLI, seed parser, mutation, coverage loop and scan are C++23 compiled by FTLC into a
+single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay C headers.
 
 ## What is here
 
@@ -45,8 +49,8 @@ the GitHub Actions template is [`ci/world-balance.yml`](ci/world-balance.yml).
 |---|---|---|
 | `seed/` | **detsim-seed v1** text event-list format: canonical form, FNV-1a hash, Python parser/mutator, C twin inside the harness | C ↔ Python hash equal; harness sanity 15/15 (`seed/REPORT.md`) |
 | `harness/` | ptrace tracer `tracesample`, `tracediff`, `snapbranch`, `fasttrace` (seccomp user-notif), `speedbench`, in-process `detsim_trace.h` | same-seed MATCH, different-seed first divergence, 4/4 snapbranch, 15/15 sanity; ~68× slower than native (ptrace), fasttrace 2.2× faster than ptrace (`harness/README.md`) |
-| `oracle/` | reusable 5-invariant oracle library `inv.h`/`inv.c` (atomicity, durability, recovery_consistency, monotonicity, idempotence) + `kvd2i` mutant matrix + clean `logq` workload + scan tool | each mutant caught by its own invariant, clean workload 0 fires over 100 random plans (`oracle/README.md`) |
-| `covloop/` | coverage-guided seed exploration `covplan.py` (seed = fault plan) + `kvd3` workload with COV sites + behavior hash + oracle | covbh 38 ids vs blind 33, ~6.5× distinct behaviors, oracle hit in every rep (`covloop/README.md`) |
+| `oracle/` | reusable 5-invariant oracle library `inv.hpp`/`inv.cpp` (atomicity, durability, recovery_consistency, monotonicity, idempotence) + `kvd2i` mutant matrix + clean `logq` workload + `wb scan` | each mutant caught by its own invariant, clean workload 0 fires over 100 random plans (`oracle/README.md`) |
+| `covloop/` | coverage-guided seed exploration (`wb covloop`, C++23; seed = fault plan) + `kvd3` workload with COV sites + behavior hash + oracle | covbh 38 ids vs blind 33, ~6.5× distinct behaviors, oracle hit in every rep (`covloop/README.md`) |
 | `kernel/laneA/` | kernel-side determinism: vDSO/timekeeping patch script + FTLC eBPF raw-tracepoint loader (`bpfdet.c`) + **E2 FTLC-only struct_ops sched_ext loader** (`scxraw.c`) | vDSO pinned to virtual clock on patched 6.12.99, two boots IDENTICAL; E2 raw `bpf()` struct_ops FIFO works (`kernel/laneA/DESIGN.md`) |
 | `kernel/a3/` | kernel-side deterministic RNG (per-task SplitMix64 stream, global/optin scope, `/proc/<pid>/detsim_rng`) | 3 boots identical, seed change changes stream, optin scope isolates, and it is **faster** than CRNG (−24% syscall, −90% kernel `get_random_bytes`) |
 | `kernel/ebpf/` | eBPF capability probes (what stock kernels allow: raw tracepoint vs fmod_ret vs struct_ops), hand-written BPF bytecode | capability table for boxd 6.18 / Ubuntu 6.8 / 6.17 (`kernel/ebpf/README.md`) |
@@ -54,7 +58,7 @@ the GitHub Actions template is [`ci/world-balance.yml`](ci/world-balance.yml).
 | `qemu/b/`, `qemu/b2/`, `qemu/b3/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`); **device determinism** (timers/block/net/serial/kbd) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU; timers 2/2 with icount, block needs `blkreplay`, net needs `filter-replay`, `sleep=off`+`rr=record` drops external input (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`, `qemu/devices.md`) |
 | `formal/` | Lean 4 proofs: effect-table semantics (same-seed determinism, linear effect handler, rollback, fork independence), detsim-seed parser/canonicaliser/FNV-1a contract (termination, bounds, C↔Python hash), five oracle invariants (definitions, checker soundness, mutant witnesses) | `make formal` green: zero `sorry`, 200/200 Lean↔Python hash agreement (`formal/README.md`, `docs/oracle-invariants.md`) |
 | `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
-| `wb` | the CLI wrapping all of the above | `wb doctor | build | seed | run | diff | oracle | covloop | install` |
+| `src/wb/` → `wb` | the CLI + seed parser + mutation + coverage loop + scan, **C++23 built by FTLC, one binary**; only kernel-ABI pieces (ptrace tracer, raw BPF/struct_ops, BPF bytecode) stay C headers in `harness/` and `kernel/` | `wb doctor | build | seed | run | diff | oracle | scan | covloop | install` |
 | `skills/world-balance/SKILL.md` | instructions for an agent to install and use it on its own repo | tested from a clean clone end to end |
 
 ## The seed format (why it is the backbone)
@@ -70,7 +74,8 @@ sched.pick at=3 actor=2
 effect.rand at=4 value=deadbeef
 ```
 
-`hash` = FNV-1a 64 over the canonical text; the trace header carries the plan hash
+The parser is `src/wb/seed.cpp` (C++23); `seed/detsim_seed.py` is kept only as a reference twin
+whose hashes are checked equal. `hash` = FNV-1a 64 over the canonical text; the trace header carries the plan hash
 (`# detsim-trace v1 seed=<n> plan=<16-hex> lane=<ptrace|inproc|seccomp_notif>`), so a trace
 names the exact seed that produced it. Full grammar, canonicalisation rules and CLI are in
 [`seed/SPEC.md`](seed/SPEC.md).
@@ -93,11 +98,13 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
   needs a `blkreplay` wrapper, network needs `filter-replay`, serial/keyboard are automatic
   under rr. Trap: `-icount shift=10,sleep=off` + `rr=record` silently drops all async
   external input — use `shift=auto` or `sleep=on` with input devices (`qemu/devices.md`).
-- **Invariant oracle library** (`oracle/src/inv.h`): attach to any C workload with 4 callbacks
+- **Invariant oracle library** (`oracle/src/inv.hpp`): attach to any C++ workload with 4 callbacks
   and get `INVARIANT <kind>` lines + one `INVSTAT` summary; validated against 5 mutant classes
   and a clean workload with 0 false positives.
 - **Coverage-guided fault-plan exploration** (`wb covloop`): seed event-list mutation, site
   coverage + behavior-hash novelty (`covbh`), violating seed saved to disk.
+- **Random fault-plan scan** (`wb scan --bin BIN --ops FILE --n 150 --rng 7`): tallies which
+  invariants fire per plan (C++ port of the oracle scan).
 - **Faster tracer path** (`fasttrace`, seccomp user-notif, 2.2× faster than ptrace) and a
   speed benchmark (`speedbench`).
 - **Formal semantics** of the seed/effect-table model in Lean 4 (determinism, rollback,
@@ -145,7 +152,7 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
 
 What **can** run in GitHub Actions (no kernel changes, no KVM):
 
-- build harness + oracle + covloop with FTLC (`wb doctor --build`)
+- build wb + harness + oracle + covloop with FTLC (`make`, `wb doctor --build`)
 - deterministic regression: `wb run --seed 7 -- <your-binary> <args>` (single-threaded target)
 - fault injection + invariant oracle (`wb oracle ... --expect atomicity`, and a clean
   workload with `--forbid ...`)

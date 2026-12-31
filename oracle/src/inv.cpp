@@ -1,34 +1,38 @@
-/* inv.c — implementation of the reusable invariant oracle library. */
-#include "inv.h"
-#include <stdio.h>
+// inv.cpp — implementation of the reusable invariant oracle library (C++).
+#include "inv.hpp"
+
+#include <cstdio>
 
 static inv_env env;
 static int ready;
 static unsigned long checks[INV_KINDS];
 static unsigned long viols[INV_KINDS];
 
-static const char *names[INV_KINDS] = {
+static const char* names[INV_KINDS] = {
     "atomicity", "durability", "recovery_consistency", "monotonicity", "idempotence"
 };
 
-typedef struct {
-    int active;
-    const char *op;
-    int type;
-    uint32_t sig;
-    size_t size;
-} op_snap;
+struct op_snap {
+    int active = 0;
+    const char* op = nullptr;
+    int type = 0;
+    uint32_t sig = 0;
+    size_t size = 0;
+};
 
 static op_snap cur;
 
-void inv_init(const inv_env *e) {
+void inv_init(const inv_env* e) {
     env = *e;
     ready = 1;
-    for (int i = 0; i < INV_KINDS; i++) { checks[i] = 0; viols[i] = 0; }
+    for (int i = 0; i < INV_KINDS; i++) {
+        checks[i] = 0;
+        viols[i] = 0;
+    }
     setvbuf(stdout, NULL, _IOLBF, 0);
 }
 
-void inv_op_begin(const char *op, int type) {
+void inv_op_begin(const char* op, int type) {
     if (!ready) return;
     cur.active = 1;
     cur.op = op;
@@ -94,8 +98,6 @@ void inv_recover_done(int rc) {
     uint32_t s2 = env.sig(env.ctx);
     int fire = 0;
     if (r2 < 0) {
-        /* a retry that fails only because the durable source became unreadable
-         * (injected I/O fault) is not an idempotence signal */
         uint32_t avail = env.durable_sig(env.ctx);
         fire = (avail != INV_UNREADABLE);
     } else {

@@ -25,7 +25,7 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "../src/inv.h"
+#include "../src/inv.hpp"
 
 #define KEYS 16
 #define JMAX 2048

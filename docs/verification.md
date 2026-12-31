@@ -113,3 +113,35 @@ RESULT: MATCH
 - `qemu/b3/` (README, `src/` drivers, `logs/` 31 serial logs, `b3-logs.tgz`),
   `qemu/devices.md` (table + per-face commands + the `sleep=off` + `rr=record` input-drop
   trap), linked from `qemu/README.md`, root `README.md` and `SKILL.md`.
+
+## C++23 migration verification (2026-12-31, egress-a, FTLC 0.4.22)
+
+Built with `make all` (C++23 `wb` from `src/wb/*.cpp`, oracle/workloads in `oracle/*.cpp`,
+`covloop/workload/kvd3.cpp`; harness stays C). Re-run of the whole skill flow:
+
+```
+$ ./wb seed hash seed/examples/fault.seed          -> f5ec4006991fe821   (matches Python twin)
+$ ./wb seed hash seed/examples/lanea.seed          -> 1fee1847135af415
+$ ./wb seed hash seed/examples/sched_interleave.seed -> d0d47c591c9925fc
+$ ./wb seed new --seed 7 --disk-errno EIO@10,15,count=1 --clock-jump 5000@1
+  # detsim-seed v1 seed=7 hash=f438bc0e47053b03
+  clock.jump at=1 ms=5000
+  disk.errno at=10 errno=EIO ops=write,fsync,open,read count=1
+$ ./wb doctor                                      -> doctor: READY
+  [OK] runtime  C++23 / FTLC single binary
+  [OK] ptrace trace self-test  MATCH events=27 ...
+$ ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
+  rep1/rep2 events=39 hash=a52c741256eed493 ; RESULT: MATCH
+$ ./wb oracle --bin oracle/bin/kvd2i_m0 --ops oracle/seeds/ops.seed --seedfile seed/examples/fault.seed --expect atomicity
+  INVSTAT checks atomicity=1 ... fires atomicity=1 durability=1 ; RESULT: PASS
+$ ./wb oracle --bin oracle/bin/logq --ops oracle/seeds/lq.seed --seed 1 --forbid ...
+  fires none ; RESULT: PASS
+$ ./wb scan --bin oracle/bin/kvd2i_m1 --ops oracle/seeds/ops.seed --n 20 --rng 7
+  plans_hit {"atomicity": 3, "durability": 14, ...}
+$ ./wb covloop --iters 100 --reps 1 --arms covbh,blind
+  [seed] init hash=5095a5745dece7e9: 24 cov ids ... deterministic rerun OK
+  [seed] rep=0 arm=covbh cov=34 corpus=14 behaviors=14 viol=yes@21
+  [seed] rep=0 arm=blind cov=37 corpus= 1 behaviors= 5 viol=yes@12
+$ ./wb install --into ~/myrepo2 --with-skill --with-ci
+  built -> tools/world-balance/wb ; doctor READY ; run RESULT: MATCH
+```

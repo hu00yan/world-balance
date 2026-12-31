@@ -1,7 +1,7 @@
 # The five oracle invariants — formal definitions and their implementation
 
-`oracle/src/inv.c` evaluates five invariants through four workload callbacks
-(`oracle/src/inv.h`: `sig()`, `durable_sig()`, `size()`, `recover()`). This note
+`oracle/src/inv.cpp` evaluates five invariants through four workload callbacks
+(`oracle/src/inv.hpp`: `sig()`, `durable_sig()`, `size()`, `recover()`). This note
 writes each one down as a predicate on the observed step and pairs it with the
 exact check in the code and with the machine-checked Lean definition in
 [`formal/Oracle.lean`](../formal/Oracle.lean).
@@ -25,13 +25,13 @@ and the completed action — `DetsimOracle.Act`: `.op rc compact` (an operation;
 
 ## Definitions ↔ implementation
 
-| invariant | formal definition (`formal/Oracle.lean`) | meaning | check in `oracle/src/inv.c` | when |
+| invariant | formal definition (`formal/Oracle.lean`) | meaning | check in `oracle/src/inv.cpp` | when |
 |---|---|---|---|---|
-| **atomicity** | `Atomicity b a (.op rc _) :≡ rc < 0 → a.mem = b.mem` | a failed operation (`rc < 0`) must not change committed state | `inv_op_end`, lines 43–51: `if (rc < 0) { checks[INV_ATOMICITY]++; if (env.sig(ctx) != cur.sig) viols… }` | every operation that returns `rc < 0` |
-| **durability** | `Durability a (.fsync rc) :≡ rc ≥ 0 → a.disk = none ∨ a.disk = some a.mem` | after a successful `fsync`, replaying the durable log reproduces the committed state; an unreadable durable source is skipped, not a violation | `inv_fsync_done`, lines 64–75: `if (rc < 0) return; disk = durable_sig(); if (disk == INV_UNREADABLE) return; if (disk != sig(ctx)) viols…` | every successful `fsync` |
-| **recovery_consistency** | `RecoveryConsistency a (.recover rc) :≡ rc ≥ 0 → a.disk = none ∨ a.disk = some a.mem` | after a successful recovery, replaying the durable log reproduces the committed state | `inv_recover_done`, lines 77–88: `if (rc < 0) return; disk = durable_sig(); if (disk != INV_UNREADABLE && disk != sig(ctx)) viols…` | every successful `recover` |
-| **monotonicity** | `Monotonicity b a (.op rc compact) :≡ (rc ≥ 0 ∧ compact) ∨ a.sz ≥ b.sz`; `(.recover rc) :≡ rc ≥ 0 ∨ a.sz ≥ b.sz`; `(.fsync _) :≡ a.sz ≥ b.sz` | the monotone size never shrinks, except on a successful `compact` or a successful `recover` | `inv_op_end`, lines 54–61: `checks[INV_MONOTONICITY]++; now = size(); exempt = rc ≥ 0 && (flags & (INV_F_COMPACT|INV_F_RECOVER)); if (now < cur.size && !exempt) viols…` | every operation (and every `recover` reported through `inv_op_end`) |
-| **idempotence** | `Idempotence second sourceReadable a`: `second = none → sourceReadable = false`; `second = some m → m = a.mem` | running recovery a second time leaves committed state unchanged; a retry that fails only because the durable source became unreadable does not fire | `inv_recover_done`, lines 91–108: `s1 = sig(); r2 = recover(); s2 = sig(); if (r2 < 0) fire = (durable_sig() != INV_UNREADABLE); else fire = (s2 != s1)` | after every successful `recover` |
+| **atomicity** | `Atomicity b a (.op rc _) :≡ rc < 0 → a.mem = b.mem` | a failed operation (`rc < 0`) must not change committed state | `inv_op_end`, lines 47–55: `if (rc < 0) { checks[INV_ATOMICITY]++; if (env.sig(ctx) != cur.sig) viols… }` | every operation that returns `rc < 0` |
+| **durability** | `Durability a (.fsync rc) :≡ rc ≥ 0 → a.disk = none ∨ a.disk = some a.mem` | after a successful `fsync`, replaying the durable log reproduces the committed state; an unreadable durable source is skipped, not a violation | `inv_fsync_done`, lines 68–79: `if (rc < 0) return; disk = durable_sig(); if (disk == INV_UNREADABLE) return; if (disk != sig(ctx)) viols…` | every successful `fsync` |
+| **recovery_consistency** | `RecoveryConsistency a (.recover rc) :≡ rc ≥ 0 → a.disk = none ∨ a.disk = some a.mem` | after a successful recovery, replaying the durable log reproduces the committed state | `inv_recover_done`, lines 81–92: `if (rc < 0) return; disk = durable_sig(); if (disk != INV_UNREADABLE && disk != sig(ctx)) viols…` | every successful `recover` |
+| **monotonicity** | `Monotonicity b a (.op rc compact) :≡ (rc ≥ 0 ∧ compact) ∨ a.sz ≥ b.sz`; `(.recover rc) :≡ rc ≥ 0 ∨ a.sz ≥ b.sz`; `(.fsync _) :≡ a.sz ≥ b.sz` | the monotone size never shrinks, except on a successful `compact` or a successful `recover` | `inv_op_end`, lines 58–65: `checks[INV_MONOTONICITY]++; now = size(); exempt = rc ≥ 0 && (flags & (INV_F_COMPACT|INV_F_RECOVER)); if (now < cur.size && !exempt) viols…` | every operation (and every `recover` reported through `inv_op_end`) |
+| **idempotence** | `Idempotence second sourceReadable a`: `second = none → sourceReadable = false`; `second = some m → m = a.mem` | running recovery a second time leaves committed state unchanged; a retry that fails only because the durable source became unreadable does not fire | `inv_recover_done`, lines 95–110: `s1 = sig(); r2 = recover(); s2 = sig(); if (r2 < 0) fire = (durable_sig() != INV_UNREADABLE); else fire = (s2 != s1)` | after every successful `recover` |
 
 `sig()`, `durable_sig()` and `size()` are captured at `inv_op_begin` (lines
 31–38) and compared at the end of the op (`inv_op_end`) or after

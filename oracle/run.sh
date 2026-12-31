@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Reproduce the F3 invariant-oracle matrix: builds the clean workload + 5 kvd2
-# mutants with FTLC and runs each under the ptrace tracer with fault injection.
+# mutants with FTLC (C++23) and runs each under the ptrace tracer with fault injection.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 ROOT="$(cd "$HERE/.." && pwd)"
@@ -10,11 +10,11 @@ BIN="$HERE/bin"
 mkdir -p "$BIN"
 cd "$HERE"
 
-[ -x "$TS" ] || { echo "missing $TS — run 'make -C $ROOT/harness' first" >&2; exit 2; }
+[ -x "$TS" ] || { echo "missing $TS — run 'make -C $ROOT all' first" >&2; exit 2; }
 
-"$FTLC" -O2 -o "$BIN/logq" workload/logq.c src/inv.c
+"$FTLC" -std=gnu++23 -O2 -o "$BIN/logq" workload/logq.cpp src/inv.cpp
 for m in 0 1 2 3 4; do
-  "$FTLC" -O2 -DKVD_MUT=$m -o "$BIN/kvd2i_m$m" workload/kvd2i.c src/inv.c
+  "$FTLC" -std=gnu++23 -O2 -DKVD_MUT=$m -o "$BIN/kvd2i_m$m" workload/kvd2i.cpp src/inv.cpp
 done
 
 echo "=== single-run mutant matrix"
@@ -29,6 +29,7 @@ echo "=== logq (clean workload)"
 
 echo "=== random fault-plan scans (150 mutant / 100 clean)"
 for m in 0 1 2 3 4; do
-  python3 src/scan.py --bin "$BIN/kvd2i_m$m" --ops seeds/ops.seed --n 150 --rng 7 --out "results/scan_m$m.json"
+  "$ROOT/wb" scan --bin "$BIN/kvd2i_m$m" --ops seeds/ops.seed --n 150 --rng 7 --out "results/scan_m$m.json" > /dev/null
 done
-python3 src/scan.py --bin "$BIN/logq" --ops seeds/lq.seed --n 100 --rng 13 --out results/scan_logq.json
+"$ROOT/wb" scan --bin "$BIN/logq" --ops seeds/lq.seed --n 100 --rng 13 --out results/scan_logq.json > /dev/null
+echo "done"

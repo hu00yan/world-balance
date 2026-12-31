@@ -1,9 +1,10 @@
-> **world-balance layout.** `src/covplan.py` (the seed-event loop, the one `wb covloop`
-> uses), `workload/kvd3.c`, `seeds/ops.seed` are here; `src/covloop.py` is the older
-> DynamoRIO drcov loop (needs DynamoRIO installed — see section 1 below). From the repo root:
+> **world-balance layout.** The seed-event loop is now C++23 inside `wb` (`src/wb/cmd_covloop.cpp`;
+> `wb covloop`), with `workload/kvd3.cpp` and `seeds/ops.seed`. `src/covloop.py` is the older
+> DynamoRIO drcov loop (needs DynamoRIO installed — see section 1 below) and `src/analyze.py`
+> parses its JSON. From the repo root:
 >
 > ```sh
-> ./wb build
+> make && ./wb build
 > ./wb covloop --iters 300 --reps 1 --arms covbh,blind
 > ```
 >

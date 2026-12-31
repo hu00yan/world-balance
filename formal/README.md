@@ -102,7 +102,7 @@ in both twins is authoritative).
 # Oracle: five invariants formalised (Lean 4)
 
 Added 2026-12-31. `Oracle.lean` defines the five invariants of
-`oracle/src/inv.c` as predicates on `(before, action, after)` observations
+`oracle/src/inv.cpp` as predicates on `(before, action, after)` observations
 (`Atomicity`, `Durability`, `RecoveryConsistency`, `Monotonicity`,
 `Idempotence`), defines the Boolean checker each compiles to
 (`check*`), and proves `check* = true ↔ invariant` for each
@@ -112,7 +112,7 @@ Added 2026-12-31. `Oracle.lean` defines the five invariants of
 mutant class plus a clean pass, so none of the definitions is vacuous.
 `replay_matches_live`, `recovery_deterministic` and
 `recoverByReplay_idempotent` link recovery/durability to the deterministic
-replay semantics in `Detsim.lean`. The invariant ↔ `inv.c` line-by-line
+replay semantics in `Detsim.lean`. The invariant ↔ `inv.cpp` line-by-line
 mapping is in [`docs/oracle-invariants.md`](../docs/oracle-invariants.md).
 
 # Verify / CI

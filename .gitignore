@@ -15,3 +15,6 @@ covloop/results_seed.json
 # macOS
 .DS_Store
 ._*
+
+# built binary
+/wb
