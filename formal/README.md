@@ -167,7 +167,17 @@ shared C canonicalisation/hash core `seed/seed_core.h` (`coreCanonLine_refines`,
 for all inputs, and branch-complete canonical-line cases with truncation
 refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
-the same bytes as `wb` and the C twin without libc `snprintf`. `wb` and `detsim_trace.h` both call this core.
+the same bytes as `wb` and the C twin without libc `snprintf`.
+
+Clock/timer extension: `Clock.lean` adds `VOp` (tick, clock.jump, net.delay,
+relative/absolute sleep-skip), `dueStep` and `windowActive`.
+`VOp.apply_mono`/`runOps_mono`, `clockJump_advances`, `netDelay_advances`,
+`sleepRel_advances`, `sleepAbs_reaches_deadline`, `dueStep_reaches`,
+`dueStep_minimal`, `ttl_expires_within_600`, `ttl_dueStep_600`,
+`windowActive_iff` and `TimerBefore_total` are proved. The C implementation
+`shared/vclock_core.h` (called by `harness/src/detsim_ptrace.c` and
+`kernel/a4/src/workload_ttl.c`) is refined by
+`formal/cbmc/timer_refinement.cpp` (CBMC 17/17, concrete cases). `wb` and `detsim_trace.h` both call this core.
 
 Code-level refinement: `OracleCore.lean` mirrors the pure decisions of
 `oracle/src/inv_core.hpp` and proves each fires iff the corresponding
