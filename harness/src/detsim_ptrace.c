@@ -433,6 +433,7 @@ typedef struct {
     unsigned long long sleep_until; /* serial sleep park: virtual deadline */
     unsigned long long sleep_at;    /* serial sleep park: virtual time at park */
     int park_reason;          /* serial scheduler: PARK_* */
+    pid_t tgid;               /* thread group id (from /proc) */
     int data_digest_at_entry; /* already appended to detail at entry */
     char detail[384];
     char fault[40];
@@ -502,6 +503,19 @@ static ds_proc *proc_find(ds_state_t *S, pid_t pid) {
         if (S->procs[i].used && S->procs[i].pid == pid) return &S->procs[i];
     return NULL;
 }
+static pid_t proc_tgid(pid_t pid) {
+    char path[64], line[256];
+    snprintf(path, sizeof path, "/proc/%d/status", (int)pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return pid;
+    pid_t tg = pid;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "Tgid:", 5)) { tg = (pid_t)atoi(line + 5); break; }
+    }
+    fclose(f);
+    return tg;
+}
+
 static ds_proc *proc_add(ds_state_t *S, pid_t pid) {
     for (int i = 0; i < DS_MAX_PROCS; i++) {
         if (!S->procs[i].used) {
@@ -509,6 +523,7 @@ static ds_proc *proc_add(ds_state_t *S, pid_t pid) {
             memset(p, 0, sizeof(*p));
             p->used = 1;
             p->pid = pid;
+            p->tgid = proc_tgid(pid);
             p->ord = ++S->next_ord;   /* stable 1-based tracee ordinal, used in traces */
             p->ppid_ord = 1;
             return p;
@@ -1576,14 +1591,16 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 if (ps->nr == 231 /*exit_group*/) {
                     for (int i = 0; i < DS_MAX_PROCS; i++) {
                         ds_proc *q = &S->procs[i];
-                        if (!q->used || q->pid == p) continue;
+                        if (!q->used || q->pid == p || q->tgid != ps->tgid) continue;
                         kill(q->pid, SIGKILL);
                         ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
                     }
-                    S->root_exited = 1;
-                    S->root_status = (int)(ps->args[0] & 0xff);
-                    *alive = 0;
-                    break;
+                    if (p == child) {
+                        S->root_exited = 1;
+                        S->root_status = (int)(ps->args[0] & 0xff);
+                        *alive = 0;
+                        break;
+                    }
                 }
                 if (ps->act == ACT_SLEEP) {
                     ps->state = PS_PARKED;
