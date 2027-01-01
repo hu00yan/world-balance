@@ -2,6 +2,7 @@
 # Code-level refinement proofs:
 #   inv.cpp        ↔ formal/Oracle.lean   (all observations/actions)
 #   seed_core.h    ↔ formal/Seed*.lean    (canonical lines, sort, FNV hash)
+#   vclock_core.h  ↔ formal/Clock.lean    (jump, delay, sleep-skip, timers, windows)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -35,3 +36,4 @@ run_proof() {
 
 run_proof "inv.cpp" inv_refinement.cpp 7
 run_proof "seed_core.h" seed_core_refinement.cpp 8 --unwind 120
+run_proof "vclock_core.h" timer_refinement.cpp 17 --unwind 20

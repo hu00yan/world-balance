@@ -208,3 +208,153 @@ theorem real_and_virtual_same_contract {seed : Nat} {ids : Nat → ClockId}
   ⟨hreal, vclock_contract seed ids⟩
 
 end DetsimClock
+
+/-! ## Timer and virtual-time extensions (v1.0)
+
+The kernel component and the C twin move a single virtual nanosecond counter
+through four operations.  `VOp.apply` is the Lean model of those moves; the C
+implementation is `shared/vclock_core.h` and is proved equal to this model by
+`formal/cbmc/timer_refinement.cpp`.
+-/
+
+namespace DetsimClock
+
+/-- One virtual-time move: a per-syscall tick, a seeded `clock.jump`, a
+`net.delay`, a relative sleep-skip, or an absolute sleep-skip to a deadline. -/
+inductive VOp where
+  | tick (ms : Nat)
+  | clockJump (ms : Nat)
+  | netDelay (ms : Nat)
+  | sleepRel (ns : Nat)
+  | sleepAbs (deadlineNs : Nat)
+  deriving DecidableEq, Repr
+
+def VOp.apply (op : VOp) (now : Nat) : Nat :=
+  match op with
+  | .tick ms => now + ms * 1000000
+  | .clockJump ms => now + ms * 1000000
+  | .netDelay ms => now + ms * 1000000
+  | .sleepRel ns => now + ns
+  | .sleepAbs dl => max now dl
+
+def runOps (now : Nat) (ops : List VOp) : Nat :=
+  ops.foldl (fun t op => op.apply t) now
+
+/-- **Virtual time never goes backwards** for any move. -/
+theorem VOp.apply_mono (op : VOp) (now : Nat) : now ≤ op.apply now := by
+  cases op <;> simp only [VOp.apply] <;>
+    first | omega | exact Nat.le_max_left _ _
+
+theorem runOps_mono (now : Nat) (ops : List VOp) : now ≤ runOps now ops := by
+  unfold runOps
+  induction ops generalizing now with
+  | nil => simp
+  | cons op rest ih =>
+      simp only [List.foldl_cons]
+      exact Nat.le_trans (VOp.apply_mono op now) (ih (op.apply now))
+
+/-- A `clock.jump` of `ms` advances exactly `ms` milliseconds. -/
+theorem clockJump_advances (now ms : Nat) :
+    (VOp.clockJump ms).apply now = now + ms * 1000000 := rfl
+
+/-- A `net.delay` of `ms` advances exactly `ms` milliseconds. -/
+theorem netDelay_advances (now ms : Nat) :
+    (VOp.netDelay ms).apply now = now + ms * 1000000 := rfl
+
+/-- A skipped relative sleep advances exactly its requested duration. -/
+theorem sleepRel_advances (now ns : Nat) :
+    (VOp.sleepRel ns).apply now = now + ns := rfl
+
+/-- An absolute sleep advances at least to its deadline, and never backwards. -/
+theorem sleepAbs_reaches_deadline (now dl : Nat) :
+    dl ≤ (VOp.sleepAbs dl).apply now ∧ now ≤ (VOp.sleepAbs dl).apply now := by
+  change dl ≤ max now dl ∧ now ≤ max now dl
+  exact ⟨Nat.le_max_right _ _, Nat.le_max_left _ _⟩
+
+/-- The number of fixed `step` intervals needed to reach `due` from `now`. -/
+def dueStep (now step due : Nat) : Nat :=
+  (due - now + step - 1) / step
+
+/-- **Every timer fires in a bounded, deterministic number of steps.** -/
+theorem dueStep_reaches {now step due : Nat} (hstep : 0 < step) (hnow : now ≤ due) :
+    due ≤ now + dueStep now step due * step := by
+  unfold dueStep
+  let D := due - now
+  let q := (D + step - 1) / step
+  let r := (D + step - 1) % step
+  have hdm : q * step + r = D + step - 1 := by
+    rw [Nat.mul_comm]
+    exact Nat.div_add_mod (D + step - 1) step
+  have hlt : r < step := Nat.mod_lt (D + step - 1) hstep
+  have hD : due = now + D := by omega
+  rw [hD]
+  simp only [Nat.add_sub_cancel_left]
+  change now + D ≤ now + q * step
+  have hrle : r ≤ step - 1 := by omega
+  have hs1 : D + step - 1 = D + (step - 1) := by omega
+  rw [hs1] at hdm
+  have hle : D + (step - 1) ≤ q * step + (step - 1) := by omega
+  omega
+
+/-- The step count is minimal: no smaller number of steps reaches the timer. -/
+theorem dueStep_minimal {now step due j : Nat} (hstep : 0 < step) (hnow : now ≤ due)
+    (hj : j < dueStep now step due) : now + j * step < due := by
+  unfold dueStep at hj
+  let D := due - now
+  let q := (D + step - 1) / step
+  let r := (D + step - 1) % step
+  have hdm : q * step + r = D + step - 1 := by
+    rw [Nat.mul_comm]
+    exact Nat.div_add_mod (D + step - 1) step
+  have hlt : r < step := Nat.mod_lt (D + step - 1) hstep
+  have hmul : (j + 1) * step ≤ q * step :=
+    Nat.mul_le_mul_right step (Nat.succ_le_of_lt hj)
+  have hD : due = now + D := by omega
+  rw [hD]
+  change now + j * step < now + D
+  have hs1 : D + step - 1 = D + (step - 1) := by omega
+  rw [hs1] at hdm
+  have hle : q * step ≤ D + (step - 1) := by omega
+  have hle2 : (j + 1) * step ≤ D + (step - 1) := by omega
+  have hexp : (j + 1) * step = j * step + step := by rw [Nat.add_mul, Nat.one_mul]
+  rw [hexp] at hle2
+  omega
+
+/-- The TTL workload's 60 s deadline (600 × 100 ms sleeps) is reached in exactly
+600 deterministic steps. -/
+theorem ttl_expires_within_600 (t0 : Nat) :
+    t0 + 60 * 1000000000 ≤ t0 + 600 * 100000000 := by omega
+
+/-- The TTL deadline step count is exactly 600 for a fresh 60 s window. -/
+theorem ttl_dueStep_600 (t0 : Nat) :
+    dueStep t0 100000000 (t0 + 60 * 1000000000) = 600 := by
+  unfold dueStep
+  have hsub : t0 + 60 * 1000000000 - t0 = 60 * 1000000000 := by omega
+  rw [hsub]
+
+/-- Seed windows are half-open: active exactly for `at ≤ seq < until`
+(with `until = 0` meaning open-ended). -/
+def windowActive (seq atSeq untilSeq : Nat) : Prop :=
+  atSeq ≤ seq ∧ (untilSeq = 0 ∨ seq < untilSeq)
+
+theorem windowActive_iff (seq atSeq untilSeq : Nat) :
+    windowActive seq atSeq untilSeq ↔ atSeq ≤ seq ∧ (untilSeq = 0 ∨ seq < untilSeq) := Iff.rfl
+
+/-- Canonical timer order: earliest deadline first, then smallest timer id.
+The strict comparator is total on distinct-id timers, so a firing order is
+unique for a fixed seed and timer table. -/
+def TimerBefore (a b : Nat × Nat) : Prop :=
+  a.1 < b.1 ∨ (a.1 = b.1 ∧ a.2 < b.2)
+
+theorem TimerBefore_total (a b : Nat × Nat) (hne : a.2 ≠ b.2) :
+    TimerBefore a b ∨ TimerBefore b a := by
+  unfold TimerBefore
+  rcases Nat.lt_trichotomy a.1 b.1 with h | h | h
+  · exact Or.inl (Or.inl h)
+  · rw [h]; rcases Nat.lt_trichotomy a.2 b.2 with h2 | h2 | h2
+    · exact Or.inl (Or.inr ⟨rfl, h2⟩)
+    · exact absurd h2 hne
+    · exact Or.inr (Or.inr ⟨rfl, h2⟩)
+  · exact Or.inr (Or.inl h)
+
+end DetsimClock
