@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"runtime"
+	"strconv"
 	"sort"
 	"strings"
 	"sync"
@@ -243,35 +244,33 @@ func main() {
 	mountAll()
 	loadModules()
 	cl := cmdline()
-	ip := cl["ip"]
+	ip := strings.TrimSpace(cl["ip"])
 	id := 0
-	if cl["id"] == "1" {
-		id = 1
+	if s := cl["id"]; s != "" {
+		id, _ = strconv.Atoi(s)
 	}
-	ip = strings.TrimSpace(ip)
+	nodes := 2
+	if s := cl["nodes"]; s != "" {
+		nodes, _ = strconv.Atoi(s)
+	}
 	if ip == "" {
-		if id == 0 {
-			ip = "10.0.0.1"
-		} else {
-			ip = "10.0.0.2"
-		}
-	}
-	peerIP := "10.0.0.2"
-	if id == 1 {
-		peerIP = "10.0.0.1"
+		ip = fmt.Sprintf("10.0.0.%d", id+1)
 	}
 	seed := uint64(7)
 	fmt.Sscanf(cl["seed"], "%d", &seed)
 	nops := 20
 	fmt.Sscanf(cl["n"], "%d", &nops)
+	faultK := 0
+	if s := cl["fault_k"]; s != "" {
+		faultK, _ = strconv.Atoi(s)
+	}
 	port := "9000"
 	if p := cl["port"]; p != "" {
 		port = p
 	}
 	setupNet(ip)
 	addr := net.JoinHostPort(ip, port)
-	peerAddr := net.JoinHostPort(peerIP, port)
-	fmt.Printf("RAFT_START id=%d seed=%d n=%d ip=%s peer=%s\n", id, seed, nops, ip, peerAddr)
+	fmt.Printf("RAFT_START id=%d nodes=%d seed=%d n=%d ip=%s\n", id, nodes, seed, nops, ip)
 	if cl["gov"] == "1" {
 		go governor(id)
 	}
@@ -296,43 +295,67 @@ func main() {
 		poweroff()
 	}
 	if id == 0 {
-		conf := raft.Configuration{Servers: []raft.Server{
-			{ID: "node0", Address: raft.ServerAddress(net.JoinHostPort("10.0.0.1", port))},
-			{ID: "node1", Address: raft.ServerAddress(net.JoinHostPort("10.0.0.2", port))},
-		}}
-		f := r.BootstrapCluster(conf)
+		servers := make([]raft.Server, 0, nodes)
+		for i := 0; i < nodes; i++ {
+			servers = append(servers, raft.Server{
+				ID:      raft.ServerID(fmt.Sprintf("node%d", i)),
+				Address: raft.ServerAddress(net.JoinHostPort(fmt.Sprintf("10.0.0.%d", i+1), port)),
+			})
+		}
+		f := r.BootstrapCluster(raft.Configuration{Servers: servers})
 		fmt.Printf("BOOTSTRAP err=%v\n", f.Error())
 	}
 	fmt.Printf("RAFT_READY id=%d\n", id)
 
-	// Wait until a stable leader exists, then only the leader submits the
-	// deterministic client workload (the same fixed command sequence).
-	leaderDeadline := time.Now().Add(3000 * time.Second)
-	for time.Now().Before(leaderDeadline) {
-		if r.State() == raft.Leader {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
-	time.Sleep(2 * time.Second) // let any term race settle in virtual time
-	if r.State() == raft.Leader {
-		deadline := time.Now().Add(3000 * time.Second)
-		for i := 0; i < nops; i++ {
-			val := splitmix64(seed*1000003 + uint64(i))
-			cmd := fmt.Sprintf("set k%d %d", i, val)
-			for {
-				f := r.Apply([]byte(cmd), 30*time.Second)
-				if err := f.Error(); err == nil {
-					break
-				}
-				if time.Now().After(deadline) {
-					fmt.Printf("APPLY_TIMEOUT i=%d last=%v\n", i, f.Error())
-					break
-				}
-				time.Sleep(20 * time.Millisecond)
+	go func() {
+		leaderPrinted := false
+		faultPrinted := false
+		for {
+			fsm.mu.Lock()
+			sets := fsm.setCount
+			fsm.mu.Unlock()
+			if sets >= nops {
+				return
 			}
+			if r.State() == raft.Leader {
+				if !leaderPrinted {
+					leaderPrinted = true
+					fmt.Printf("RAFT_LEADER id=%d vt=%d\n", id, clockNow())
+				}
+				i := -1
+				fsm.mu.Lock()
+				for k := 0; k < nops; k++ {
+					if _, ok := fsm.store[fmt.Sprintf("k%d", k)]; !ok {
+						i = k
+						break
+					}
+				}
+				fsm.mu.Unlock()
+				if i < 0 {
+					return
+				}
+				val := splitmix64(seed*1000003 + uint64(i))
+				cmd := fmt.Sprintf("set k%d %d", i, val)
+				f := r.Apply([]byte(cmd), 30*time.Second)
+				if err := f.Error(); err != nil {
+					time.Sleep(20 * time.Millisecond)
+					continue
+				}
+				fsm.mu.Lock()
+				s2 := fsm.setCount
+				fsm.mu.Unlock()
+				if faultK > 0 && !faultPrinted && id == 0 && s2 >= faultK {
+					faultPrinted = true
+					fmt.Printf("FAULT_READY id=%d setCount=%d vt=%d\n", id, s2, clockNow())
+					_ = r.Shutdown().Error()
+					fmt.Printf("FAULT_SHUTDOWN id=%d\n", id)
+					select {}
+				}
+				continue
+			}
+			time.Sleep(20 * time.Millisecond)
 		}
-	}
+	}()
 
 	// Wait until this node has applied all nops set commands.
 	deadline := time.Now().Add(3000 * time.Second)

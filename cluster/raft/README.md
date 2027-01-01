@@ -35,12 +35,39 @@ guest clocks) the same default config mostly matched but one observed run
 diverged with a duplicate `set k0` at term 2→3 leadership churn — the same
 clock root cause.
 
+## 3-node cluster + deterministic leader crash (4/4)
+
+`main.go` accepts `nodes=N` and `fault_k=K`; `raft_clock_coord3.py` gates three
+QEMU guests against one shared deadline and relays their TCP frames. With
+`--fault --fault-k 8`, the bootstrap leader (node 0) prints `FAULT_READY` after
+the eighth applied command, calls `r.Shutdown()` on its Raft instance, and the
+coordinator QMP-stops that guest. Nodes 1 and 2 keep running gated, elect a new
+leader, and finish the remaining commands.
+
+A QEMU process kill was tried first, but it broke gating/election determinism
+(clock skew up to ~0.9 s and duplicate/reordered commands across runs). The
+in-Raft crash at a fixed applied index keeps the rest of the guest frozen and
+the surviving nodes on the shared clock; a deterministic leader crash is the
+fault being injected.
+
+Baseline vs fault (seed=7, N=20, `--slice-ms 20 --shift 0`, 4 runs each):
+
+| arm | runs | nodes | cmd_hash | log_hash | state_hash |
+|---|---|---|---|---|---|
+| no fault | 4/4 | 0/1/2 | `13bf853ff64d96b6` | `9e490feaa16bbdf2` | `a8a2ea79068cdb4e` |
+| leader crash at k8 | 4/4 | 1/2 | `c3cdd8531dc8cc10` | `3e18adf46668a744` | `1316556740458af0` |
+
+All four runs in each arm matched every surviving node; the fault arm has
+different hashes from baseline because the crash changes Raft terms/log and
+re-proposes a command after re-election, as expected.
+
 ## Run it
 
 ```sh
 # from the repository root
 make cluster-raft-build
 make cluster-raft-verify RAFT_RUNS=4   # build, gate 2 guests, 4 runs, compare hashes
+make cluster-raft3-verify RAFT_RUNS=4  # 3 guests: 4 no-fault + 4 leader-crash runs
 ```
 
 The build downloads Alpine `initramfs-virt` into `cluster/.cache/` on first use
@@ -50,6 +77,7 @@ and extracts failover, net_failover and virtio_net modules for the guest.
 
 - `main.go` — Raft guest driver + governor (Go, default Raft config)
 - `relay/` — pure-Go TCP Ethernet relay used as QEMU socket netdev switch
-- `raft_clock_coord.py` — shared-clock QMP/chardev coordinator (uses `../scripts/coord_qemu.py` transports)
+- `raft_clock_coord.py` — shared-clock QMP/chardev coordinator for 2 nodes (uses `../scripts/coord_qemu.py` transports)
+- `raft_clock_coord3.py` — 3-node coordinator with optional deterministic leader crash
 - `build_initrd.sh` — guest initramfs builder
 - `go.mod`, `go.sum` — hashicorp/raft v1.7.2
