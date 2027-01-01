@@ -168,3 +168,36 @@ finish rep1 inside 200 s (35k events, still in the startup interleave).
 
 Named gap: **Go runtime spin under the virtual clock** — the same class as the RabbitMQ
 live-lock below, not the readiness class. Status: **not MATCH (no pin)**.
+
+## Round 5 — idle-jump gate for far poll deadlines (2027-01-02)
+
+Root cause of the round-4 spin: the Go netpoller calls `epoll_pwait` with a ~30-minute
+timeout (`timeout=1799999`). The serial lane armed that as a **virtual** deadline and,
+with nothing else ready, jumped the virtual clock to it immediately — 30 virtual minutes
+per loop iteration, hence 65 virtual hours in 4 minutes of wall time.
+
+Gate added in `harness/src/detsim_ptrace.c`: a deadline more than 1 s of virtual time
+ahead is no longer expired on the virtual clock at once. The lane waits up to 5 s of wall
+time for a real kernel completion first (an event-loop wait on the external world) and
+only then advances the clock to the deadline. Deadlines within 1 s keep the old behaviour
+(50 ms wall, then the virtual jump), so the etcd/CoreDNS timeouts are untouched in kind.
+
+Effect on MinIO (`--sched --seed 7 --fresh-cwd --repeat 2`, `egress-a`):
+
+| | round 4 | round 5 |
+|---|---|---|
+| virtual clock after ~6 min wall | +65 hours | +120 s |
+| events | 50,069 | 43,833 (rep1, still booting) |
+| outcome | spin, no progress | genuine boot progress, no health-live inside 380 s |
+
+So the spin is gone, but MinIO still does not reach a verdict inside a practical budget:
+the Go server needs 60–90k traced syscalls to come up and the serial lane runs at ~110
+events/s wall. Status: **no pin — boot under `--sched` is simply slow, not stuck.**
+
+**Proposed rule if a longer run is wanted** (recorded rather than built): when every
+tracee is asleep or parked on a kernel wait whose deadline is far away, the lane should
+jump the virtual clock to the earliest *scheduled* deadline only when the run is provably
+idle (no tracee with a pending kernel completion), and treat the jump as an idle-jump
+that does not itself generate a wake event unless the deadline is within the window above.
+The gate above is the cheap half of that; a full idle-jump model would let the tracer
+skip the syscall-heavy boot loop entirely.

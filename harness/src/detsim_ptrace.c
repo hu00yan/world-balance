@@ -709,6 +709,18 @@ static void det_cat_a(char *det, size_t cap, int idx, unsigned long long v, int 
     else det_cat(det, cap, "a%d=%llx", idx, v);
 }
 
+/* /proc/<pid>/{stat,maps,smaps} carry per-run addresses and counters: the digest of
+ * their contents is ASLR- and layout-dependent, so the read is recorded as `data=proc`
+ * (content not hashed) the same way /proc/meminfo already is. */
+static int proc_maps_like(const char *fp) {
+    if (strncmp(fp, "/proc/", 6)) return 0;
+    size_t n = strlen(fp);
+    return (n > 5 && !strcmp(fp + n - 5, "/stat")) ||
+           (n > 5 && !strcmp(fp + n - 5, "/maps")) ||
+           (n > 6 && !strcmp(fp + n - 6, "/smaps")) ||
+           (n > 10 && !strcmp(fp + n - 10, "/numa_maps"));
+}
+
 static unsigned long long digest_mem(pid_t pid, unsigned long addr, size_t len) {
     unsigned long long h = 0xcbf29ce484222325ULL;
     unsigned char buf[2048];
@@ -1341,8 +1353,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (ps->buf_digest_at_exit && ret > 0) {
             size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
             const char *fp = ps->buf_digest_at_exit == 1 ? ds_fdpath_get(S, ps->pid, (int)ps->args[0]) : NULL;
-            if (fp && (!strcmp(fp, "/proc/meminfo") ||
-                (!strncmp(fp, "/proc/", 6) && strlen(fp) > 5 && !strcmp(fp + strlen(fp) - 5, "/stat"))))
+            if (fp && (!strcmp(fp, "/proc/meminfo") || proc_maps_like(fp)))
                 proc_volatile = 1;
             /* netlink dumps (Go net.Interfaces / route lookups) carry live host state */
             if (!proc_volatile && ps->buf_digest_at_exit == 2 && ps->args[4] && ps->args[5]) {
@@ -1690,7 +1701,15 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                  * becomes ready. */
                 unsigned long long next_deadline = earliest;
                 if (earliest_poll < next_deadline) next_deadline = earliest_poll;
-                int tries_max = (next_deadline != ~0ULL) ? 50 : 5000;
+                /* Idle-jump gate: a timer deadline close to the virtual now (<= 1 s) is
+                 * expired on the virtual clock after a short wall wait, as before. A far
+                 * deadline (a runtime's 30-minute netpoller epoll, an infinite wait) is an
+                 * event-loop wait on the external world: give the kernel real time to
+                 * deliver the event instead of jumping the clock to the deadline at once
+                 * (that jump is what made Go's/MinIO's and BEAM's epoll loops spin). */
+                int tries_max = 5000;
+                if (next_deadline != ~0ULL && next_deadline <= S->virt_ns + 1000000000ULL)
+                    tries_max = 50;
                 for (int tries = 0; tries < tries_max; tries++) {
                     int st2 = 0;
                     pid_t p2 = serial_parked_stop(S, &st2);

@@ -193,3 +193,13 @@ Two findings, both recorded:
 
 Status: **DIVERGED / no progress (BEAM epoll spin), no pin.** The `--repeat 2` form also
 hangs after rep1 writes `sched.deadlock` (the wb process does not return).
+
+## Round 5 — idle-jump gate: BEAM no longer live-locks, still does not come up (2027-01-02)
+
+With the far-deadline gate (see minio.md round 5) the BEAM `epoll_wait(-1)` loop no
+longer spins: the trace advances to ~40k events over ~2 minutes and the virtual clock
+stays near real work (ts≈1700000348 after 15 min of wall time, was hours). The driver
+keeps retrying `connect` (EINPROGRESS) and the run does not get the Erlang node to listen
+within the budget, and does not reach `sched.deadlock` either (no deadlock note in the
+trace). Status: **no pin — Erlang boot under the serial lane is very slow; no longer a
+live-lock.**
