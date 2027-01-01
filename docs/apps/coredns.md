@@ -175,3 +175,36 @@ kernel is wall-time dependent. The divergence index moves between runs (7 … ~1
 though the workload output is identical. Repro: the serving command above; rep1 vs rep2.
 Closing it needs a deterministic kernel-completion/readiness order model, not a driver
 change.
+
+## Round 3 — deterministic readiness order (2027-01-02)
+
+The round-2 residual limitation is closed by three rules in the serial lane
+(`harness/src/detsim_ptrace.c`):
+
+1. **Syscalls that cannot block are never parked.** `epoll_wait`/`epoll_pwait` with
+   timeout 0, `poll`/`ppoll` with timeout 0, `wait4`/`waitid` with `WNOHANG`, and any
+   `read`/`write`/`connect`/`accept`/`recv*` on a non-blocking fd (kernel `O_NONBLOCK`
+   from `/proc/<pid>/fdinfo`, regular file, or `/dev/null`) run to completion inside the
+   kernel and are logged as one synchronous event, so the pick order no longer depends on
+   when the kernel got around to them.
+2. **Kernel completions are serviced in submit order.** When every tracee is parked on a
+   blocking syscall, `serial_parked_stop()` only asks `waitpid(WNOHANG)` about the parked
+   tracee with the smallest syscall sequence number (tie-break: tracee ordinal). The
+   oldest outstanding syscall always completes first, so a completion that happens to
+   arrive a few microseconds earlier in wall time can no longer be logged first.
+3. **Expired virtual timeouts win over other completions.** A tracee woken by an expired
+   virtual `epoll` deadline (suppressed `SIGURG`, `-EINTR` → `0`) is serviced before the
+   submit-order step, so timeout vs. I/O ordering is fixed in the virtual timeline.
+   Tracees killed at `exit_group` time are now reaped synchronously by the tracer, so a
+   dead thread group can never hold the oldest sequence number and stall the lane.
+
+Re-run on main `049f7dc` + these fixes (`GOMAXPROCS=1 GOGC=off GODEBUG=asyncpreemptoff=1
+--sched --seed 7 --repeat 3`, plus a second invocation of the same command):
+
+| run | result | hash |
+|---|---|---|
+| serving workload (6 queries, exit 0) | **MATCH** across 3 reps in one invocation and across a second invocation: events=925 | `42f7580ebd56aa78` |
+| zone-read EIO fault (`disk.errno at=1 count=1 errno=5 ops=8 path=db.example.test`) | **MATCH** across 2 reps, exit 3 (`READY_FAIL` printed, server fatal log as expected) | `1d26aac606fb8d71` (events=8636) |
+
+`harness/tests/sanity.sh`: 25 passed, 0 failed. Pins are stable across invocations on the
+same commit and toolchain; they are not portable across tracer changes.
