@@ -22,6 +22,15 @@ int main(int argc, char** argv) {
         std::string old_s = p.old_s, new_s = p.new_s;
         if (s.find(new_s) != std::string::npos) { std::cout << "already patched: " << p.rel << "\n"; continue; }
         size_t pos = s.find(old_s);
+        if (pos == std::string::npos) {
+            // 6.18 renamed the parameter type: const struct vdso_data *vd -> const struct vdso_clock *vc
+            std::string alt_old = old_s, alt_new = new_s;
+            const std::string from = "const struct vdso_data *vd", to = "const struct vdso_clock *vc";
+            for (size_t k; (k = alt_old.find(from)) != std::string::npos;) alt_old.replace(k, from.size(), to);
+            for (size_t k; (k = alt_new.find(from)) != std::string::npos;) alt_new.replace(k, from.size(), to);
+            pos = s.find(alt_old);
+            if (pos != std::string::npos) { old_s = alt_old; new_s = alt_new; }
+        }
         if (pos == std::string::npos) { std::cerr << "PATTERN NOT FOUND in " << p.rel << "\n"; return 1; }
         s.replace(pos, old_s.size(), new_s);
         write_all(path, s);
