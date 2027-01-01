@@ -136,7 +136,8 @@ Kubernetes has no single-process upstream test suite; its e2e/conformance harnes
 distributed. `sonobuoy v0.57.3` was started against the 3-node cluster
 (`sonobuoy run --mode quick --wait`) — its e2e plugin runs 1 of 6624 specs in quick mode
 (`Pods should be submitted and removed`); it was still `running` after ~10 min on this
-cluster (e2e pod on k8s-w3, `kubectl logs -c e2e` showing only the ginkgo start line), so
+cluster (e2e pod on k8s-w3, `kubectl logs -c e2e` showing only the ginkgo start line); after ~20 min it was still
+at that line and `sonobuoy delete --wait` was run, so
 **the conformance suite result is: not completed — no pass/fail numbers**. Reason: the e2e
 harness is a multi-process controller+pod suite that talks to the apiserver over TLS over
 real sockets (pitfall 3) and cannot itself be wrapped in `wb run`; the wb-wrapped artifact
