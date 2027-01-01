@@ -14,11 +14,15 @@ Standard 3-node cluster (PD + TiKV + TiDB) with the real MySQL protocol on
 `127.0.0.1:4000`.
 
 **Result: the native cluster serves the workload deterministically (same seed
-twice, identical hash); the multi-node lockstep path (`cluster/` guest
+twice, identical hash). The multi-node lockstep path (`cluster/` guest
 coordinator style, 4 QEMU guests on one shared virtual clock) boots and forms
-the cluster with tight gating (max skew 28 ms over 40 s virtual), but the SQL
-client guest could not reach the TiDB port inside the guest network, so no SQL
-result was produced there. The upstream Go test suite (`pkg/parser`, 125 tests)
+the cluster with tight gating (max skew 22–28 ms, up to 210 s virtual), but no
+SQL result is produced there: the client guest and the L2 relay are fine (the
+client reaches PD and TiKV as soon as they listen, and gets TCP RSTs back from
+the TiDB guest), while TiDB's own bootstrap fails under the shared clock (TSO
+latency of seconds, TiKV region Prewrite `no replica available`, then
+`context deadline exceeded` FATAL) before tidb-server ever binds :4000 — see
+the correction below. The upstream Go test suite (`pkg/parser`, 125 tests)
 passes under `wb run` in both repetitions but the trace diverges (Go runtime
 threads + pointer-argument digests).**
 
@@ -90,10 +94,9 @@ What did happen inside the gated guests:
   timestamps (`2000/01/01 00:01:xx`).
 - Client: `wbsql` retried `10.0.0.3:4000` for the whole 40 s virtual budget.
   PD's etcd health proxy also logged `dial tcp 10.0.0.3:4000 i/o timeout`
-  (20 times).  PD↔TiKV and TiDB→PD/TiKV traffic worked; traffic **to** the
-  TiDB guest did not.
-- A dial diagnostic in the client guest (probe 7, no client traffic) shows the
-  4th guest cannot reach any of the 3 cluster guests:
+  (20 times).
+- A dial diagnostic in the client guest (probe 7, no client traffic) shows
+  dials failing:
 
 ```text
 DIAG dial 10.0.0.1:2379 ERR dial tcp 10.0.0.1:2379: i/o timeout
@@ -103,12 +106,77 @@ DIAG dial 10.0.0.2:2379 ERR dial tcp 10.0.0.2:2379: connect: no route to host
 icmp: detected local route for 10.0.0.4 during ICMP sending, src 10.0.0.1
 ```
 
-  The relay is a plain L2 hub (`cluster/raft`'s Go relay, 4 netdev sockets);
-  the 3 cluster guests talk to each other, the 4th does not (stray ICMP from
-  other guests' source addresses). Root cause not found in this run.
+The original reading of this ("the 4th guest cannot reach the first three")
+was wrong — corrected below.
 
-So the lockstep cluster comes up and is tightly gated, but the SQL workload
-never ran under it.
+### Correction: the L2 relay is fine; the run was too short (2027-01-01 follow-up)
+
+The relay (`tidb-clock-coord.py` `relay_start`: one TCP listener per guest,
+4-byte length-prefixed Ethernet frames, each frame broadcast to the other
+three; QEMU `-netdev socket,connect=`) is a working L2 hub. A repeated dial
+diagnostic in the client guest (8 rounds: 1 s, then every 10 s, 3 ports each)
+shows the client reaching the cluster as soon as the servers listen:
+
+```text
+DIAG round=0 dial 10.0.0.1:2379 ERR dial tcp 10.0.0.1:2379: i/o timeout   # pd not up yet (listens at ~23 s)
+DIAG round=1 dial 10.0.0.1:2379 ERR dial tcp 10.0.0.1:2379: i/o timeout
+DIAG round=2 dial 10.0.0.1:2379 OK                                        # client -> PD works
+DIAG round=2 dial 10.0.0.2:20160 ERR ... connection refused
+DIAG round=2 dial 10.0.0.3:4000 ERR ... connection refused
+DIAG round=3 dial 10.0.0.1:2379 OK
+DIAG round=3 dial 10.0.0.2:20160 OK                                       # client -> TiKV works
+DIAG round=3 dial 10.0.0.3:4000 ERR ... connection refused
+...
+DIAG round=7 dial 10.0.0.1:2379 OK
+DIAG round=7 dial 10.0.0.2:20160 OK
+DIAG round=7 dial 10.0.0.3:4000 ERR ... connection refused                # tidb-server still not listening
+```
+
+`connection refused` is a TCP RST coming *back* from the TiDB guest (nothing
+bound on :4000 yet), so the path client → 10.0.0.3 works in both directions.
+The `icmp: detected local route …` lines are the guest kernel's
+`icmp_route_lookup` warning (net/ipv4/icmp.c) for the RST/ICMP replies, not a
+routing failure.
+
+The real gap was budget: pd-server starts listening at ~23 s guest time,
+TiKV/TiDB only wait for PD (`waitTCP 10.0.0.1:2379`) and tidb-server logs
+`loaded config … port 4000` at ~38 s; the client's own wbsql DSN used
+`timeout=10s`, so only ~2 dial attempts fit in the 40 s virtual run, and
+TiDB's bootstrap (`doDDLWorks` → `doDMLWorks`, i.e. the ~39 system-table DDL
+jobs plus the bootstrap rows) was still running at D = 90 s.
+
+With the DSN dial timeout lowered to 2 s and the virtual budget raised:
+
+```sh
+python3 tidb_clock_coord.py --out out/run_f --max-virtual-ms 90000  --slice-ms 250 --max-wall-s 1500
+python3 tidb_clock_coord.py --out out/run_h --max-virtual-ms 210000 --slice-ms 250 --max-wall-s 3600
+```
+
+```text
+run_f: PROGRESS D=90000 wall_s=855.3 ... GATED max_skew_ms=26.55  GATED_RESULT FAIL no SQL result
+       tidb-server: DDL jobs 1..39 done at guest t=67.9 s, then WARN
+       "get timestamp too slow" (31 ms .. 6 s) and INFO "throwing pseudo region
+       error due to no replica available" [req-type=Prewrite] [region id:26]
+       at guest t=105 s; the SQL port is never opened inside D=90 s.
+
+run_h: GATED wall_s=1922.8 virtual_ms=210000 max_skew_ms=22.11  GATED_RESULT FAIL no SQL result
+       [2000/01/01 00:02:24.242] [FATAL] [bootstrap.go:3818] ["mustExecute error"]
+         [error="[10.0.0.2:20160](1) context deadline exceeded"]
+       COMPONENT_EXIT role=tidb err=exit status 1 / COMPONENT_RESTART role=tidb n=1
+       second pass re-runs the bootstrap (40 CRUCIAL OPERATION tables by guest
+       t=187 s) and hits the same Prewrite "no replica available" at t=225 s.
+```
+
+So the relay and the client guest are fine, and the lockstep gate itself is
+tight (max skew 22–28 ms over up to 210 s virtual), but the SQL client still
+gets no answer: **TiDB's own bootstrap (`doDMLWorks`) does not complete under
+the shared clock.** Its transactions see TSO latency of seconds and TiKV
+region errors (`no replica available`, Prewrite), and `mustExecute` hits
+`context deadline exceeded` and FATALs tidb-server before it ever binds :4000,
+so wbsql keeps re-dialling while the guest init restarts the server.
+
+The reference result stays the native cluster's seed-7 hash
+`f374306a7193429b`; no SQL hash was produced from the lockstep lane.
 
 ### Gate / platform findings from the lockstep attempt
 
@@ -124,8 +192,9 @@ never ran under it.
    pinned for determinism.
 3. **Guest network:** `lo` must be brought up in the guest init (the Raft guest
    never needed it); without it the PD → TiDB / client → TiDB dials time out
-   and nothing listens on the loopback side. Even with `lo` up the cross-guest
-   TiDB listener was unreachable — the remaining gap in this run.
+   and nothing listens on the loopback side. With `lo` up the cross-guest
+   listener is reachable as soon as the server binds (see the correction
+   above); the earlier "unreachable" reading was a virtual-budget artefact.
 4. **Guest time is not a trace hash.** The lockstep lane reports only what the
    guests print; there is no per-guest hash of the internal state of
    PD/TiKV/TiDB (the Raft demo computes its own FSM hash in the workload).

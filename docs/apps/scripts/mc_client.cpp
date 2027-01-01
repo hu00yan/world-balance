@@ -7,6 +7,7 @@
 #include <netinet/in.h>
 #include <string>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "../../../tools/wb_util.hpp"
@@ -89,6 +90,12 @@ int main(int argc, char** argv) {
         return 1;
     }
     send_line("shutdown\r\n");
+    // wait for the server to close the connection (shutdown consumed) so the traced
+    // server is quiescent before the driver's wake connect
+    struct timeval tv = {0, 200000};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    char drain[1024];
+    while (recv(fd, drain, sizeof drain, 0) > 0) {}
     close(fd);
     std::string h = wbu::sha256_hex("ok").substr(0, 8);
     std::printf("CLIENT_DONE %s\n", h.c_str());

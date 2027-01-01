@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -447,6 +448,10 @@ typedef struct {
     int pending_stop;         /* serial mode: initial stop of a pre-registered child */
     int ppid_ord;             /* deterministic parent ord for getppid */
     int urandom_fd;           /* read from /dev/urandom or /dev/random */
+    /* virtual epoll timeout: the kernel wait is infinite, the deadline is virtual */
+    unsigned long long poll_deadline;
+    int poll_armed;
+    int poll_woke;
     char open_path[96];       /* path argument of the open/openat in flight */
 } ds_proc;
 
@@ -1010,6 +1015,8 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         ps->park_reason = PARK_NONE;
         ps->fault[0] = 0;
         ps->urandom_fd = 0;
+        ps->poll_armed = 0;
+        ps->poll_woke = 0;
         long nr = ps->nr;
         const unsigned long long *a = ps->args;
         build_entry_detail(S, ps, &r, ps->pid, nr, a);
@@ -1037,6 +1044,15 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (nr == 247 /*waitid*/ && a[0] == 1 /*P_PID*/) {
             pid_t rp = real_for_virt(S, a[1]);
             if (rp) { r.rsi = (unsigned long long)rp; set_regs(ps->pid, &r); }
+        }
+        /* epoll wait with a finite timeout: the kernel wait becomes infinite and the
+         * timeout is measured on the virtual clock, so a poll timeout never races the
+         * real-time arrival of an event from another tracee. */
+        if ((nr == DS_NR_epoll_wait || nr == DS_NR_epoll_pwait) && (long)a[3] > 0) {
+            ps->poll_deadline = S->virt_ns + (unsigned long long)(long)a[3] * 1000000ULL;
+            ps->poll_armed = 1;
+            r.r10 = (unsigned long long)-1;
+            set_regs(ps->pid, &r);
         }
         ps->open_path[0] = 0;
         if (nr == DS_NR_open || nr == DS_NR_openat) {
@@ -1209,6 +1225,12 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         long nr = ps->nr;
         long long ret = (long long)r.rax;
         int need_setregs = 0;
+        int proc_volatile = 0;
+        if (ps->poll_woke && (nr == DS_NR_epoll_wait || nr == DS_NR_epoll_pwait)) {
+            ps->poll_woke = 0;
+            ps->poll_armed = 0;
+            if (ret == -EINTR) { ret = 0; r.rax = 0; need_setregs = 1; }
+        }
 
         if (ps->act == ACT_SKIP) {
             ret = ps->fake_ret;
@@ -1318,10 +1340,19 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (ps->buf_digest_at_exit && ret > 0) {
             size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
             const char *fp = ps->buf_digest_at_exit == 1 ? ds_fdpath_get(S, ps->pid, (int)ps->args[0]) : NULL;
-            int proc_volatile = fp && (!strcmp(fp, "/proc/meminfo") ||
-                (!strncmp(fp, "/proc/", 6) && strlen(fp) > 5 && !strcmp(fp + strlen(fp) - 5, "/stat")));
-            if (proc_volatile) {
+            if (fp && (!strcmp(fp, "/proc/meminfo") ||
+                (!strncmp(fp, "/proc/", 6) && strlen(fp) > 5 && !strcmp(fp + strlen(fp) - 5, "/stat"))))
+                proc_volatile = 1;
+            /* netlink dumps (Go net.Interfaces / route lookups) carry live host state */
+            if (!proc_volatile && ps->buf_digest_at_exit == 2 && ps->args[4] && ps->args[5]) {
+                unsigned short fam = 0;
+                if (read_mem(ps->pid, (unsigned long)ps->args[4], &fam, 2) == 0 && fam == 16)
+                    proc_volatile = 2;
+            }
+            if (proc_volatile == 1) {
                 det_cat(ps->detail, sizeof ps->detail, " data=proc");
+            } else if (proc_volatile == 2) {
+                det_cat(ps->detail, sizeof ps->detail, " data=netlink");
             } else {
                 unsigned long long d = digest_mem(ps->pid, ps->args[1], len);
                 det_cat(ps->detail, sizeof ps->detail, " data=%016llx", d);
@@ -1336,6 +1367,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (!nm) { snprintf(nmbuf, sizeof nmbuf, "sys_%ld", nr); nm = nmbuf; }
         /* serial mode: the trace records deterministic tracee ordinals instead of pids */
         long long logged_ret = ret;
+        if (proc_volatile) logged_ret = 1;
         int pid_virt = 0;
         if (ret > 0) {
             /* any return value that is a traced pid/tid (clone, gettid, getpid, ...)
@@ -1400,6 +1432,29 @@ static long plan_pick_actor(ds_state_t *S, long pt) {
     return -1;
 }
 
+static int ds_is_blocking_syscall(long nr) {
+    switch (nr) {
+    case 0:   /* read */
+    case 7:   /* poll */
+    case 17:  /* pread64 */
+    case 19:  /* readv */
+    case 23:  /* select */
+    case 42:  /* connect */
+    case 43:  /* accept */
+    case 45:  /* recvfrom */
+    case 47:  /* recvmsg */
+    case 61:  /* wait4 */
+    case 232: /* epoll_wait */
+    case 247: /* waitid */
+    case 270: /* pselect6 */
+    case 271: /* ppoll */
+    case 281: /* epoll_pwait */
+    case 288: /* accept4 */
+        return 1;
+    }
+    return 0;
+}
+
 static int futex_would_block(ds_proc *ps, const unsigned long long *a) {
     if (ps->nr != DS_NR_futex) return 0;
     long op = (long)a[1] & 0x7f;
@@ -1416,12 +1471,25 @@ static int serial_pick(ds_state_t *S) {
     for (int i = 0; i < DS_MAX_PROCS; i++) {
         ds_proc *p = &S->procs[i];
         if (!p->used || p->state != PS_PARKED) continue;
+        if (p->park_reason == PARK_SLEEP) {
+            if (p->sleep_until <= S->virt_ns) {
+                p->sleep_ns = S->virt_ns - p->sleep_at;
+                p->park_reason = PARK_NONE;
+                p->state = PS_READY;
+            }
+            continue;
+        }
         if (p->park_reason == PARK_FUTEX) {
             unsigned v = 0;
             if (p->park_addr && read_mem(p->pid, p->park_addr, &v, 4) == 0 && v != p->park_val) {
                 p->park_reason = PARK_NONE;
                 p->state = PS_READY;
             }
+        }
+        if (p->park_reason == PARK_KERNEL && p->poll_armed && p->poll_deadline <= S->virt_ns) {
+            p->poll_armed = 0;
+            p->poll_woke = 1;
+            syscall(SYS_tgkill, p->tgid > 0 ? p->tgid : p->pid, p->pid, SIGURG);
         }
     }
     int target = S->forced_actor;
@@ -1470,6 +1538,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             if (!nxt) {
                 int any = 0, kernel_blocked = 0, have_sleeper = 0;
                 unsigned long long earliest = ~0ULL;
+                unsigned long long earliest_poll = ~0ULL;
                 for (int i = 0; i < DS_MAX_PROCS; i++) {
                     ds_proc *p = &S->procs[i];
                     if (!p->used) continue;
@@ -1479,6 +1548,8 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                         have_sleeper = 1;
                     } else if (p->state == PS_PARKED && p->park_reason == PARK_KERNEL) {
                         kernel_blocked = 1;
+                        if (p->poll_armed && p->poll_deadline < earliest_poll)
+                            earliest_poll = p->poll_deadline;
                     }
                 }
                 if (!any) break;
@@ -1487,26 +1558,24 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                  * wall time paces the run and the virtual clock stays put. */
                 if (have_sleeper && !kernel_blocked) {
                     if (earliest > S->virt_ns) ds_time_advance(S, earliest - S->virt_ns);
-                    for (int i = 0; i < DS_MAX_PROCS; i++) {
-                        ds_proc *p = &S->procs[i];
-                        if (!p->used || p->state != PS_PARKED || p->park_reason != PARK_SLEEP) continue;
-                        if (p->sleep_until <= S->virt_ns) {
-                            p->sleep_ns = S->virt_ns - p->sleep_at;
-                            p->park_reason = PARK_NONE;
-                            p->state = PS_READY;
-                        }
-                    }
                     continue;
                 }
                 /* All tracees are parked on syscalls that the kernel owns (epoll_wait,
                  * connect, ...).  Wait for one of them to complete instead of declaring a
                  * scheduler deadlock: the kernel re-readies the tracee when its fd/timer
                  * becomes ready. */
-                for (int tries = 0; tries < 5000; tries++) {
+                unsigned long long next_deadline = earliest;
+                if (earliest_poll < next_deadline) next_deadline = earliest_poll;
+                int tries_max = (next_deadline != ~0ULL) ? 50 : 5000;
+                for (int tries = 0; tries < tries_max; tries++) {
                     int st2 = 0;
                     pid_t p2 = serial_parked_stop(S, &st2);
                     if (p2 > 0) { pending_p = p2; pending_st = st2; break; }
                     usleep(1000);
+                }
+                if (!pending_p && next_deadline != ~0ULL) {
+                    if (next_deadline > S->virt_ns) ds_time_advance(S, next_deadline - S->virt_ns);
+                    continue;
                 }
                 if (!pending_p) {
                     int still = 0;
@@ -1548,8 +1617,16 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             ds_proc *ps = proc_find(S, p);
             if (ps) { remember_dead(S, p, ps->ord); ps->used = 0; ps->state = PS_GONE; }
             if (p == child) {
+                for (int i = 0; i < DS_MAX_PROCS; i++) {
+                    ds_proc *q = &S->procs[i];
+                    if (!q->used || q->pid == p) continue;
+                    kill(q->pid, SIGKILL);
+                    ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
+                }
                 S->root_exited = 1;
                 S->root_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
+                *alive = 0;
+                break;
             }
             if (p == S->running_pid) S->running_pid = 0;
             int any = 0;
@@ -1597,6 +1674,12 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                         ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
                     }
                     if (p == child) {
+                        for (int i = 0; i < DS_MAX_PROCS; i++) {
+                            ds_proc *q = &S->procs[i];
+                            if (!q->used || q->pid == p) continue;
+                            kill(q->pid, SIGKILL);
+                            ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
+                        }
                         S->root_exited = 1;
                         S->root_status = (int)(ps->args[0] & 0xff);
                         *alive = 0;
@@ -1616,6 +1699,15 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     continue;
                 }
                 ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+                /* An event-loop poll can block on the external world: park it now
+                 * instead of racing the poll timeout, so whether a virtual sleeper
+                 * wakes next never depends on wall-clock timing. */
+                if (ds_is_blocking_syscall(ps->nr)) {
+                    ps->state = PS_PARKED;
+                    ps->park_reason = PARK_KERNEL;
+                    S->running_pid = 0;
+                    continue;
+                }
             } else {
                 S->sched_pt++;
                 long actor = plan_pick_actor(S, S->sched_pt);
@@ -1650,6 +1742,8 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
         } else if (sig == SIGSTOP || sig == SIGTRAP) {
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+        } else if (sig == SIGURG && ps->poll_woke) {
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);   /* virtual epoll timeout wake */
         } else {
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, (void *)(long)sig);
         }
