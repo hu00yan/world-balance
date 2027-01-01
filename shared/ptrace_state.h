@@ -37,6 +37,25 @@ static inline void ps_push(ps_plan *p, ps_event e) {
 
 static inline void ps_next_seq(ps_plan *p) { p->seq++; }
 
+/* glob matcher used by disk.errno path filters: * and ? only */
+static inline int ps_glob_match(const char *pat, const char *s) {
+  while (*pat) {
+    if (*pat == '*') {
+      while (*pat == '*') pat++;
+      if (!*pat) return 1;
+      for (; *s; s++) if (ps_glob_match(pat, s)) return 1;
+      return 0;
+    }
+    if (*pat == '?') {
+      if (!*s) return 0;
+      pat++; s++; continue;
+    }
+    if (*pat != *s) return 0;
+    pat++; s++;
+  }
+  return *s == 0;
+}
+
 static inline int ps_active(const ps_event *e, unsigned long long seq) {
   return fc_window_active(seq, e->at, e->until);
 }

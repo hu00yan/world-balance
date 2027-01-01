@@ -787,23 +787,7 @@ static int ds_fault_roll(unsigned long long seed, unsigned long long seq) {
 }
 
 static int ds_glob_match(const char *pat, const char *s) {
-    while (*pat) {
-        if (*pat == '*') {
-            while (*pat == '*') pat++;
-            if (!*pat) return 1;
-            for (; *s; s++)
-                if (ds_glob_match(pat, s)) return 1;
-            return 0;
-        }
-        if (*pat == '?') {
-            if (!*s) return 0;
-            pat++; s++;
-            continue;
-        }
-        if (*pat != *s) return 0;
-        pat++; s++;
-    }
-    return *s == 0;
+    return ps_glob_match(pat, s);
 }
 
 /* active for at <= seq < until (until 0 = open-ended) */

@@ -29,8 +29,27 @@ int main(void) {
     unsigned long long pu = ppi < 0 ? 0 : p.ev[ppi].until;
     p = base; int pki = ps_proc_kill_idx(&p, 0);
     unsigned long long sig = pki < 0 ? 0 : ps_proc_kill_signal(&p.ev[pki]);
-    printf("%d %d %llu %d %llu %d %llu %d %llu %d %llu %d %llu\n",
-           ci, idx, cv, nli, np, ndi, nm, di, dv, ppi, pu, pki, sig);
+    p = base;
+    ps_clock_jump_idx(&p);
+    ps_net_loss_apply(&p);
+    ps_net_delay_apply(&p);
+    (void)ps_disk_errno_idx(&p, TD_NR_write, 4, path_ok);
+    int pp2 = ps_proc_pause_idx(&p, 0);
+    if (pp2 >= 0) p.ev[pp2].fired = 1;
+    int pk2 = ps_proc_kill_idx(&p, 0);
+    if (pk2 >= 0) p.ev[pk2].fired++;
+    unsigned long long mask = 0;
+    for (int i = 0; i < n; i++) if (p.ev[i].fired) mask |= (1ULL << i);
+    printf("%d %d %llu %d %llu %d %llu %d %llu %d %llu %d %llu %llu\n",
+           ci, idx, cv, nli, np, ndi, nm, di, dv, ppi, pu, pki, sig, mask);
+  }
+  int globs = 0;
+  if (scanf("%d", &globs) == 1) {
+    for (int gi = 0; gi < globs; gi++) {
+      char pat[128], str[128];
+      if (scanf("%127s %127s", pat, str) != 2) return 2;
+      printf("G %d %d\n", gi, ps_glob_match(pat, str));
+    }
   }
   return 0;
 }
