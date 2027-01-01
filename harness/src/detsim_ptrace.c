@@ -1459,6 +1459,21 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     if (earliest > S->virt_ns) ds_time_advance(S, earliest - S->virt_ns);
                     continue;
                 }
+                if (getenv("WB_DBG")) {
+                    static int dbgn = 0;
+                    if (dbgn++ < 40) {
+                        fprintf(stderr, "[dbg] no-ready virt=%llu kernel=%d sleeper=%d earliest=%llu\n",
+                                (unsigned long long)S->virt_ns, kernel_blocked, have_sleeper,
+                                (unsigned long long)earliest);
+                        for (int i = 0; i < DS_MAX_PROCS; i++) {
+                            ds_proc *q = &S->procs[i];
+                            if (!q->used) continue;
+                            fprintf(stderr, "[dbg]   ord=%d pid=%d state=%d reason=%d in_sys=%d nr=%ld seq=%llu\n",
+                                    q->ord, (int)q->pid, q->state, q->park_reason, q->in_sys,
+                                    q->nr, q->seq);
+                        }
+                    }
+                }
                 /* All tracees are parked on syscalls that the kernel owns (epoll_wait,
                  * connect, ...).  Wait for one of them to complete instead of declaring a
                  * scheduler deadlock: the kernel re-readies the tracee when its fd/timer
@@ -1480,6 +1495,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 ps->state = PS_RUNNING;
                 S->last_ord = ps->ord;
                 S->running_pid = nxt;
+                if (getenv("WB_DBG")) fprintf(stderr, "[dbg] pick ord=%d pid=%d virt=%llu\n", ps->ord, (int)nxt, (unsigned long long)S->virt_ns);
                 if (!ps->pending_stop)
                     ds_ptrace(DS_PTRACE_SYSCALL, nxt, NULL, NULL);
             }
@@ -1500,6 +1516,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
         }
         if (p == 0) {
             ds_proc *rp = proc_find(S, S->running_pid);
+            if (getenv("WB_DBG")) fprintf(stderr, "[dbg] wait-timeout ord=%d pid=%d nr=%ld in_sys=%d\n", rp?rp->ord:-1, (int)S->running_pid, rp?rp->nr:-1, rp?rp->in_sys:-1);
             if (rp) { rp->state = PS_PARKED; rp->park_reason = PARK_KERNEL; }
             S->running_pid = 0;
             continue;
@@ -1547,6 +1564,16 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 break;
             }
             if (!was_in) {
+                /* exit_group: release every other tracee held in a ptrace stop so the
+                 * group exit can complete (serial lane parks threads at syscall entry). */
+                if (ps->nr == 231 /*exit_group*/) {
+                    for (int i = 0; i < DS_MAX_PROCS; i++) {
+                        ds_proc *q = &S->procs[i];
+                        if (!q->used || q->pid == p) continue;
+                        kill(q->pid, SIGKILL);
+                        ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
+                    }
+                }
                 if (ps->act == ACT_SLEEP) {
                     ps->state = PS_PARKED;
                     ps->park_reason = PARK_SLEEP;
