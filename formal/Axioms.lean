@@ -14,6 +14,7 @@ import Lockstep
 import NodeModel
 import Fault
 import ArchParity
+import EffCore
 import ChaosMesh
 import ChaosVectors
 import OracleCustom
@@ -370,3 +371,12 @@ import Cov
 #print axioms DetsimEbpfos.kernel_sched_contract
 #print axioms DetsimEbpfos.ebpfos_same_sched_contract_as_kernel
 #print axioms DetsimEbpfos.sched_installed_order_eq_kernel
+
+-- A4 eBPF effect core vs VOp (N-15, EffCore.lean)
+#print axioms DetsimEffCore.eff_clock_eq_tick
+#print axioms DetsimEffCore.eff_gettimeofday_of_vclock
+#print axioms DetsimEffCore.eff_time_eq_vtime
+#print axioms DetsimEffCore.eff_sleep_monotone
+#print axioms DetsimEffCore.eff_sleep_skip_no_advance
+#print axioms DetsimEffCore.eff_sleep_rel_eq_vop
+#print axioms DetsimEffCore.eff_sleep_abs_eq_vop

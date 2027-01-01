@@ -20,6 +20,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
+#include "../../../shared/eff_core.h"
 
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
 typedef int16_t s16; typedef int32_t s32;
@@ -715,27 +716,27 @@ int main(int argc, char **argv) {
     int mc = -1, mr = -1, mctr = -1, mrt = -1, mtime = -1;
     int links[16]; int nl = 0;
 
-    if (mask & (1 | 8 | 16)) {
+    if (eff_need_tick_map(mask)) {
         mctr = map_create(MAP_ARRAY, 4, 8, 1);
         if (mctr < 0) return 1;
         map_update(mctr, 0, seed * 1000000ULL);
     }
-    if (mask & 1) {
+    if (eff_mask_clock(mask)) {
         mc = map_create(MAP_ARRAY, 4, 16, 1);
         if (mc < 0) return 1;
     }
-    if (mask & 2) {
+    if (eff_mask_rng(mask)) {
         mr = map_create(MAP_ARRAY, 4, 16, 1);
         mrt = map_create(MAP_ARRAY, 4, 8, 1);
         if (mr < 0 || mrt < 0) return 1;
         map_update(mrt, 0, seed * 0x9e3779b97f4a7c15ULL + 1);
     }
-    if (mask & 4) {
+    if (eff_mask_time(mask)) {
         mtime = map_create(MAP_ARRAY, 4, 8, 1);
         if (mtime < 0) return 1;
         map_update(mtime, 0, 1700000000ULL + (seed % 1000ULL) * 1000ULL);
     }
-    if (mask & 1) {
+    if (eff_mask_clock(mask)) {
         int pe = build_enter(mc, mr, 1, 0);
         int px = build_exit(mc, mr, mctr, mrt, 1, 0);
         if (pe < 0 || px < 0) return 1;
@@ -743,7 +744,7 @@ int main(int argc, char **argv) {
         int lx = raw_tp_open("sys_exit", px);
         if (le < 0 || lx < 0) { fprintf(stderr, "raw_tp_open: %s\n", strerror(errno)); return 1; }
     }
-    if (mask & 2) {
+    if (eff_mask_rng(mask)) {
         int pe = build_enter(mc, mr, 0, 1);
         int px = build_exit(mc, mr, mctr, mrt, 0, 1);
         if (pe < 0 || px < 0) return 1;
@@ -751,13 +752,13 @@ int main(int argc, char **argv) {
         int lx = raw_tp_open("sys_exit", px);
         if (le < 0 || lx < 0) { fprintf(stderr, "raw_tp_open: %s\n", strerror(errno)); return 1; }
     }
-    if (mask & 4) {
+    if (eff_mask_time(mask)) {
         int l = build_ktime_prog(mtime);
         if (l < 0) return 1;
         links[nl++] = l;
     }
-    if (mask & (8 | 16)) {
-        int adv = (mask & 8) ? 1 : 0;
+    if (eff_attach_sleep(mask)) {
+        int adv = eff_sleep_advances(mask);
         int p1 = build_sleep_prog(mctr, 1, adv);
         int p2 = build_sleep_prog(mctr, 0, adv);
         if (p1 < 0 || p2 < 0) return 1;

@@ -519,3 +519,44 @@ timers and compat/per-CPU paths are outside the claim. Measured backing:
 `docs/arm64-parity.md` (full trace hash `69e27bee710b00d1`, 10/10 runs on
 each architecture, per-category `h_order`/`h_clock`/`h_gtod`/`h_rand`/
 `h_sleep`/`h_cons` equal).
+
+---
+
+# A4 eBPF effect core: decision logic extracted and refined against `VOp` (N-15 remainder)
+
+Added 2027-01-01. `shared/eff_core.h` extracts the pure decision logic of
+`kernel/a4/src/detsim_eff.c` so it can be refined independently of the BPF
+loader: which hooks the mask attaches (`eff_mask_clock/rng/time/sleep/skip`,
+`eff_attach_sleep`, `eff_need_tick_map`), which syscalls are overridden
+(`eff_clock_syscall`, `eff_rand_syscall`, `eff_time_hook`), the visible clock
+values (`eff_clock_gettime`, `eff_gettimeofday`, `eff_time_value`) and the
+sleep-skip tick advance (`eff_sleep_delta`, `eff_sleep_abs_target`,
+`eff_sleep_next`). `detsim_eff.c` now calls these predicates in its loader
+branching, and `formal/EffCore.lean` mirrors the same functions against the
+Lean `VOp` moves in `Clock.lean`.
+
+| theorem | statement (informal) |
+|---|---|
+| `eff_clock_eq_tick` | `clock_gettime` nanoseconds == `(VOp.tick n).apply effEpochNs` (the same `ns_of_tick` rewrite) |
+| `eff_gettimeofday_of_vclock` | `gettimeofday` is the same clock as `(sec, usec = nsec/1000)` from `vclock` |
+| `eff_time_eq_vtime` | `time()` hook value == `vtime seed n` |
+| `eff_sleep_monotone` | a skipped sleep never moves the tick counter backwards |
+| `eff_sleep_skip_no_advance` | mask bit 16 (`doAdv = false`) leaves the tick counter unchanged |
+| `eff_sleep_rel_eq_vop` | for exact-millisecond inputs, relative sleep == `VOp.sleepRel` |
+| `eff_sleep_abs_eq_vop` | for exact-millisecond inputs and `sec ≥ epoch`, absolute sleep == `VOp.sleepAbs` |
+
+**Refinement harness.** `formal/cbmc/eff_refinement.cpp` contains 22
+`__CPROVER_assert`s covering mask-bit combinations, syscall dispatch, the
+clock/gtod/time values, relative/absolute sleep advance (including the
+minimal-ceiling property and no-backwards), and the bit-16 no-advance rule;
+`formal/cbmc/run.sh` registers it (`eff_core.h`, 22 assertions, `--unwind 8`).
+`formal/cbmc/eff_selftest.c` is an FTLC-built concrete test over the same
+obligations and runs from `formal/verify.sh` (`eff_selftest: all checks passed`).
+
+**Scope / limitation (honest).** The Lean side (`lake build EffCore`) and the
+FTLC concrete selftest are measured locally. The CBMC binary is not installed on
+this macOS work machine and the Docker image pull failed, so the 22 CBMC
+assertions are written and registered but were **not** machine-checked in this
+run; `formal/verify.sh` reports the existing `[cbmc] NOT MEASURED` line. The
+claim is limited to the extracted pure decision logic: the BPF bytecode bodies
+themselves and the `kernel/a4` loader's raw `bpf()` calls are not refined.
