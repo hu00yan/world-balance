@@ -1209,6 +1209,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         long nr = ps->nr;
         long long ret = (long long)r.rax;
         int need_setregs = 0;
+        int proc_volatile = 0;
 
         if (ps->act == ACT_SKIP) {
             ret = ps->fake_ret;
@@ -1318,10 +1319,19 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (ps->buf_digest_at_exit && ret > 0) {
             size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
             const char *fp = ps->buf_digest_at_exit == 1 ? ds_fdpath_get(S, ps->pid, (int)ps->args[0]) : NULL;
-            int proc_volatile = fp && (!strcmp(fp, "/proc/meminfo") ||
-                (!strncmp(fp, "/proc/", 6) && strlen(fp) > 5 && !strcmp(fp + strlen(fp) - 5, "/stat")));
-            if (proc_volatile) {
+            if (fp && (!strcmp(fp, "/proc/meminfo") ||
+                (!strncmp(fp, "/proc/", 6) && strlen(fp) > 5 && !strcmp(fp + strlen(fp) - 5, "/stat"))))
+                proc_volatile = 1;
+            /* netlink dumps (Go net.Interfaces / route lookups) carry live host state */
+            if (!proc_volatile && ps->buf_digest_at_exit == 2 && ps->args[4] && ps->args[5]) {
+                unsigned short fam = 0;
+                if (read_mem(ps->pid, (unsigned long)ps->args[4], &fam, 2) == 0 && fam == 16)
+                    proc_volatile = 2;
+            }
+            if (proc_volatile == 1) {
                 det_cat(ps->detail, sizeof ps->detail, " data=proc");
+            } else if (proc_volatile == 2) {
+                det_cat(ps->detail, sizeof ps->detail, " data=netlink");
             } else {
                 unsigned long long d = digest_mem(ps->pid, ps->args[1], len);
                 det_cat(ps->detail, sizeof ps->detail, " data=%016llx", d);
@@ -1336,6 +1346,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (!nm) { snprintf(nmbuf, sizeof nmbuf, "sys_%ld", nr); nm = nmbuf; }
         /* serial mode: the trace records deterministic tracee ordinals instead of pids */
         long long logged_ret = ret;
+        if (proc_volatile) logged_ret = 1;
         int pid_virt = 0;
         if (ret > 0) {
             /* any return value that is a traced pid/tid (clone, gettid, getpid, ...)
