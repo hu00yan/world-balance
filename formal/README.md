@@ -421,3 +421,37 @@ them in arrival order), `wake_partition` (no waiter is lost by a partial wake:
   `serial_pick`) is **not** modelled here; SCH-3's userspace round-robin
   fairness remains open (a follow-up, not a claim of this file).
 - No claims about futex wake races (waiter parked concurrently with a wake).
+
+
+# Cross-architecture parity: x86_64 ↔ arm64 (N-3)
+
+Added 2027-01-01. `formal/ArchParity.lean` puts both kernel routes' clock,
+RNG and scheduler wrappers into Lean and proves they present the same
+visible semantics. The equality is at the **visible-value layer**: for the
+same seed and virtual tick `n`, the value a hooked syscall writes/returns and
+the dispatch order are identical. Register offsets, vDSO mechanisms and
+syscall numbers are implementation detail and explicitly not part of the
+claim.
+
+| theorem | statement (informal) |
+|---|---|
+| `hook_nr_x86_ne_arm64` | every hooked syscall number differs between x86_64 and arm64 (228/113, 96/169, 318/278, 230/115, 35/101; time 201 vs times 153) and that difference is not observable |
+| `time_surface_target_differs`, `time_surface_not_covered` | the excluded `time`/`times` surface is a different kernel entry (`__x64_sys_time` vs `__arm64_sys_times`) and is outside the claim |
+| `clock_gettime_x86_eq_arm64`, `gettimeofday_x86_eq_arm64`, `timeval_of_vclock` | the clock wrappers return identical `timespec`/`timeval` values (both derive from the same virtual clock) |
+| `cross_arch_clock_contract`, `cross_arch_clock_contract_transfer` | both architecture clock wrappers satisfy `ClockContract` (via `vclock_contract`) and are interchangeable at contract level |
+| `sleep_advance_x86_eq_arm64`, `sleep_advance_mono`, `sleep_100ms_both` | relative/absolute sleep-skip ticks are identical on both routes, never go backwards, and a 100 ms relative sleep advances exactly 100 ticks |
+| `getrandom_x86_eq_arm64`, `cross_arch_rng_contract`, `cross_arch_task_rng`, `cross_arch_rng_observer` | both RNG wrappers and per-task fills produce identical bytes and satisfy `RandContract` |
+| `sched_order_x86_eq_arm64`, `fifo_order_both`, `bucket_order_same_seed_both`, `sched_order_deterministic_both` | FIFO and seeded-bucket dispatch orders are identical on both architectures; FIFO orders equal the enqueue order, bucket order depends only on `(seed, enqueue)` |
+| `covered_hooks_equal` | every hook with `coveredByClaim h = true` has a proved visible-value equality (`clock_gettime`, `gettimeofday`, `getrandom`, `clock_nanosleep`, `nanosleep`) |
+| `cross_arch_visible_equality` | **summary**: same seed/state gives equal clock, RNG, sleep advance and scheduler order on x86_64 and arm64; `time`/`times` excluded |
+| `clock_values_seed1`, `gtod_value_seed1` | concrete PREC0 values (`mono=1700001000.001`, `gtod=...003`) match on both architectures |
+
+Scope: covered hooks are `clock_gettime` (x86 raw tp 228 / arm64 113),
+`gettimeofday` (96/169), `getrandom` (318/278), `clock_nanosleep` (230/115)
+and `nanosleep` (35/101), plus the scheduler (FIFO and `detsched2` mode 2).
+The legacy `time()`/`times()` surface (x86 `__x64_sys_time` nr 201 vs arm64
+`__arm64_sys_times` nr 153), paths/PID/stat/ASLR outputs, timerfd/POSIX
+timers and compat/per-CPU paths are outside the claim. Measured backing:
+`docs/arm64-parity.md` (full trace hash `69e27bee710b00d1`, 10/10 runs on
+each architecture, per-category `h_order`/`h_clock`/`h_gtod`/`h_rand`/
+`h_sleep`/`h_cons` equal).
