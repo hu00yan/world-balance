@@ -169,6 +169,36 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Multi-node lockstep: `Lockstep.lean` models the shared logical clock, seeded
+node RNG (`nodeRandom`), seeded link delay/drop, event ordering and `run`.
+Proved: `node_random_deterministic`, `link_delay_deterministic`,
+`link_drop_deterministic`, `step_deterministic`, `run_same_seed`,
+`run_same_seed_state`, `run_step_comm`, `run_add`, `time_travel_replay`,
+`time_travel_first_step`, `deliver_after_send`, `same_seed_same_drop`.
+The constants in `lockstep_vector_*` are mirrored by the Go test
+`cluster/internal/node/lockstep_vectors_test.go` (RNG stream, link delay/drop
+and deterministic step), so a change on either side breaks CI.
+
+Linear effect handle: `EffectHandle.lean` defines the handle operations behind
+`src/wb/effect_handle.hpp` (`consume`, `suspend`, `fork`, `rollback`,
+`capture`, `restore`) and proves their EFF-1..6 correspondence:
+`handle_eff1_consume_some`/`none`, `handle_eff5_index_fresh`,
+`handle_eff2_suspend_resume`, `handle_eff3_rollback_tbl`/`len`/`no_leak`,
+`handle_eff4_fork_twins`/`branch_table`, `handle_eff5_linear_step`,
+`handle_eff5_rollback_discards`, `handle_eff6_restore_capture`/`capture_restore`
+and `handle_stepO_agree`.
+
+eBPFOS component contracts: `Ebpfos.lean` models a scope state (in-scope +
+installed), install/rollback, and the visible clock/RNG/sleep surfaces. It
+proves `install_idempotent`, `rollback_active_false`,
+`clock_installed_is_virtual`, `rng_installed_is_virtual`,
+`sleep_installed_advances`, `sleepAbs_installed_reaches`,
+`rollback_visible_equivalence`, `rollback_after_install_equivalence`,
+`outside_scope_native`, and shows the eBPFOS clock/RNG reuse the kernel
+contracts directly (`ebpfos_clock_contract`, `ebpfos_rng_contract`,
+`ebpfos_same_clock_and_rng_contracts`); sleep is the kernel `VOp.sleepRel`
+(`ebpfos_sleep_matches_kernel_op`).
+
 Clock/timer extension: `Clock.lean` adds `VOp` (tick, clock.jump, net.delay,
 relative/absolute sleep-skip), `dueStep` and `windowActive`.
 `VOp.apply_mono`/`runOps_mono`, `clockJump_advances`, `netDelay_advances`,

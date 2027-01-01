@@ -1,5 +1,7 @@
 // cmd_oracle.cpp — `wb oracle` (fault plan + invariant oracle) and `wb scan`.
 #include "commands.hpp"
+#include "effect_handle.hpp"
+#include "effect_seed.hpp"
 #include "paths.hpp"
 #include "seed.hpp"
 #include "util.hpp"
@@ -111,6 +113,9 @@ int cmd_oracle(std::vector<std::string> args) {
         seedobj.seed = seed_n;
         seedobj.save(sf);
     }
+    EffectHandle oracle_effects = EffectHandle::create(seed_effect_table(seedobj));
+    oracle_effects = EffectHandle::suspend(std::move(oracle_effects));
+    (void)oracle_effects.next_index();
     if (!args_s.empty()) extra_args = split_ws(args_s);
     std::string tr = join_path(outdir, "oracle.trace");
     std::vector<std::string> argv = {tracesample_bin(), "--trace", tr, "--seedfile", sf,

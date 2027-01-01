@@ -17,7 +17,7 @@ spec:
            selector: {labelSelectors: {app: web-show}}, volumePath: /var/run/data}
   workload:
     image: wb-runner:dev
-    command: ["./harness/bin/target", "transact", "data.bin", "5"]
+    command: ["/opt/wb/harness/bin/target", "transact", "data.bin", "5"]
   repeat: 2
 status:
   phase: Succeeded

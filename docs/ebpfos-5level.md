@@ -71,3 +71,14 @@ EBPFOS_KERNEL_ARGS=no5lvl python3 vmwrap.py --bundle $BUNDLE vm --current-cli --
 
 Files from the investigation: `handoffs/detsim/FIX/repro/` (minimal component + wrapper),
 `handoffs/detsim/FIX/results/` (Oops serial, apache/redis results on both arms).
+
+## Reproduce from this repo
+
+`kernel/ebpfos/verify.sh` is the reproducible entry point: it fetches the pinned eBPFOS CLI
+(`eunomia-bpf/ebpfos` @ `7059abd`), downloads the public v0.1.0 release bundle (1.6 GB,
+sha256-checked in `kernel/ebpfos/expected/bundle.sha256`), builds the minimal
+`function:select_task_rq_fair` component, and checks the expected Oops (`copy_table+0x8f`)
+and the `no5lvl` publish rc 0. `verify.sh --with-patched-kernel` additionally fetches
+`eunomia-bpf/ebpfos-linux` @ `342807e`, applies `kernel/ebpfos/ptview-5level.patch`, builds
+a 5-level kernel with `LLVM=-18` and checks that it publishes with `max_arch_pfn =
+0x10000000000`. Requirements and file map: `kernel/ebpfos/README.md`.

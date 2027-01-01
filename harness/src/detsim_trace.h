@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "../../seed/seed_core.h"
+#include "../../shared/effect_core.h"
 
 typedef struct {
     char op[40];
@@ -46,6 +47,7 @@ typedef struct dt_trace {
     unsigned long long rng;
     unsigned long long plan_hash;
     dt_seed *seedp;
+    eh_handle effects;
 } dt_trace;
 
 static unsigned long long dt_fnv(unsigned long long h, const void *p, size_t n) {
@@ -253,6 +255,7 @@ static dt_trace *dt_open(const char *path, unsigned long long seed) {
     sd->hash = dt_seed_hash(sd);
     t->plan_hash = sd->hash;
     free(sd);
+    t->effects = eh_create();
     t->f = fopen(path, "w");
     if (t->f) fprintf(t->f, "# detsim-trace v1 seed=%llu plan=%016llx lane=inproc\n", seed, t->plan_hash);
     return t;
@@ -268,6 +271,7 @@ static dt_trace *dt_open_seed(const char *path, const char *seed_path) {
     t->rng = sd->seed ? sd->seed : 0x9e3779b97f4a7c15ULL;
     t->seedp = sd;
     t->plan_hash = sd->hash;
+    t->effects = eh_create();
     t->f = fopen(path, "w");
     if (t->f) fprintf(t->f, "# detsim-trace v1 seed=%llu plan=%016llx lane=inproc\n", sd->seed, sd->hash);
     return t;
@@ -283,6 +287,10 @@ static const dt_sev *dt_seed_take(dt_trace *t, const char *op) {
         dt_sev *e = &sd->ev[i];
         if (e->used || strcmp(e->op, op)) continue;
         e->used = 1;
+        if (!strncmp(op, "effect.", 7)) {
+            unsigned long long answer = e->value[0] ? strtoull(e->value, NULL, 0) : 0ULL;
+            t->effects = eh_consume(t->effects, answer);
+        }
         if (t->f) {
             char lb[160];
             dt_sev_line(e, lb, sizeof lb);
@@ -320,6 +328,7 @@ static void dt_close(dt_trace *t) {
         fprintf(t->f, "# hash=%016llx events=%llu exit=0\n", t->hash, t->events);
         fclose(t->f);
     }
+    t->effects = eh_suspend(t->effects);
     if (t->seedp) free(t->seedp);
     free(t);
 }

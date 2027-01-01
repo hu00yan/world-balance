@@ -6,6 +6,9 @@ import OracleCore
 import Clock
 import Rand
 import Sched
+import Ebpfos
+import EffectHandle
+import Lockstep
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -88,3 +91,56 @@ import Sched
 #print axioms DetsimClock.ttl_dueStep_600
 #print axioms DetsimClock.windowActive_iff
 #print axioms DetsimClock.TimerBefore_total
+
+-- eBPFOS component contracts (Ebpfos.lean)
+#print axioms DetsimEbpfos.install_idempotent
+#print axioms DetsimEbpfos.rollback_active_false
+#print axioms DetsimEbpfos.clock_installed_is_virtual
+#print axioms DetsimEbpfos.clock_not_installed_is_real
+#print axioms DetsimEbpfos.rng_installed_is_virtual
+#print axioms DetsimEbpfos.rng_not_installed_is_real
+#print axioms DetsimEbpfos.sleep_installed_returns_zero
+#print axioms DetsimEbpfos.sleep_installed_advances
+#print axioms DetsimEbpfos.sleepAbs_installed_reaches
+#print axioms DetsimEbpfos.rollback_visible_equivalence
+#print axioms DetsimEbpfos.rollback_after_install_equivalence
+#print axioms DetsimEbpfos.outside_scope_native
+#print axioms DetsimEbpfos.ebpfos_clock_contract
+#print axioms DetsimEbpfos.ebpfos_rng_contract
+#print axioms DetsimEbpfos.ebpfos_sleep_matches_kernel_op
+#print axioms DetsimEbpfos.ebpfos_same_clock_and_rng_contracts
+
+-- linear effect handle API (EffectHandle.lean)
+#print axioms Detsim.handle_eff1_consume_some
+#print axioms Detsim.handle_eff1_consume_none
+#print axioms Detsim.handle_eff5_index_fresh
+#print axioms Detsim.handle_eff2_suspend_resume
+#print axioms Detsim.handle_eff3_rollback_tbl
+#print axioms Detsim.handle_eff3_rollback_len
+#print axioms Detsim.handle_eff3_rollback_no_leak
+#print axioms Detsim.handle_eff4_fork_twins
+#print axioms Detsim.handle_eff4_branch_table
+#print axioms Detsim.handle_eff5_linear_step
+#print axioms Detsim.handle_eff5_rollback_discards
+#print axioms Detsim.handle_eff6_restore_capture
+#print axioms Detsim.handle_eff6_capture_restore
+#print axioms Detsim.handle_stepO_agree
+#print axioms Detsim.handle_contracts
+
+-- multi-node lockstep / time travel (Lockstep.lean)
+#print axioms DetsimLockstep.node_random_deterministic
+#print axioms DetsimLockstep.link_delay_deterministic
+#print axioms DetsimLockstep.link_drop_deterministic
+#print axioms DetsimLockstep.step_deterministic
+#print axioms DetsimLockstep.run_same_seed
+#print axioms DetsimLockstep.run_same_seed_state
+#print axioms DetsimLockstep.run_step_comm
+#print axioms DetsimLockstep.run_add
+#print axioms DetsimLockstep.time_travel_replay
+#print axioms DetsimLockstep.time_travel_first_step
+#print axioms DetsimLockstep.deliver_after_send
+#print axioms DetsimLockstep.same_seed_same_drop
+
+#print axioms DetsimLockstep.lockstep_vector_rng0
+#print axioms DetsimLockstep.lockstep_vector_delay0
+#print axioms DetsimLockstep.lockstep_vector_drop1
