@@ -7,6 +7,7 @@ import Clock
 import Rand
 import Sched
 import Ebpfos
+import EffectHandle
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -107,3 +108,20 @@ import Ebpfos
 #print axioms DetsimEbpfos.ebpfos_rng_contract
 #print axioms DetsimEbpfos.ebpfos_sleep_matches_kernel_op
 #print axioms DetsimEbpfos.ebpfos_same_clock_and_rng_contracts
+
+-- linear effect handle API (EffectHandle.lean)
+#print axioms Detsim.handle_eff1_consume_some
+#print axioms Detsim.handle_eff1_consume_none
+#print axioms Detsim.handle_eff5_index_fresh
+#print axioms Detsim.handle_eff2_suspend_resume
+#print axioms Detsim.handle_eff3_rollback_tbl
+#print axioms Detsim.handle_eff3_rollback_len
+#print axioms Detsim.handle_eff3_rollback_no_leak
+#print axioms Detsim.handle_eff4_fork_twins
+#print axioms Detsim.handle_eff4_branch_table
+#print axioms Detsim.handle_eff5_linear_step
+#print axioms Detsim.handle_eff5_rollback_discards
+#print axioms Detsim.handle_eff6_restore_capture
+#print axioms Detsim.handle_eff6_capture_restore
+#print axioms Detsim.handle_stepO_agree
+#print axioms Detsim.handle_contracts

@@ -8,11 +8,14 @@ ORACLE_HDRS := oracle/src/inv.hpp oracle/src/inv.cpp
 MUTANTS := 0 1 2 3 4
 ORACLE_BINS := oracle/bin/logq $(addprefix oracle/bin/kvd2i_m,$(MUTANTS))
 
-.PHONY: all wb aux harness oracle covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel cluster-raft-build cluster-raft-verify
+.PHONY: all wb aux harness oracle linear-effect-test covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel cluster-raft-build cluster-raft-verify
 all: wb harness oracle covloop
 
 wb: $(WB_SRCS) $(WB_HDRS)
 	$(FTLC) $(CXXFLAGS) -o wb $(WB_SRCS)
+
+linear-effect-test:
+	FTLC=$(FTLC) bash tests/linear_effect_test.sh
 
 harness:
 	$(MAKE) -C harness -j4 FTLC=$(FTLC) all

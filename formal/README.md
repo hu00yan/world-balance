@@ -169,6 +169,15 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Linear effect handle: `EffectHandle.lean` defines the handle operations behind
+`src/wb/effect_handle.hpp` (`consume`, `suspend`, `fork`, `rollback`,
+`capture`, `restore`) and proves their EFF-1..6 correspondence:
+`handle_eff1_consume_some`/`none`, `handle_eff5_index_fresh`,
+`handle_eff2_suspend_resume`, `handle_eff3_rollback_tbl`/`len`/`no_leak`,
+`handle_eff4_fork_twins`/`branch_table`, `handle_eff5_linear_step`,
+`handle_eff5_rollback_discards`, `handle_eff6_restore_capture`/`capture_restore`
+and `handle_stepO_agree`.
+
 eBPFOS component contracts: `Ebpfos.lean` models a scope state (in-scope +
 installed), install/rollback, and the visible clock/RNG/sleep surfaces. It
 proves `install_idempotent`, `rollback_active_false`,
