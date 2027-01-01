@@ -791,14 +791,6 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
         else
             det_cat(ps->detail, sizeof ps->detail, "clk=opaque res=%s", det_ptrword(a[1]));
         break;
-    case 203 /* sched_setaffinity */:
-    case 204 /* sched_getaffinity */: {
-        long long pv = (long long)a[0];
-        ds_proc *cp = S ? proc_find(S, (pid_t)a[0]) : NULL;
-        if (cp && cp->ord) pv = cp->ord;
-        det_cat(ps->detail, sizeof ps->detail, "pid=%lld len=%llu mask=%s", pv, a[1], det_ptrword(a[2]));
-        break;
-    }
     case DS_NR_gettimeofday:
         det_cat(ps->detail, sizeof ps->detail, "tv=%s tz=%s", det_ptrword(a[0]), det_ptrword(a[1]));
         break;
