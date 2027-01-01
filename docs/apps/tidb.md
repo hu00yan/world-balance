@@ -218,3 +218,24 @@ hashed for generic syscalls) is therefore not closed for this syscall, and the G
 runtime thread interleaving (gap 1) remains. `--sched` was not retried on this suite
 (previous attempt did 250k events in 100 s without finishing). The native 3-node
 cluster and lockstep results above were not re-run.
+
+### Follow-up fix: sched_getaffinity pid/pointer normalization
+
+The first diff above (host PID + low heap pointer in `sched_getaffinity`) was fixed in
+a follow-up tracer patch: for syscalls 203/204 the pid argument is mapped through the
+tracee ordinal table and the mask pointer is normalized to `ptr`. Rebuild and rerun:
+
+```text
+rep1   exit=0   events=18702  hash=96aabc5a1637d55d   (139 PASS, 0 FAIL)
+rep2   exit=0   events=18975  hash=3a6900ab6af1adf0   (139 PASS, 0 FAIL)
+DIVERGE event index 206
+  A: 206|1|clone3|a0=ptr a1=58 a2=ptr|1000001
+  B: 206|1|clone3|a0=ptr a1=58 a2=ptr|2
+MISMATCH divergent_events=18740
+RESULT: DIVERGED
+```
+
+The first divergence moved from event 39 to event 206: Go runtime thread creation
+(`clone3` return TID) ordering still differs between runs (gap 1). The suite still
+passes 139/139 in both reps.
+

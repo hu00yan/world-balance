@@ -857,6 +857,15 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
     case DS_NR_epoll_wait: case DS_NR_epoll_pwait:
         det_cat(ps->detail, sizeof ps->detail, "epfd=%lld maxevents=%lld timeout=%lld", (long long)a[0], (long long)a[2], (long long)a[3]);
         break;
+    case 203: case 204: { /* sched_setaffinity / sched_getaffinity */
+        unsigned long long v = a[0];
+        if (v) {
+            ds_proc *cp = proc_find(S, (pid_t)v);
+            if (cp && cp->ord) v = (unsigned long long)cp->ord;
+        }
+        det_cat(ps->detail, sizeof ps->detail, "pid=%llu size=%llu mask=%s", v, a[1], det_ptrword(a[2]));
+        break;
+    }
     case DS_NR_exit: case DS_NR_exit_group:
         det_cat(ps->detail, sizeof ps->detail, "status=%llu", a[0]);
         break;
