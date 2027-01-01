@@ -197,3 +197,29 @@ when no tracee is ready; between Go runtime threads that issue short non-blockin
 The divergence index moves between runs (7 … ~1650) while the workload output is
 identical. Named limitation; closing it needs a deterministic kernel-completion/readiness
 order model.
+
+## Round 3 — deterministic readiness order (2027-01-02)
+
+Same three serial-lane rules as the CoreDNS round 3 (`harness/src/detsim_ptrace.c`):
+
+1. **Non-blocking syscalls are never parked** (`epoll_wait`/`epoll_pwait` timeout 0,
+   `poll`/`ppoll` timeout 0, `WNOHANG` waits, I/O on `O_NONBLOCK` or regular-file fds run
+   to completion as one synchronous event).
+2. **Kernel completions are serviced in submit order** — only the parked tracee with the
+   smallest syscall sequence number is waited for (tie-break: tracee ordinal).
+3. **Expired virtual timeouts are serviced first** (suppressed `SIGURG`, `-EINTR` → 0),
+   and tracees killed at `exit_group` are reaped by the tracer so no dead thread group
+   keeps the oldest sequence number.
+
+Re-run on main `049f7dc` + these fixes (`GOMAXPROCS=1 GOGC=off GODEBUG=asyncpreemptoff=1
+--sched --seed 7 --repeat 3`, plus a second invocation; seed-8 run and both fault runs
+with `--repeat 2`):
+
+| run | result | hash |
+|---|---|---|
+| normal put/get/watch (all ops ok, exit 0) | **MATCH** across 3 reps and across a second invocation: events=3408 | `311b05ddd00f4f97` |
+| seed 8 normal | **MATCH**, events=3440 | `4c98f1da0dceec9d` |
+| WAL EIO fault (`disk.errno at=1104 count=1 errno=5 ops=3`) | **MATCH**, exit 3 (`READY status=-1`, fatal `file sync error` log) | `7dca02be13491c75` (events=9128) |
+
+`harness/tests/sanity.sh`: 25 passed, 0 failed. Pins hold for a fixed commit + toolchain;
+a tracer change re-mints them.
