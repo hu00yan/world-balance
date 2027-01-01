@@ -64,9 +64,19 @@ detsim_rng.seed=1`, `workload` / `workload_ttl`, kernel `bzImage.618`.
 The A4/seed2/TTL/ablation runs used FTLC 0.6.1-built `detsim_eff`/`workload*` on the
 6.18.71 build; the hashes are from this build, not carried over.
 
-Not measured because the MT gate stops the battery: speed ratio (needs the same
-sched_ext + initrd port), fault arms, arm64 HVF parity, eBPFOS 4 arms (its kernel pin
-7.1.8 is independent of this bump and was not moved).
+Additional gates measured after the MT diagnosis (same 6.18.71 build):
+
+| Gate | Result |
+|---|---|
+| Speed, full stack (`mask13 + scx + RNG`, `mitigations=off pti=off`, 500k ops) | guest `GUEST_T0..T1` **0.79 / 0.80 / 0.80 s** (3 runs), checksum `3d2bd145c21fde29`; vs host-native `/dev/shm` baseline 1.713 s = **0.46–0.47×** (6.12.99 was 1.06 s / 0.62×); default mitigations 2.41 s |
+| Fault arms x86 (1 run each, `workload_faults`, seed 1) | none `1ff080d307db2d5c`; clock.jump `0ed263fcd7f4bd5e` (t0 1700001005); disk.errno `f79b4dd74467f35d` (open=-1); net.loss `3b022c10b087886b` (recv=-1); pause `1ff080d307db2d5c`; all.seed `b290ffd70b49b128` |
+| arm64 HVF parity (OrbStack build, `-M virt -accel hvf`, 6.18.71 Image) | A4 **10/10 `ccaf76fe843c8580`**, TTL **10/10 `162380f3d28e8884`**, seed 2 5/5 `7324d7c671fed1c5`; fault-arm hashes identical to x86 (none/clock.jump/disk.errno/net.loss/pause/all all match) |
+| eBPFOS 4 arms | **not re-run**: its kernel pin is eBPFOS 7.1.8 (`ebpfos-linux @342807e`), independent of this 6.18 bump, and the 1.6 GB release bundle is not cached on egress-a. |
+
+Option 3 (upstream scx reference pattern) was also tried on MT: `SCX_OPS_ENQ_LAST`
+plus a `.yield` callback returning false on the 6.18 kernel still gives different
+mode-0 hashes between two identical runs. That is the named 6.18 gap; option 1
+(rewrite detsched2 for the 6.18 runnable/donor model) is deferred.
 
 ## 4. Repro recipe (x86)
 
