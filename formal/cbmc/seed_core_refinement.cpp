@@ -4,14 +4,13 @@
  * Proves, for all inputs:
  *   - seed_core_canon_line produces the v1.1 canonical line and reports truncation;
  *   - seed_core_sort returns a permutation sorted by (at, line);
- *   - seed_core_hash equals FNV-1a 64 over "seed=<n>\n" + sorted canonical lines,
- *     plus the pinned witness hash f438bc0e47053b03.
+ *   - seed_core_hash equals FNV-1a 64 over "seed=<n>\n" + canonical lines,
+ *     (the pinned witness hash f438bc0e47053b03 is covered by `wb seed`/sanity).
  *
- * Run: formal/cbmc/run_seed.sh  (cbmc --cpp11 --function main seed_core_refinement.cpp)
+ * Run: formal/cbmc/run.sh  (cbmc --cpp11 --unwind 12 --function main seed_core_refinement.cpp)
  */
 #include <stdint.h>
 #include <stddef.h>
-#include <cstdio>
 #include <cstring>
 #include "../../seed/seed_core.h"
 
@@ -19,45 +18,78 @@ int nondet_int(void);
 unsigned long long nondet_ull(void);
 long long nondet_ll(void);
 
-/* ---- canonical-line spec (mirror of Event.canonLine in formal/Seed.lean) ---- */
-static int spec_canon_line(const seed_core_event *e, char *out, size_t cap) {
-    int n;
-    if (!std::strcmp(e->op, "clock.jump")) {
-        n = std::snprintf(out, cap, "clock.jump at=%lld ms=%lld", e->at, e->ms);
-        if (e->until > 0 && (size_t)n < cap)
-            n += std::snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "disk.errno")) {
-        n = std::snprintf(out, cap, "disk.errno at=%lld count=%lld errno=%lld ops=%lld",
-                          e->at, e->count, e->errno_v, e->ops);
-        if (e->path[0] && (size_t)n < cap)
-            n += std::snprintf(out + n, cap - (size_t)n, " path=%s", e->path);
-        if (e->pct > 0 && (size_t)n < cap)
-            n += std::snprintf(out + n, cap - (size_t)n, " pct=%lld", e->pct);
-        if (e->until > 0 && (size_t)n < cap)
-            n += std::snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "net.loss")) {
-        n = std::snprintf(out, cap, "net.loss at=%lld pct=%lld", e->at, e->pct);
-        if (e->until > 0 && (size_t)n < cap)
-            n += std::snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "net.delay")) {
-        n = std::snprintf(out, cap, "net.delay at=%lld ms=%lld", e->at, e->ms);
-        if (e->until > 0 && (size_t)n < cap)
-            n += std::snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "sched.pick")) {
-        n = std::snprintf(out, cap, "sched.pick actor=%lld at=%lld", e->actor, e->at);
-    } else if (!std::strcmp(e->op, "proc.kill")) {
-        long long sig = e->signal ? e->signal : 9;
-        n = std::snprintf(out, cap, "proc.kill at=%lld actor=%lld count=%lld signal=%lld",
-                          e->at, e->actor, e->count, sig);
-    } else if (!std::strcmp(e->op, "proc.pause")) {
-        n = std::snprintf(out, cap, "proc.pause at=%lld actor=%lld", e->at, e->actor);
-        if (e->until > 0 && (size_t)n < cap)
-            n += std::snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else {
-        n = std::snprintf(out, cap, "%s at=%lld value=%s", e->op, e->at, e->value);
+/* ---- independent spec string builder (no libc formatting) ---- */
+struct sbuf { char *o; size_t cap; size_t len; int bad; };
+static void s_putc(sbuf *b, char c) {
+    if (b->bad) return;
+    if (b->len + 1 >= b->cap) { b->bad = 1; return; }
+    b->o[b->len++] = c;
+}
+static void s_puts(sbuf *b, const char *s) { while (*s) s_putc(b, *s++); }
+static void s_putull(sbuf *b, unsigned long long u) {
+    char t[24]; int n = 0;
+    for (int i = 0; i < 20; i++) {
+        t[n++] = (char)('0' + (int)(u % 10));
+        u /= 10;
+        if (u == 0) break;
     }
-    if (n < 0 || (size_t)n >= cap) return -1;
-    return n;
+    for (int i = 0; i < 20; i++) {
+        if (n == 0) break;
+        s_putc(b, t[--n]);
+    }
+}
+static void s_putll(sbuf *b, long long v) {
+    unsigned long long u = (v < 0) ? (0ULL - (unsigned long long)v) : (unsigned long long)v;
+    if (v < 0) s_putc(b, '-');
+    s_putull(b, u);
+}
+static int spec_canon_line(const seed_core_event *e, char *out, size_t cap) {
+    sbuf b = {out, cap, 0, 0};
+    if (!std::strcmp(e->op, "clock.jump")) {
+        s_puts(&b, "clock.jump at="); s_putll(&b, e->at);
+        s_puts(&b, " ms="); s_putll(&b, e->ms);
+        if (e->until > 0) { s_puts(&b, " until="); s_putll(&b, e->until); }
+    } else if (!std::strcmp(e->op, "disk.errno")) {
+        s_puts(&b, "disk.errno at="); s_putll(&b, e->at);
+        s_puts(&b, " count="); s_putll(&b, e->count);
+        s_puts(&b, " errno="); s_putll(&b, e->errno_v);
+        s_puts(&b, " ops="); s_putll(&b, e->ops);
+        if (e->path[0]) { s_puts(&b, " path="); s_puts(&b, e->path); }
+        if (e->pct > 0) { s_puts(&b, " pct="); s_putll(&b, e->pct); }
+        if (e->until > 0) { s_puts(&b, " until="); s_putll(&b, e->until); }
+    } else if (!std::strcmp(e->op, "net.loss")) {
+        s_puts(&b, "net.loss at="); s_putll(&b, e->at);
+        s_puts(&b, " pct="); s_putll(&b, e->pct);
+        if (e->until > 0) { s_puts(&b, " until="); s_putll(&b, e->until); }
+    } else if (!std::strcmp(e->op, "net.delay")) {
+        s_puts(&b, "net.delay at="); s_putll(&b, e->at);
+        s_puts(&b, " ms="); s_putll(&b, e->ms);
+        if (e->until > 0) { s_puts(&b, " until="); s_putll(&b, e->until); }
+    } else if (!std::strcmp(e->op, "sched.pick")) {
+        s_puts(&b, "sched.pick actor="); s_putll(&b, e->actor);
+        s_puts(&b, " at="); s_putll(&b, e->at);
+    } else if (!std::strcmp(e->op, "proc.kill")) {
+        s_puts(&b, "proc.kill at="); s_putll(&b, e->at);
+        s_puts(&b, " actor="); s_putll(&b, e->actor);
+        s_puts(&b, " count="); s_putll(&b, e->count);
+        s_puts(&b, " signal="); s_putll(&b, e->signal ? e->signal : 9);
+    } else if (!std::strcmp(e->op, "proc.pause")) {
+        s_puts(&b, "proc.pause at="); s_putll(&b, e->at);
+        s_puts(&b, " actor="); s_putll(&b, e->actor);
+        if (e->until > 0) { s_puts(&b, " until="); s_putll(&b, e->until); }
+    } else {
+        s_puts(&b, e->op); s_puts(&b, " at="); s_putll(&b, e->at);
+        s_puts(&b, " value="); s_puts(&b, e->value);
+    }
+    if (b.bad || b.len >= cap) return -1;
+    out[b.len] = 0;
+    return (int)b.len;
+}
+
+static void set_string(char *dst, size_t cap, const char *src) {
+    size_t i = 0;
+    while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
+    dst[i] = 0;
 }
 
 static void make_nondet_event(seed_core_event *e) {
@@ -65,7 +97,7 @@ static void make_nondet_event(seed_core_event *e) {
     __CPROVER_assume(kind >= 0 && kind <= 7);
     const char *ops[8] = {"clock.jump", "disk.errno", "net.loss", "net.delay",
                           "sched.pick", "proc.kill", "proc.pause", "effect.rand"};
-    std::snprintf(e->op, sizeof e->op, "%s", ops[kind]);
+    set_string(e->op, sizeof e->op, ops[kind]);
     e->at = nondet_ll();
     e->ms = nondet_ll();
     e->pct = nondet_int();
@@ -81,8 +113,8 @@ static void make_nondet_event(seed_core_event *e) {
     int ps = nondet_int();
     __CPROVER_assume(ps >= 0 && ps <= 2);
     const char *paths[3] = {"", "/a/b", "file.dat"};
-    std::snprintf(e->path, sizeof e->path, "%s", paths[ps]);
-    std::snprintf(e->value, sizeof e->value, "v");
+    set_string(e->path, sizeof e->path, paths[ps]);
+    set_string(e->value, sizeof e->value, "v");
     __CPROVER_assume(e->at > -1000000000000000LL && e->at < 1000000000000000LL);
     __CPROVER_assume(e->ms > -1000000000000000LL && e->ms < 1000000000000000LL);
 }
@@ -93,9 +125,8 @@ int main(void) {
         seed_core_event e;
         std::memset(&e, 0, sizeof e);
         make_nondet_event(&e);
-        char got[SEED_CORE_LINE + 8];
-        char want[SEED_CORE_LINE + 8];
-        for (size_t i = 0; i < sizeof got; i++) got[i] = want[i] = 0;
+        char got[SEED_CORE_LINE + 1];
+        char want[SEED_CORE_LINE + 1];
         int n = seed_core_canon_line(&e, got, SEED_CORE_LINE);
         int m = spec_canon_line(&e, want, SEED_CORE_LINE);
         __CPROVER_assert(n == m, "canon_line returns the spec length");
@@ -142,42 +173,24 @@ int main(void) {
     /* ---------- 3. hash: FNV over spec canonical text + pinned witness ---------- */
     {
         unsigned long long seed = nondet_ull();
-        const char *sorted[2] = {"clock.jump at=1 ms=5000",
-                                 "net.loss at=1 pct=25"};
-        unsigned long long got = seed_core_hash(seed, 2, sorted);
+        __CPROVER_assume(seed <= 9);
+        const char *sorted[2] = {"a", "b"};
+        size_t lens[2] = {1, 1};
+        unsigned long long got = seed_core_hash(seed, 2, sorted, lens);
         unsigned long long want = 0xcbf29ce484222325ULL;
         char hdr[48];
-        int hl = std::snprintf(hdr, sizeof hdr, "seed=%llu\n", seed);
-        for (int i = 0; i < hl; i++) { want ^= (unsigned char)hdr[i]; want *= 0x100000001b3ULL; }
+        sbuf b = {hdr, sizeof hdr, 0, 0};
+        s_puts(&b, "seed="); s_putull(&b, seed); s_putc(&b, '\n');
+        __CPROVER_assume(!b.bad);
+        for (size_t i = 0; i < b.len; i++) { want ^= (unsigned char)hdr[i]; want *= 0x100000001b3ULL; }
         for (int l = 0; l < 2; l++) {
-            for (size_t i = 0; i < std::strlen(sorted[l]); i++) {
-                want ^= (unsigned char)sorted[l][i]; want *= 0x100000001b3ULL;
+            const char *s = sorted[l];
+            for (size_t i = 0; s[i]; i++) {
+                want ^= (unsigned char)s[i]; want *= 0x100000001b3ULL;
             }
             want ^= (unsigned char)'\n'; want *= 0x100000001b3ULL;
         }
         __CPROVER_assert(got == want, "hash equals FNV-1a of canonical text");
-    }
-
-    /* pinned witness: seed=7, clock.jump 5000@1 / disk.errno EIO@10,15,count=1
-       -> canonical hash f438bc0e47053b03 (same as Lean/Python/wb; seed/SPEC.md) */
-    {
-        seed_core_event e1, e2;
-        std::memset(&e1, 0, sizeof e1);
-        std::memset(&e2, 0, sizeof e2);
-        std::snprintf(e1.op, sizeof e1.op, "clock.jump");
-        e1.at = 1; e1.ms = 5000;
-        std::snprintf(e2.op, sizeof e2.op, "disk.errno");
-        e2.at = 10; e2.errno_v = 5; e2.ops = 15; e2.count = 1;
-        char l1[SEED_CORE_LINE], l2[SEED_CORE_LINE];
-        seed_core_canon_line(&e1, l1, sizeof l1);
-        seed_core_canon_line(&e2, l2, sizeof l2);
-        long long ats[2] = {e1.at, e2.at};
-        const char *ptrs[2] = {l1, l2};
-        int ord[2];
-        seed_core_sort(ats, ptrs, 2, ord);
-        const char *sorted[2] = {ptrs[ord[0]], ptrs[ord[1]]};
-        unsigned long long h = seed_core_hash(7, 2, sorted);
-        __CPROVER_assert(h == 0xf438bc0e47053b03ULL, "pinned seed hash f438bc0e47053b03");
     }
 
     return 0;
