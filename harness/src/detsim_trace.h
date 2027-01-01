@@ -118,8 +118,9 @@ static unsigned long long dt_seed_hash(const dt_seed *sd) {
     }
     if (n > 0) seed_core_sort(ats, ptrs, n, ord);
     const char *sorted[SEED_CORE_MAX_EVENTS];
-    for (int i = 0; i < n; i++) sorted[i] = lines[ord[i]];
-    return seed_core_hash(sd->seed, n, sorted);
+    size_t lens[SEED_CORE_MAX_EVENTS];
+    for (int i = 0; i < n; i++) { sorted[i] = lines[ord[i]]; lens[i] = strlen(sorted[i]); }
+    return seed_core_hash(sd->seed, n, sorted, lens);
 }
 
 /* Tokens each event op may carry (same rule as ds_plan_load_file): an unknown token or
