@@ -25,7 +25,7 @@ means not implemented on that side.
 | QEMU TCG + `-icount` virtual time | lane B, measured 1.7× | — | **missing** (HVF has no icount) |
 | QEMU record/replay + `savevm/loadvm` | patched QEMU 8.2.2, H_record==H0==H1==H2 | — | **missing** |
 | eBPFOS 7.1.8 kernel components | clock + vvar `clock_mode=0` component, scope publish/rollback (detsim G) | — (x86-64 only image) | **missing** |
-| speed vs native | 0.62× full stack / 0.39× light, KVM + `mitigations=off` | not measured | **missing measurement** |
+| speed vs native | 0.62× full stack / 0.39× light, KVM + `mitigations=off` | **0.61× full stack / 0.66× light** (combined clock+gtod+getrandom op, medians of 3: full 691.9 ns, light 752.7 ns, host 1138.4 ns; per-op full/host: clock 0.69×, gtod 0.72×, getrandom 0.50×); QEMU HVF 6.12.99 `-smp 1`; host baseline = OrbStack Ubuntu 7.2.12 arm64 (no `/dev/kvm`; HVF is the only accelerator) | measured, no slowdown |
 | formal (Lean effect model, seed/hash C=Python) | present | inherited from `main` (arch-independent) | = |
 | harness (ptrace/seccomp, oracle, covloop, `wb`) | present | inherited from `main` | = |
 | SMP record/replay | unsolved (APIC IRQ mismatch) | — | both open |
@@ -104,7 +104,7 @@ two files for this run.
 
    | arm | runs | distinct | result |
    |---|---:|---:|---|
-   | mode 2 (seeded buckets), seed 1 | 100 | 1 (`0b7b1e31c631ef1f`, oh `37788dc3beda20f5`) | PASS |
+   | mode 2 (seeded buckets), seed 1 | 100 | 1 (`e26f6da95af64123` post-TMR-1, oh `37788dc3beda20f5`) | PASS; x86 TMR-1 rerun 5/5 identical (`e26f6da95af64123` / oh `37788dc3beda20f5`) |
    | mode 2, seed 2 / 3 / 4 | 8 each | 1 each | PASS, all differ |
    | mode 0 (plain FIFO) | 8 | 1 (`8c9411e08cd7d5e3`) | PASS |
    | CFS (`scx=0`) | 12 | 5 digests | nondeterministic |
@@ -121,6 +121,17 @@ two files for this run.
 4. Initramfs `init` picks `/workload` or `/workload_mt` from `ds.wl=`, and only
    wraps `scxrun` in `taskset -c 1-3` when a second CPU exists (so `-smp 1` works
    with the new scheduler too).
+
+## x86 MT after TMR-1 (2027-01-01)
+
+Re-ran the x86 A4 KVM MT lane (`bzImage.rng2`, `detsched2` mode 2, `-smp 4`,
+seed 1) with the current shared `workload_mt.c` (portable: arm64 uses
+`times(2)` via `__arm64_sys_times`, x86 uses `time(2)` with `SYS_time 201`).
+5/5 runs: `TRACE n=168 hash=e26f6da95af64123 oh=37788dc3beda20f5
+ord=ADAAAAAACAADBBABAAAADAAAABACADBA m=64 f=32 acc=577 rh=804094be386dd218`
+— identical to the arm64 post-TMR-1 100/100 result. The shared sources are in
+`kernel/a4/src/{detsched2.bpf.c,workload_mt.c}` and
+`kernel/arm64/src/{detsched2.bpf.c,workload_mt.c}`. Raw: `kernel/arm64/results/out2_mt_x86_tmr1.txt`.
 
 ## Full-trace cross-arch parity (same source, x86 + arm64)
 
@@ -175,6 +186,47 @@ seed. Raw runs: `kernel/arm64/results/parity_{x86,arm64}_runs.txt`.
 - Any syscall not hooked by both routes (timerfd/POSIX timers, per-CPU/compat
   paths, filesystem/stat/pid outputs, address-space layout) is outside the
   cross-arch trace-equality claim.
+
+## N-14 closure: arm64 probe + speed + surface matrix (2027-01-01)
+
+**All-surface probe** (`kernel/arm64/src/probe_arm64.c`, FTLC, full stack
+mask 13 + scx 1 + kernel RNG seed 1): `PROBE_SUMMARY fails=0 hash=6953b630f28f126b`
+— 11/11 PASS:
+
+| surface | measured (arm64 full stack) |
+|---|---|
+| `clock_gettime` MONOTONIC / REALTIME / BOOTTIME / MONOTONIC_RAW | `1700001000.000/001/002/003` (all virtual, monotone) |
+| `gettimeofday` | `1700001000.004000` |
+| `times(2)` (fmod_ret `__arm64_sys_times`) | returns `1700001000` |
+| `getrandom` lengths 1,7,8,15,16,33 | exact requested lengths |
+| `getentropy(16)` | PASS |
+| `nanosleep` relative 250 ms | clock advanced 0.005 → 0.256 (+251 ms) |
+| `clock_nanosleep` relative 100 ms | PASS (advanced) |
+| `clock_nanosleep` TIMER_ABSTIME now+1.5 s | after == deadline `1700001001.859` |
+| `time()` | not a syscall on arm64 (harmonic surface is `times(2)`) |
+
+**Speed** (`kernel/arm64/src/arm64_bench.c`, FTLC, CNTVCT_EL0 self-timing,
+200k ops, 3 runs, medians, ns/op):
+
+| arm | clock_gettime | gettimeofday | getrandom(8) | combined (3 syscalls) |
+|---|---:|---:|---:|---:|
+| host native (OrbStack Ubuntu 7.2.12 arm64) | 385.4 | 310.1 | 412.7 | 1138.4 |
+| guest QEMU HVF 6.12.99, light (mask 1) | 265.8 | 280.9 | 236.0 | 752.7 (0.66×) |
+| guest QEMU HVF 6.12.99, full stack (mask 13 + scx + RNG) | 264.5 | 224.1 | 207.4 | 691.9 (0.61×) |
+
+No slowdown versus the host baseline (same shape as x86's 0.62×). KVM is not
+available on arm64 here (`/dev/kvm` absent in OrbStack; QEMU HVF is the
+accelerator, boot ≈ 0.3 s, run ≈ 0.8 s).
+
+**eBPFOS 7.1.8 components**: not available for arm64 — the 7.1.8 image and
+component layer are x86_64-only (spec §3.4); no arm64 build exists, so this row
+stays missing by design and is excluded from arm64 claims.
+
+**Measured anchors on current `main` (post-TMR-1)**: A4 main 100/100
+`ccaf76fe843c8580`; seed 2 20/20 `7324d7c671fed1c5`; TTL 100/100
+`162380f3d28e8884`; MT mode 2 (4 vCPU) 100/100 `e26f6da95af64123` with order
+hash `37788dc3beda20f5` (unchanged); full-trace parity 10/10
+`69e27bee710b00d1` (seed 1).
 
 ## Not carried over (still missing on arm64)
 

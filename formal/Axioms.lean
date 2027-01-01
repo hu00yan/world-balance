@@ -14,6 +14,7 @@ import Lockstep
 import NodeModel
 import Fault
 import ArchParity
+import EffCore
 import ChaosMesh
 import ChaosVectors
 import OracleCustom
@@ -387,3 +388,28 @@ import TimerQ
 #print axioms DetsimTimer.value_valid
 #print axioms DetsimTimer.read_commute_other
 #print axioms DetsimTimer.read_commute_counter
+-- eBPFOS scheduler component contract + shared SchedContract (N-12)
+#print axioms DetsimSched.runFIFO_sched_contract
+#print axioms DetsimSchedBucket.bucketRun_sched_contract
+#print axioms DetsimEbpfos.sched_precondition_iff
+#print axioms DetsimEbpfos.sched_installed_uses_deterministic
+#print axioms DetsimEbpfos.sched_installed_yield_zero
+#print axioms DetsimEbpfos.sched_installed_yield_preserves_state
+#print axioms DetsimEbpfos.sched_installed_select_cpu_zero
+#print axioms DetsimEbpfos.sched_not_installed_native
+#print axioms DetsimEbpfos.sched_outside_scope_native
+#print axioms DetsimEbpfos.sched_rollback_eq_native
+#print axioms DetsimEbpfos.sched_rollback_after_install_eq_native
+#print axioms DetsimEbpfos.ebpfos_sched_contract
+#print axioms DetsimEbpfos.kernel_sched_contract
+#print axioms DetsimEbpfos.ebpfos_same_sched_contract_as_kernel
+#print axioms DetsimEbpfos.sched_installed_order_eq_kernel
+
+-- A4 eBPF effect core vs VOp (N-15, EffCore.lean)
+#print axioms DetsimEffCore.eff_clock_eq_tick
+#print axioms DetsimEffCore.eff_gettimeofday_of_vclock
+#print axioms DetsimEffCore.eff_time_eq_vtime
+#print axioms DetsimEffCore.eff_sleep_monotone
+#print axioms DetsimEffCore.eff_sleep_skip_no_advance
+#print axioms DetsimEffCore.eff_sleep_rel_eq_vop
+#print axioms DetsimEffCore.eff_sleep_abs_eq_vop

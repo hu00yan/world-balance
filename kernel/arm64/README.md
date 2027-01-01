@@ -29,7 +29,7 @@ General concurrent workload + SMP-safe seeded sched_ext
 
 | arm | runs | distinct | result |
 |---|---:|---:|---|
-| mode 2 (seeded buckets), seed 1 | 100 | **1** (`0b7b1e31c631ef1f`, oh `37788dc3beda20f5`) | PASS |
+| mode 2 (seeded buckets), seed 1 | 100 | **1** (`e26f6da95af64123` post-TMR-1, oh `37788dc3beda20f5`) | PASS |
 | mode 2, seed 2 / 3 / 4 | 8 each | 1 each | PASS, all differ |
 | mode 0 (plain FIFO) | 8 | 1 (`8c9411e08cd7d5e3`) | PASS |
 | mode 1 (LIFO) | 8 | 3 | rejected (unstable) |

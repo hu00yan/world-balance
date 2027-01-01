@@ -1,0 +1,133 @@
+/* ptrace_state.h — pure event-selection / state-machine core for the tracer.
+ * Refines the per-syscall decision loops in harness/src/detsim_ptrace.c.
+ * CBMC proof: formal/cbmc/ptrace_state_refinement.cpp. */
+#ifndef DETSIM_PTRACE_STATE_H
+#define DETSIM_PTRACE_STATE_H
+#include "fault_core.h"
+#include "trace_decide.h"
+
+enum ps_kind {
+  PS_CLOCK_JUMP = 1, PS_DISK_ERRNO = 2, PS_NET_LOSS = 3, PS_NET_DELAY = 4,
+  PS_PROC_KILL = 5, PS_PROC_PAUSE = 6, PS_SCHED_PICK = 7, PS_EFFECT = 8
+};
+#define PS_MAX_EVENTS 128
+
+typedef struct {
+  int kind;
+  unsigned long long at, until, count, pct, fired;
+  int ops;
+  unsigned long long value;
+} ps_event;
+
+typedef struct {
+  ps_event ev[PS_MAX_EVENTS];
+  int n;
+  unsigned long long seq;
+  unsigned long long seed;
+} ps_plan;
+
+static inline void ps_init(ps_plan *p, unsigned long long seed) {
+  p->n = 0; p->seq = 0; p->seed = seed;
+}
+
+static inline void ps_push(ps_plan *p, ps_event e) {
+  if (p->n < PS_MAX_EVENTS) p->ev[p->n++] = e;
+}
+
+static inline void ps_next_seq(ps_plan *p) { p->seq++; }
+
+static inline int ps_active(const ps_event *e, unsigned long long seq) {
+  return fc_window_active(seq, e->at, e->until);
+}
+
+/* First unfired active clock.jump: index or -1. */
+static inline int ps_clock_jump_idx(ps_plan *p) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind != PS_CLOCK_JUMP || e->fired || !ps_active(e, p->seq)) continue;
+    e->fired = 1;
+    return i;
+  }
+  return -1;
+}
+
+static inline unsigned long long ps_clock_jump(ps_plan *p) {
+  int i = ps_clock_jump_idx(p);
+  return i < 0 ? 0 : p->ev[i].value;
+}
+
+/* Last active net.loss index or -1. */
+static inline int ps_net_loss_idx(ps_plan *p) {
+  int chosen = -1;
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_NET_LOSS && ps_active(e, p->seq)) chosen = i;
+  }
+  return chosen;
+}
+
+static inline unsigned long long ps_net_loss(ps_plan *p) {
+  int i = ps_net_loss_idx(p);
+  if (i < 0) return 0;
+  p->ev[i].fired = 1;
+  return p->ev[i].value;
+}
+
+/* Last active net.delay index or -1. */
+static inline int ps_net_delay_idx(ps_plan *p) {
+  int chosen = -1;
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_NET_DELAY && ps_active(e, p->seq)) chosen = i;
+  }
+  return chosen;
+}
+
+static inline unsigned long long ps_net_delay(ps_plan *p) {
+  int i = ps_net_delay_idx(p);
+  if (i < 0) return 0;
+  p->ev[i].fired = 1;
+  return p->ev[i].value;
+}
+
+/* First matching disk.errno event: returns its errno (0 = no fault). */
+static inline unsigned long long ps_disk_errno(ps_plan *p, int nr, long fd) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind != PS_DISK_ERRNO) continue;
+    if (!ps_active(e, p->seq)) continue;
+    if (!fc_count_allows(e->fired, e->count)) continue;
+    if (e->pct > 0 && !fc_pct_fires(e->pct, p->seed, p->seq)) continue;
+    if (td_is_stdio(nr, fd)) continue;
+    if (!td_disk_op_matches(e->ops, nr)) continue;
+    e->fired++;
+    return e->value;
+  }
+  return 0;
+}
+
+/* First active proc.pause at matching actor: returns until (0 if none). */
+static inline unsigned long long ps_proc_pause(ps_plan *p, unsigned long long actor) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind != PS_PROC_PAUSE || !ps_active(e, p->seq)) continue;
+    if (e->value != actor || e->until == 0) continue;
+    e->fired = 1;
+    return e->until;
+  }
+  return 0;
+}
+
+/* First active proc.kill for actor; returns signal (9 default), 0 if none. */
+static inline unsigned long long ps_proc_kill(ps_plan *p, unsigned long long actor) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind != PS_PROC_KILL || !ps_active(e, p->seq)) continue;
+    if (!fc_count_allows(e->fired, e->count)) continue;
+    if (e->value != actor) continue;
+    e->fired++;
+    return e->count > 0 ? e->count : 9; /* value=actor; count reused as signal slot */
+  }
+  return 0;
+}
+#endif

@@ -564,4 +564,16 @@ theorem seed_same_same_order :
     let h : Seed → Task → Nat := fun s t => seedHash s t
     bucketRun h 1 [0, 1, 2, 3] = bucketRun h 1 [0, 1, 2, 3] := rfl
 
+/-- The seeded bucket policy is an instance of the shared `SchedContract`. -/
+theorem bucketRun_sched_contract :
+    DetsimSched.SchedContract (fun seed ts => bucketRun seedHash seed ts) := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro seed ts t ht
+    exact bucket_dispatches_all seedHash seed ts t ht
+  · intro s1 s2 ts h
+    subst h
+    rfl
+  · intro _ _
+    rfl
+
 end DetsimSchedBucket

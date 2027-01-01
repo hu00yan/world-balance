@@ -188,6 +188,14 @@ report counting and lightweight exact/forbid decisions; proves
 `light_forbid_exit_hit`, `light_empty_passes`,
 `callback_observation_deterministic`.
 
+Tracer decision core: `shared/trace_decide.h` holds the syscall kind table,
+virtual-clock action dispatch, disk-op mask and stdio guard; the tracer calls
+it for sockio/disk/vclock decisions and CBMC proves the total decision table in
+`formal/cbmc/trace_refinement.cpp` (28/28). `shared/ptrace_state.h` holds
+per-syscall event selection/state (clock.jump once, last-match net, first-match
+disk, pause/kill windows/count) refined by
+`formal/cbmc/ptrace_state_refinement.cpp` (13/13).
+
 Fault semantics: `Fault.lean` models half-open windows (`inWindow`), seeded
 percentage rolls (`pctFires`), count lifetimes (`countAllows`), first/last
 active event selection (`firstActive`, `lastActive`) and proves
@@ -231,6 +239,23 @@ proves `install_idempotent`, `rollback_active_false`,
 contracts directly (`ebpfos_clock_contract`, `ebpfos_rng_contract`,
 `ebpfos_same_clock_and_rng_contracts`); sleep is the kernel `VOp.sleepRel`
 (`ebpfos_sleep_matches_kernel_op`).
+
+The scheduler/wait component has the same contract treatment (N-12
+remainder): `SchedContract` in `Sched.lean` is the shared predicate
+(`no_loss`, `seed_deterministic`, `replay_deterministic`) satisfied by the
+kernel FIFO policy (`runFIFO_sched_contract`) and the seeded-bucket policy
+(`bucketRun_sched_contract`). In `Ebpfos.lean` the component precondition is
+`SchedPrecondition st` (`active = inScope ∧ installed`,
+`sched_precondition_iff`); visible effects are the deterministic dispatch
+order (`sched_installed_uses_deterministic`, equals the kernel policy via
+`sched_installed_order_eq_kernel`), `sched_yield` returning 0
+(`sched_installed_yield_zero`) and `select_task_rq_fair` returning CPU 0
+(`sched_installed_select_cpu_zero`); outside the scope it is native
+(`sched_not_installed_native`, `sched_outside_scope_native`); rollback
+restores the native values and order (`sched_rollback_eq_native`,
+`sched_rollback_after_install_eq_native`). `ebpfos_sched_contract`,
+`kernel_sched_contract` and `ebpfos_same_sched_contract_as_kernel` prove both
+routes are instances of the *same* `SchedContract` with identical order.
 
 Clock/timer extension: `Clock.lean` adds `VOp` (tick, clock.jump, net.delay,
 relative/absolute sleep-skip), `dueStep` and `windowActive`.
@@ -547,3 +572,41 @@ not parse against the macOS SDK headers with CBMC 6.11; `timer_refinement.cpp`,
 `virt_ns` (the C twin is a library with its own CBMC proof, not called by the
 tracer); the timer expiry is not yet an effect point in a recorded trace
 (CLK/TMR replay link); ordering under concurrent real interrupts is not modelled.
+# A4 eBPF effect core: decision logic extracted and refined against `VOp` (N-15 remainder)
+
+Added 2027-01-01. `shared/eff_core.h` extracts the pure decision logic of
+`kernel/a4/src/detsim_eff.c` so it can be refined independently of the BPF
+loader: which hooks the mask attaches (`eff_mask_clock/rng/time/sleep/skip`,
+`eff_attach_sleep`, `eff_need_tick_map`), which syscalls are overridden
+(`eff_clock_syscall`, `eff_rand_syscall`, `eff_time_hook`), the visible clock
+values (`eff_clock_gettime`, `eff_gettimeofday`, `eff_time_value`) and the
+sleep-skip tick advance (`eff_sleep_delta`, `eff_sleep_abs_target`,
+`eff_sleep_next`). `detsim_eff.c` now calls these predicates in its loader
+branching, and `formal/EffCore.lean` mirrors the same functions against the
+Lean `VOp` moves in `Clock.lean`.
+
+| theorem | statement (informal) |
+|---|---|
+| `eff_clock_eq_tick` | `clock_gettime` nanoseconds == `(VOp.tick n).apply effEpochNs` (the same `ns_of_tick` rewrite) |
+| `eff_gettimeofday_of_vclock` | `gettimeofday` is the same clock as `(sec, usec = nsec/1000)` from `vclock` |
+| `eff_time_eq_vtime` | `time()` hook value == `vtime seed n` |
+| `eff_sleep_monotone` | a skipped sleep never moves the tick counter backwards |
+| `eff_sleep_skip_no_advance` | mask bit 16 (`doAdv = false`) leaves the tick counter unchanged |
+| `eff_sleep_rel_eq_vop` | for exact-millisecond inputs, relative sleep == `VOp.sleepRel` |
+| `eff_sleep_abs_eq_vop` | for exact-millisecond inputs and `sec ≥ epoch`, absolute sleep == `VOp.sleepAbs` |
+
+**Refinement harness.** `formal/cbmc/eff_refinement.cpp` contains 22
+`__CPROVER_assert`s covering mask-bit combinations, syscall dispatch, the
+clock/gtod/time values, relative/absolute sleep advance (including the
+minimal-ceiling property and no-backwards), and the bit-16 no-advance rule;
+`formal/cbmc/run.sh` registers it (`eff_core.h`, 22 assertions, `--unwind 8`).
+`formal/cbmc/eff_selftest.c` is an FTLC-built concrete test over the same
+obligations and runs from `formal/verify.sh` (`eff_selftest: all checks passed`).
+
+**Scope / limitation (honest).** The Lean side (`lake build EffCore`) and the
+FTLC concrete selftest are measured locally. The CBMC binary is not installed on
+this macOS work machine and the Docker image pull failed, so the 22 CBMC
+assertions are written and registered but were **not** machine-checked in this
+run; `formal/verify.sh` reports the existing `[cbmc] NOT MEASURED` line. The
+claim is limited to the extracted pure decision logic: the BPF bytecode bodies
+themselves and the `kernel/a4` loader's raw `bpf()` calls are not refined.
