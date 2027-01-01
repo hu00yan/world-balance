@@ -31,6 +31,14 @@ for i in range(0, 100, 2):
 cmd("get k000 k001 k002\r\n"); r = read_until(b"END\r\n")
 assert b"VALUE k001" in r and b"VALUE k000" not in r
 cmd("shutdown\r\n")
+# wait for the server to close the connection (shutdown consumed) so the traced
+# server is quiescent before the driver's wake connect
+s.settimeout(0.2)
+try:
+    while s.recv(1024):
+        pass
+except Exception:
+    pass
 s.close()
 h = hashlib.sha256(b"ok").hexdigest()[:8]
 print("CLIENT_DONE", h)
