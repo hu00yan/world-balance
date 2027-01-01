@@ -145,3 +145,20 @@ go test -count=1 ./plugin/hosts/... ./plugin/file/... ./plugin/cache/... \
 4. **Blocking connect is not woken after the server exits.** In the fault run the server
    exits before listening; the driver's subsequent blocking `connect` never completes and
    the trace ends with `sched.deadlock` (exit 137) rather than a clean connect error.
+
+## Round 2 — `1eb5d0b` (newer serial-lane commits)
+
+The measurements above are on `aa38077` + the two tracer normalizations. On `main`
+`1eb5d0b` the serial-lane commits (parking blocking syscalls at entry, event-loop
+poll parking, sleeper wake ordering) change the behaviour of the same driver:
+
+- Without killing the child before exit the trace finishes at ~252–253 events with
+  `exit=0` but `tracesample` keeps waiting on the live CoreDNS child and the `wb run`
+  does not return within 60–150 s.
+- Adding `kill(pid, SIGKILL)` right before the driver's exit makes the run finish in
+  1.4 s, but the trace diverges at event 400
+  (`epoll_pwait timeout=0 | 0` vs `read fd=4 cnt=4091 | 0`), 1254 vs 1236 events
+  (`d47f99d2d63138ac` vs `812848ab3dcb6ec8`).
+
+So on the newest main the CoreDNS serving workload is back to DIVERGED and needs the
+same epoll-readiness / thread-teardown work as the etcd pilot.

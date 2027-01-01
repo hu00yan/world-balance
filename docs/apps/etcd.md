@@ -102,9 +102,26 @@ slowest of the small app pilots under the serial ptrace lane.
   --trace-dir /tmp/etwf3 -- ~/wb-etcd/apps/etcd_driver ~/wb-etcd/bin/etcd 23790 23800
 ```
 
-The target is the WAL record write at sequence 1104 (`write fd=10` to
+The target is the WAL record write (`write fd=10` to
 `0000000000000000-0000000000000000.wal`, the first persistent write of etcd startup).
-Result: <!--FAULT_RESULT-->
+On `main` `1eb5d0b` + the tracer fixes:
+
+```text
+rep1   exit=3   events=9141 hash=fec8a901138e9a38
+rep2   exit=3   events=9141 hash=fec8a901138e9a38
+diff  rep1 vs rep2: MATCH events=9141 hash=fec8a901138e9a38 exit_A=3 exit_B=3
+RESULT: FAILED — target exit=3 is non-zero (pass --expect-exit 3 to accept)
+real 0m12s
+```
+
+Fault witness: `# seed-event disk.errno at=1104 errno=5 ops=3 seq=1135` and
+`1135|2|write|fd=10 cnt=144 ... FAULT=disk_errno|-5`. etcd logs
+`failed to save Raft hard state and entries ... write data/member/wal.tmp/0000000000000000-0000000000000000.wal: input/output error`
+and dies; the driver prints `READY status=-1` and exits 3. Identical in both reps —
+the fault turns the store's first WAL write into a hard failure.
+
+(Measured on `1eb5d0b`; the earlier `aa38077` tree needed ~2m10s for the same workload
+before the serial-lane parking commits.)
 
 A path-scoped variant was tried first and did not fire:
 `disk.errno at=1 count=1 errno=5 ops=3 path=0000000000000000-0000000000000000.wal`
@@ -146,6 +163,18 @@ cd ../server && go test -count=1 ./storage/... ./mvcc/... ./etcdserver/api/v3rpc
    the outcome also flips between runs (one invocation matched at 15620 events).
 5. **`path=` disk.errno did not match on a write** issued by the Go runtime (fd opened on
    another thread); the sequence-based `at=` fault fires as expected.
-6. **teardown** — after `workload done` the driver exits; the tracer reaps the etcd child.
-   A clean `exit=0` trace ends with a `# seed-event sched.deadlock at=<last>` note in some
-   runs (the scheduler notices the parked Go threads during cleanup).
+6. **teardown** — after `workload done` the driver exits; on `aa38077` the tracer reaped
+   the etcd child and a clean `exit=0` trace sometimes ends with a
+   `# seed-event sched.deadlock at=<last>` note. On `1eb5d0b` (newer serial-lane commits)
+   the driver Exiting with a live etcd child leaves `tracesample` waiting (the normal run
+   did not finish within 90 s), while the fault run — where etcd dies first — completes
+   in 12 s; the `SIGKILL`-before-exit variant completes in ~1.4 s (see CoreDNS round 2).
+
+## Round 2 — `1eb5d0b` (newer serial-lane commits)
+
+Re-ran on `main` `1eb5d0b` (rebuilt wb+harness with the two tracer normalizations):
+
+| run | result | hash |
+|---|---|---|
+| normal workload, `GOMAXPROCS=1 --sched --repeat 2` | did not finish in 90 s (live etcd child at teardown) | — |
+| WAL EIO fault (`at=1104 ops=3`), same flags | **MATCH** events=9141 exit=3 | `fec8a901138e9a38` |
