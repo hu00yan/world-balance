@@ -1589,6 +1589,31 @@ static pid_t serial_parked_stop(ds_state_t *S, int *st_out) {
     return 0;
 }
 
+/* Fallback for a syscall that never completes (a blocking wait on a stopped
+ * child, a read on a pipe nobody writes): the next completed kernel syscall in
+ * submit order is serviced so the lane makes progress. */
+static pid_t serial_parked_any(ds_state_t *S, int *st_out) {
+    unsigned long long lo_seq = 0;
+    int lo_ord = 0, have = 0;
+    for (;;) {
+        int best = -1, best_ord = 0;
+        unsigned long long best_seq = ~0ULL;
+        for (int i = 0; i < DS_MAX_PROCS; i++) {
+            ds_proc *p = &S->procs[i];
+            if (!p->used || p->state != PS_PARKED || p->park_reason != PARK_KERNEL) continue;
+            if (have && (p->seq < lo_seq || (p->seq == lo_seq && p->ord <= lo_ord))) continue;
+            if (p->seq < best_seq || (p->seq == best_seq && p->ord < best_ord)) {
+                best_seq = p->seq; best_ord = p->ord; best = i;
+            }
+        }
+        if (best < 0) return 0;
+        int st = 0;
+        pid_t r = waitpid(S->procs[best].pid, &st, WNOHANG | DS_WALL);
+        if (r == S->procs[best].pid) { *st_out = st; return r; }
+        lo_seq = best_seq; lo_ord = best_ord; have = 1;
+    }
+}
+
 static void serial_kill_rest(ds_state_t *S, pid_t keep) {
     for (int i = 0; i < DS_MAX_PROCS; i++) {
         ds_proc *q = &S->procs[i];
@@ -1670,6 +1695,10 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     int st2 = 0;
                     pid_t p2 = serial_parked_stop(S, &st2);
                     if (p2 > 0) { pending_p = p2; pending_st = st2; break; }
+                    if (tries == 200) {
+                        p2 = serial_parked_any(S, &st2);
+                        if (p2 > 0) { pending_p = p2; pending_st = st2; break; }
+                    }
                     usleep(1000);
                 }
                 if (!pending_p && next_deadline != ~0ULL) {
@@ -1680,6 +1709,20 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     int still = 0;
                     for (int i = 0; i < DS_MAX_PROCS; i++) if (S->procs[i].used) still = 1;
                     if (still) tr_note(&S->tr, "seed-event sched.deadlock at=%ld", S->sched_pt);
+                    if (still)
+                        for (int i = 0; i < DS_MAX_PROCS; i++) {
+                            ds_proc *q = &S->procs[i];
+                            if (!q->used) continue;
+                            tr_note(&S->tr, "seed-event deadlock-proc ord=%d pid=%d state=%d reason=%d nr=%ld seq=%llu poll=%d",
+                                    q->ord, (int)q->pid, q->state, q->park_reason, q->nr, q->seq, q->poll_armed);
+                        }
+                    if (still && getenv("WB_DBG"))
+                        for (int i = 0; i < DS_MAX_PROCS; i++) {
+                            ds_proc *q = &S->procs[i];
+                            if (!q->used) continue;
+                            fprintf(stderr, "[dbg] deadlock ord=%d pid=%d state=%d reason=%d nr=%ld seq=%llu poll=%d\n",
+                                    q->ord, (int)q->pid, q->state, q->park_reason, q->nr, q->seq, q->poll_armed);
+                        }
                     break;
                 }
                 }

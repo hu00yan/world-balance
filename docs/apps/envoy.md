@@ -292,3 +292,19 @@ MISMATCH divergent_events=1467 events_A=2397 events_B=2237
   `gettid`); later the worker pool is created in a different order and the stats
   hash differs (`ce8cfc94d3cbdb77` vs `15e71976681feb6b`).
 
+
+## Round 4 — re-run check (2027-01-02)
+
+`egress-a`, `--sched --seed 7 --repeat 2` with the stock config:
+
+```sh
+./wb run --seed 7 --sched --repeat 2 --trace-dir ~/runs/envoynew -- \
+  ~/wbapps-p1/envoy/envoy -c ~/wbapps-p1/envoy/envoy.yaml -l error --base-id 0
+```
+
+The ptrace lane does not become a same-seed comparison here: Envoy is the traced root and
+the client is an external shell process, so with the virtual clock the 12 worker threads
+run their event loops (`epoll_wait timeout=100`) forward without a client to answer —
+8,200 events in 90 s, rep1 still in progress when the timeout fired. The earlier named
+gaps (vDSO/gettid, `/proc` reads, `--sched` driver deadlock at 175 with a shell driver)
+stand. Status unchanged: **ptrace lane DIVERGED / no pin; kernel lane MATCH (unchanged)**.
