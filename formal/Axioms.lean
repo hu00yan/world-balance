@@ -6,6 +6,7 @@ import OracleCore
 import Clock
 import Rand
 import Sched
+import Ebpfos
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -88,3 +89,21 @@ import Sched
 #print axioms DetsimClock.ttl_dueStep_600
 #print axioms DetsimClock.windowActive_iff
 #print axioms DetsimClock.TimerBefore_total
+
+-- eBPFOS component contracts (Ebpfos.lean)
+#print axioms DetsimEbpfos.install_idempotent
+#print axioms DetsimEbpfos.rollback_active_false
+#print axioms DetsimEbpfos.clock_installed_is_virtual
+#print axioms DetsimEbpfos.clock_not_installed_is_real
+#print axioms DetsimEbpfos.rng_installed_is_virtual
+#print axioms DetsimEbpfos.rng_not_installed_is_real
+#print axioms DetsimEbpfos.sleep_installed_returns_zero
+#print axioms DetsimEbpfos.sleep_installed_advances
+#print axioms DetsimEbpfos.sleepAbs_installed_reaches
+#print axioms DetsimEbpfos.rollback_visible_equivalence
+#print axioms DetsimEbpfos.rollback_after_install_equivalence
+#print axioms DetsimEbpfos.outside_scope_native
+#print axioms DetsimEbpfos.ebpfos_clock_contract
+#print axioms DetsimEbpfos.ebpfos_rng_contract
+#print axioms DetsimEbpfos.ebpfos_sleep_matches_kernel_op
+#print axioms DetsimEbpfos.ebpfos_same_clock_and_rng_contracts

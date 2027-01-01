@@ -169,6 +169,17 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+eBPFOS component contracts: `Ebpfos.lean` models a scope state (in-scope +
+installed), install/rollback, and the visible clock/RNG/sleep surfaces. It
+proves `install_idempotent`, `rollback_active_false`,
+`clock_installed_is_virtual`, `rng_installed_is_virtual`,
+`sleep_installed_advances`, `sleepAbs_installed_reaches`,
+`rollback_visible_equivalence`, `rollback_after_install_equivalence`,
+`outside_scope_native`, and shows the eBPFOS clock/RNG reuse the kernel
+contracts directly (`ebpfos_clock_contract`, `ebpfos_rng_contract`,
+`ebpfos_same_clock_and_rng_contracts`); sleep is the kernel `VOp.sleepRel`
+(`ebpfos_sleep_matches_kernel_op`).
+
 Clock/timer extension: `Clock.lean` adds `VOp` (tick, clock.jump, net.delay,
 relative/absolute sleep-skip), `dueStep` and `windowActive`.
 `VOp.apply_mono`/`runOps_mono`, `clockJump_advances`, `netDelay_advances`,
