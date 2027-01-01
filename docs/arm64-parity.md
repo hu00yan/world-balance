@@ -16,12 +16,12 @@ means not implemented on that side.
 | `clock_gettime(2)` | raw tp `sys_enter/sys_exit`, nr 228, hand-written BPF | raw tp `sys_exit`, nr 113, `pt_regs` arg (x1 at +8) | = |
 | `gettimeofday(2)` | **hooked** (nr 96, pointer saved at `sys_enter` from `di`; writes `timeval` `(sec, usec)` on the shared virtual clock; glibc consumer verified) | **hooked** (nr 169, pointer from `orig_x0` at +272); glibc + raw syscall verified | = (x86 gap closed 2027-01-01) |
 | `time()` | fmod_ret `__x64_sys_time` | fmod_ret `__arm64_sys_times` (arm64 has no `time` syscall; nr 153 is `times`) | = (different syscall) |
-| `clock_nanosleep`/`nanosleep` skip | fmod_ret return 1 | fmod_ret return 1 | = |
+| `clock_nanosleep`/`nanosleep` skip (TMR-1) | kprobe + `bpf_override_return(0)` + virtual clock advance (relative `ceil(ns/1e6)` ticks, absolute to deadline) | same kprobe + override + advance, arch pt_regs offsets re-derived (`x0` at kprobe ctx +0 → syscall pt_regs; clock_nanosleep flags regs[1], rqtp regs[2]; nanosleep rqtp regs[0]) | = (same hashes: main `ccaf76fe843c8580`, TTL `162380f3d28e8884`) |
 | kernel RNG patch | `apply_rng_patch.py` (per-task SplitMix64, `detsim_rng.seed=`) | same script unchanged | = |
 | eBPF `getrandom` hook | raw tp nr 318, mask bit 2, 100/100 | raw tp nr 278, mask bit 2, **fixed** (buffer is in x0, read from `orig_x0`), 10/10 with kernel RNG off | = |
 | sched_ext FIFO (single DSQ) | `detsched.bpf.c` + E2 raw loader; `-smp 1` | `detsched.bpf.c` + C libbpf loader; `-smp 1` | = |
 | sched_ext seeded buckets (4 vCPU) | `detsched2.bpf.c` (handoff `ARM2`, not yet merged to `main`) | `detsched2.bpf.c`, verified in this change: 100/100, seeds 2–4 differ, CFS nondeterministic, identical order hash to x86 | = |
-| A4 integration acceptance | 100/100 `7b723751aa86c9b5` (seed 1, includes `gettimeofday`), seed2 20/20 `8976574a764f24f8`, 6 ablations nondeterministic | 100/100 `7b723751aa86c9b5` (seed 1, includes `gettimeofday`), seed2 20/20 `8976574a764f24f8`, 7 ablations nondeterministic | = (same hash on both arches) |
+| A4 integration acceptance (TMR-1) | 100/100 `ccaf76fe843c8580` (seed 1), seed2 20/20 `7324d7c671fed1c5`; TTL 100/100 `162380f3d28e8884` (seed 1), 20/20 `a10eb6fe43382b10` (seed2) | 100/100 `ccaf76fe843c8580` (seed 1), seed2 20/20 `7324d7c671fed1c5`; TTL 100/100 `162380f3d28e8884` (seed 1), 20/20 `a10eb6fe43382b10` (seed2); mask 21 skip-without-advance `TTL ok=0 loops=10000` | = (same hash on both arches) |
 | QEMU TCG + `-icount` virtual time | lane B, measured 1.7× | — | **missing** (HVF has no icount) |
 | QEMU record/replay + `savevm/loadvm` | patched QEMU 8.2.2, H_record==H0==H1==H2 | — | **missing** |
 | eBPFOS 7.1.8 kernel components | clock + vvar `clock_mode=0` component, scope publish/rollback (detsim G) | — (x86-64 only image) | **missing** |
@@ -30,6 +30,29 @@ means not implemented on that side.
 | harness (ptrace/seccomp, oracle, covloop, `wb`) | present | inherited from `main` | = |
 | SMP record/replay | unsolved (APIC IRQ mismatch) | — | both open |
 | ASLR/PID/network/timerfd effects | not hooked | not hooked | = |
+
+## TMR-1 sync on arm64 (2027-01-01, main `c358271`)
+
+Ported the x86 TMR-1 sleep-advance semantics to `kernel/arm64/src/detsim_eff_arm64.c`:
+mask bit 8 now attaches kprobes on `__arm64_sys_clock_nanosleep` and
+`__arm64_sys_nanosleep` with `bpf_override_return(0)` and advances the shared
+virtual clock map `mctr` (relative `ceil(ns/1e6)` ticks, absolute to deadline),
+matching x86 exactly; mask bit 16 is the skip-without-advance negative knob.
+Kernel config adds `CONFIG_BPF_KPROBE_OVERRIDE=y` (+ `KPROBE_EVENTS`, `PERF_EVENTS`).
+`kernel/arm64/src/workload_ttl.c` is the TTL-expiry workload. Measured on arm64
+(QEMU HVF, 6.12.99, `-smp 1`, mode 2 default at single vCPU):
+
+| arm | runs | distinct | result |
+|---|---:|---:|---|
+| main workload, seed=1 (mask 13, scx 1, kernel rng) | 100 | 1 (`ccaf76fe843c8580`) | PASS |
+| main workload, seed=2 | 20 | 1 (`7324d7c671fed1c5`) | PASS |
+| TTL workload, seed=1 | 100 | 1 (`ok=1 loops=595 hash=162380f3d28e8884`) | PASS |
+| TTL workload, seed=2 | 20 | 1 (`ok=1 loops=595 hash=a10eb6fe43382b10`) | PASS |
+| TTL, skip WITHOUT advance (mask 21) | 1 | `TTL ok=0 loops=10000` | advance load-bearing |
+
+All hashes are byte-identical to the x86 TMR-1 numbers in
+`kernel/a4/results/out2_*.txt` (cross-arch parity holds after TMR-1).
+Raw results: `kernel/arm64/results/out2_*.txt`.
 
 ## What this change fixed on x86 (`main`)
 
@@ -98,6 +121,60 @@ two files for this run.
 4. Initramfs `init` picks `/workload` or `/workload_mt` from `ds.wl=`, and only
    wraps `scxrun` in `taskset -c 1-3` when a second CPU exists (so `-smp 1` works
    with the new scheduler too).
+
+## Full-trace cross-arch parity (same source, x86 + arm64)
+
+`kernel/arm64/src/parity_workload.c` is one source file compiled with FTLC for
+x86_64 (egress-a, `~/ftlc`) and arm64 (`ftlc-a64-linux`), using only interfaces
+hooked identically on both kernel routes: `clock_gettime` (MONOTONIC + REALTIME,
+via libc/vDSO fallback), `gettimeofday` (libc + raw + `/t_gtod` consumer),
+`getrandom(8)`, relative `clock_nanosleep`/`nanosleep`, scheduler order, and a
+`/t_gtod` fork/exec consumer. It prints a full **event-output trace hash**
+(`hash`, over every field of all 96 records + post-loop sleep/clock + consumer),
+per-event-type hashes (`h_order`, `h_clock`, `h_gtod`, `h_rand`, `h_sleep`,
+`h_cons`) and PREC0.
+
+| trace / category | x86 A4 (`bzImage.rng2`, KVM) | arm64 (QEMU HVF, 6.12.99) | equal? |
+|---|---|---:|---|
+| full trace hash, seed=1 (10 runs each) | 10/10 `69e27bee710b00d1` | 10/10 `69e27bee710b00d1` | **=** |
+| full trace hash, seed=2 (3 runs each) | 3/3 `e64a1c6bb6130ce8` | 3/3 `e64a1c6bb6130ce8` | **=** |
+| `h_order` | `33dc25bc885c5983` | `33dc25bc885c5983` | = |
+| `h_clock` | `10aa64c5261b90be` | `10aa64c5261b90be` | = |
+| `h_gtod` | `ee4f3cb615682e96` | `ee4f3cb615682e96` | = |
+| `h_rand` | `51320b3f9618ed25` | `51320b3f9618ed25` | = |
+| `h_sleep` | `1240fc0637ce474d` | `1240fc0637ce474d` | = |
+| `h_cons` (`/t_gtod` consumer) | `ea6c518e0447cc89` | `ea6c518e0447cc89` | = |
+| PREC0 | `mono=1700001000.001 real=...002 gtod=...003 rnd=35f4387a6ddd8fbd` | same | = |
+
+So the cross-arch claim extends from the schedule-order hash to the complete
+event-output trace: **same hash on x86_64 and arm64** for this workload, same
+seed. Raw runs: `kernel/arm64/results/parity_{x86,arm64}_runs.txt`.
+
+### What differs mechanically but does not affect the trace
+
+- **Syscall numbers**: clock_gettime 228/113, gettimeofday 96/169, getrandom
+  318/278, clock_nanosleep 230/115, nanosleep 35/101. Each route hooks its own
+  numbers; the values written are identical (same `1700000000 + tick` clock,
+  same SplitMix64 RNG stream, same sleep advance).
+- **vDSO mechanism**: x86 `arch_vdso_clocksource_ok()→false` + `__vdso_time`
+  fallback; arm64 `VDSO_CLOCKMODE_NONE` + `vgetrandom` syscall fallback (arm64
+  vDSO reads CNTVCT_EL0 at EL0, not hookable). Both land on the hooked syscalls
+  with identical values.
+- **Scheduler**: x86 uses single-DSQ FIFO; arm64 uses `detsched2` mode 2 on
+  `-smp 1`; the resulting interleaving (`h_order`) is identical.
+- **Compiler**: x86 `~/ftlc`, arm64 `ftlc-a64-linux`; same source, same
+  emitted trace values.
+
+### Known difference surface (excluded from the parity workload)
+
+- **`time()` / `times()`**: x86 has the legacy `time` syscall and hooks it via
+  fmod_ret on `ktime_get_real_seconds` / `__x64_sys_time`; arm64 has no `time`
+  syscall, so it hooks `__arm64_sys_times` and a workload calling libc `time()`
+  directly (which on arm64 goes through glibc's own time/gettimeofday path)
+  can differ. The parity workload avoids this surface.
+- Any syscall not hooked by both routes (timerfd/POSIX timers, per-CPU/compat
+  paths, filesystem/stat/pid outputs, address-space layout) is outside the
+  cross-arch trace-equality claim.
 
 ## Not carried over (still missing on arm64)
 

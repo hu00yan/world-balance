@@ -19,6 +19,7 @@
 #include <fcntl.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <sys/ioctl.h>
 
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
 typedef int16_t s16; typedef int32_t s32;
@@ -38,6 +39,7 @@ struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
 #define BPF_K 0x00
 #define BPF_X 0x08
 #define BPF_ADD 0x00
+#define BPF_SUB 0x10
 #define BPF_MUL 0x20
 #define BPF_DIV 0x30
 #define BPF_MOD 0x90
@@ -59,11 +61,27 @@ struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
 #define MAP_ARRAY 2
 #define PROG_RAW_TRACEPOINT 17
 #define PROG_TYPE_TRACING 26
+#define PROG_TYPE_KPROBE 2
 #define ATYPE_MODIFY_RETURN 26
 #define CMD_RAW_TP_OPEN 17
 #define FN_map_lookup_elem 1
 #define FN_probe_write_user 36
+#define FN_override_return 58
+#define FN_probe_read_user 112
 #define FN_probe_read_kernel 113
+
+#define PERF_EVENT_IOC_ENABLE 0x2400
+#define PERF_EVENT_IOC_SET_BPF 0x40042408
+struct perf_event_attr_local {
+    u32 type; u32 size; u64 config;
+    u64 sample_period; u64 sample_type; u64 read_format;
+    u64 flags; u32 wakeup_events; u32 bp_type;
+    u64 config1; u64 config2;
+    u64 branch_sample_type; u64 sample_regs_user;
+    u32 sample_stack_user; s32 clockid; u64 sample_regs_intr;
+    u32 aux_watermark; u16 sample_max_stack; u16 __reserved_2;
+    u32 aux_sample_size; u32 __reserved_3; u64 sig_data;
+};
 
 #ifndef SYS_bpf
 #define SYS_bpf 321
@@ -76,6 +94,9 @@ struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
 #define OFF_X1 8
 #define OFF_ORIG_X0 272
 #define OFF_SYSCALLNO 280
+#define OFF_KN_X0 0
+#define OFF_KN_X1 8
+#define OFF_KN_X2 16
 
 struct attr_map { u32 map_type, key_size, value_size, max_entries; };
 struct attr_elem { u32 map_fd; u32 pad; u64 key; u64 value; u64 flags; };
@@ -432,6 +453,161 @@ static int build_skip_prog(const char *fn, const char *tag) {
     return attach_fmodret(&p, fn, tag);
 }
 
+
+/* ---- kprobe + bpf_override_return sleep effect (TMR-1, arm64) ----
+ * __arm64_sys_clock_nanosleep / __arm64_sys_nanosleep: skip the real hrtimer
+ * sleep (return 0) and advance the shared virtual clock map (mctr) by the
+ * requested duration (relative) or up to the deadline (TIMER_ABSTIME).
+ * arm64 kprobe entry ctx is pt_regs of the wrapper; x0 (offset 0) holds the
+ * pointer to the syscall pt_regs (unlike x86 where rdi is at +112). Inside
+ * that pt_regs: clock_nanosleep flags at regs[1] (+8), rqtp at regs[2] (+16);
+ * nanosleep rqtp at regs[0] (+0).
+ * mask bit 8 = skip + advance; mask bit 16 = skip WITHOUT advance (test knob). */
+static int kprobe_type_id(void) {
+    int fd = open("/sys/bus/event_source/devices/kprobe/type", O_RDONLY);
+    if (fd < 0) return -1;
+    char b[16];
+    memset(b, 0, sizeof b);
+    ssize_t r = read(fd, b, sizeof b - 1);
+    (void)r;
+    close(fd);
+    return atoi(b);
+}
+
+static int load_kprobe_prog(struct prog *p, const char *tag) {
+    static char log[65536];
+    memset(log, 0, sizeof log);
+    struct attr_prog_load2 a;
+    memset(&a, 0, sizeof a);
+    a.prog_type = PROG_TYPE_KPROBE;
+    a.insn_cnt = (u32)p->n;
+    a.insns = (u64)(uintptr_t)p->ins;
+    a.license = (u64)(uintptr_t)"GPL";
+    a.log_level = 1;
+    a.log_size = sizeof log;
+    a.log_buf = (u64)(uintptr_t)log;
+    int fd = bpf_call(CMD_PROG_LOAD, &a, sizeof a);
+    if (fd < 0) fprintf(stderr, "%s BPF_PROG_LOAD failed: %s\n%s\n", tag, strerror(errno), log);
+    return fd;
+}
+
+static int attach_kprobe(const char *fn, int prog_fd, const char *tag) {
+    struct perf_event_attr_local pe;
+    memset(&pe, 0, sizeof pe);
+    pe.type = (u32)kprobe_type_id();
+    pe.size = sizeof(pe);
+    pe.config = 0;
+    pe.config1 = (u64)(uintptr_t)fn;
+    pe.sample_period = 1;
+    pe.wakeup_events = 1;
+    pe.flags = 1;
+    int fd = (int)syscall(SYS_perf_event_open, &pe, -1, 0, -1, 8);
+    if (fd < 0) { fprintf(stderr, "perf_event_open %s failed: %s\n", tag, strerror(errno)); return -1; }
+    if (ioctl(fd, PERF_EVENT_IOC_SET_BPF, (u32)prog_fd) < 0) {
+        fprintf(stderr, "IOC_SET_BPF %s failed: %s\n", tag, strerror(errno)); return -1;
+    }
+    if (ioctl(fd, PERF_EVENT_IOC_ENABLE, 0) < 0) {
+        fprintf(stderr, "IOC_ENABLE %s failed: %s\n", tag, strerror(errno)); return -1;
+    }
+    printf("  EFF kprobe=%s ok\n", tag);
+    fflush(stdout);
+    return fd;
+}
+
+static int build_sleep_prog(int mctr, int which, int do_adv) {
+    struct prog p;
+    memset(&p, 0, sizeof p);
+    mov_reg(&p, 6, 1);
+    mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -8);
+    mov_imm(&p, 2, 8);
+    mov_reg(&p, 3, 6); alu(&p, BPF_ADD, 3, OFF_KN_X0);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+    int j_err[8], nja = 0;
+    j_err[nja++] = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 7, 10, -8);
+
+    if (which == 1) {
+        /* clock_nanosleep: flags = regs[1] (+8), rqtp = regs[2] (+16) */
+        mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -16);
+        mov_imm(&p, 2, 8);
+        mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, OFF_KN_X1);
+        E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+        j_err[nja++] = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+        mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -24);
+        mov_imm(&p, 2, 8);
+        mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, OFF_KN_X2);
+        E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+        j_err[nja++] = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+    } else {
+        E(&p, I(BPF_ST|BPF_DW|BPF_MEM, 10, 0, -16, 0));
+        mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -24);
+        mov_imm(&p, 2, 8);
+        mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, OFF_KN_X0);
+        E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+        j_err[nja++] = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+    }
+    ldx_dw(&p, 7, 10, -24);
+    j_err[nja++] = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 0));
+    mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -48);
+    mov_imm(&p, 2, 16);
+    mov_reg(&p, 3, 7);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_user));
+    j_err[nja++] = E(&p, I(BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, 0));
+
+    if (do_adv) {
+        ldx_dw(&p, 7, 10, -48);
+        ldx_dw(&p, 8, 10, -40);
+        ldx_dw(&p, 9, 10, -16);
+        int j_abs = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, 1));
+
+        mov_reg(&p, 2, 7); alu(&p, BPF_MUL, 2, 1000);
+        mov_reg(&p, 3, 8); alu(&p, BPF_ADD, 3, 999999);
+        alu(&p, BPF_DIV, 3, 1000000);
+        alu_x(&p, BPF_ADD, 2, 3);
+        int j_rel_done = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+
+        int l_abs = p.n;
+        p.ins[j_abs].off = (s16)(l_abs - j_abs - 1);
+        mov_reg(&p, 2, 7);
+        lddw(&p, 4, 1700000000ULL); alu_x(&p, BPF_SUB, 2, 4);
+        alu(&p, BPF_MUL, 2, 1000);
+        mov_reg(&p, 3, 8); alu(&p, BPF_DIV, 3, 1000000);
+        alu_x(&p, BPF_ADD, 2, 3);
+        int l_rel_done = p.n;
+        p.ins[j_rel_done].off = (s16)(l_rel_done - j_rel_done - 1);
+        E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 2, -56, 0));
+
+        E(&p, I(BPF_ST|BPF_W|BPF_MEM, 10, 0, -4, 0));
+        mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+        ld_map(&p, 1, mctr);
+        E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+        j_err[nja++] = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+        ldx_dw(&p, 8, 0, 0);
+        ldx_dw(&p, 9, 10, -16);
+        ldx_dw(&p, 2, 10, -56);
+        int j_abs2 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, 1));
+        alu_x(&p, BPF_ADD, 8, 2);
+        int j_set = E(&p, I(BPF_JMP|BPF_JA, 0, 0, 0, 0));
+        int l_abs2 = p.n;
+        p.ins[j_abs2].off = (s16)(l_abs2 - j_abs2 - 1);
+        int j_le = E(&p, I(BPF_JMP|BPF_JLE|BPF_X, 2, 8, 0, 0));
+        mov_reg(&p, 8, 2);
+        int l_set = p.n;
+        p.ins[j_set].off = (s16)(l_set - j_set - 1);
+        p.ins[j_le].off = (s16)(l_set - j_le - 1);
+        E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 0, 8, 0, 0));
+    }
+    int l_override = p.n;
+    for (int i = 0; i < nja; i++)
+        p.ins[j_err[i]].off = (s16)(l_override - j_err[i] - 1);
+    mov_reg(&p, 1, 6);
+    mov_imm(&p, 2, 0);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_override_return));
+    mov_imm(&p, 0, 0);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    return load_kprobe_prog(&p, which ? "clock_nanosleep" : "nanosleep");
+}
+
 int main(int argc, char **argv) {
     if (argc < 4) {
         fprintf(stderr, "usage: %s <seed> <mask> -- cmd [args...]\n", argv[0]);
@@ -449,10 +625,12 @@ int main(int argc, char **argv) {
     int mc = -1, mr = -1, mctr = -1, mrt = -1, mtime = -1;
     int links[16]; int nl = 0;
 
-    if (mask & 1) {
+    if (mask & (1 | 8 | 16)) {
         mctr = map_create(MAP_ARRAY, 4, 8, 1);
         if (mctr < 0) return 1;
         map_update(mctr, 0, seed * 1000000ULL);
+    }
+    if (mask & 1) {
         int px = build_clock(mctr);
         if (px < 0) return 1;
         int lx = raw_tp_open("sys_exit", px);
@@ -475,11 +653,15 @@ int main(int argc, char **argv) {
         if (l < 0) return 1;
         links[nl++] = l;
     }
-    if (mask & 8) {
-        int l1 = build_skip_prog("__arm64_sys_clock_nanosleep", "clock_nanosleep");
-        int l2 = build_skip_prog("__arm64_sys_nanosleep", "nanosleep");
-        if (l1 < 0 || l2 < 0) return 1;
-        links[nl++] = l1; links[nl++] = l2;
+    if (mask & (8 | 16)) {
+        int adv = (mask & 8) ? 1 : 0;
+        int p1 = build_sleep_prog(mctr, 1, adv);
+        int p2 = build_sleep_prog(mctr, 0, adv);
+        if (p1 < 0 || p2 < 0) return 1;
+        int k1 = attach_kprobe("__arm64_sys_clock_nanosleep", p1, "clock_nanosleep");
+        int k2 = attach_kprobe("__arm64_sys_nanosleep", p2, "nanosleep");
+        if (k1 < 0 || k2 < 0) return 1;
+        links[nl++] = k1; links[nl++] = k2;
     }
     fflush(stdout);
 

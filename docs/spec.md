@@ -67,10 +67,10 @@ answer at the next effect index; the configuration carries `(st, tbl)` with
 
 | ID | Contract | Boundary |
 |---|---|---|
-| **DET-1** | For a fixed workload, argv, env, cwd, input files, seed plan and lane, two runs MUST produce the same event sequence, same values, same exit status, and the same trace hash. The conformance workload (`workload.c`, seed 1) MUST give 100/100 runs with one hash (`7b723751aa86c9b5`); the multi-thread workload MUST give 100/100 one hash (`0b7b1e31c631ef1f`). | Determinism is relative to the declared lane, CPU feature mask, ASLR-off, storage/network configuration and scheduler policy. It is not a claim about arbitrary host state, real external network, or random wall-clock scheduling. |
-| **DET-2** | The seed MUST be observable: workloads that read any seeded source (clock, RNG, scheduler choice) MUST produce a different trace when the seed changes. Seed 1 vs seed 2 MUST differ (`7b723751aa86c9b5` vs `8976574a764f24f8` on the A4 workload; arm64 seeds 2–4 differ). | A workload that consumes no seeded source may legitimately be seed-invariant. |
+| **DET-1** | For a fixed workload, argv, env, cwd, input files, seed plan and lane, two runs MUST produce the same event sequence, same values, same exit status, and the same trace hash. The conformance workload (`workload.c`, seed 1) MUST give 100/100 runs with one hash (`ccaf76fe843c8580`); the multi-thread workload MUST give 100/100 one hash (`0b7b1e31c631ef1f`). | Determinism is relative to the declared lane, CPU feature mask, ASLR-off, storage/network configuration and scheduler policy. It is not a claim about arbitrary host state, real external network, or random wall-clock scheduling. |
+| **DET-2** | The seed MUST be observable: workloads that read any seeded source (clock, RNG, scheduler choice) MUST produce a different trace when the seed changes. Seed 1 vs seed 2 MUST differ (`ccaf76fe843c8580` vs `7324d7c671fed1c5` on the A4 workload; arm64 seeds 2–4 differ). | A workload that consumes no seeded source may legitimately be seed-invariant. |
 | **DET-3** | Replaying a recorded effect table MUST reproduce the live run step for step, and the same API call sequence MUST produce the same observable semantics across lanes (in-process, ptrace, kernel, eBPFOS) under the shared contracts of §2.3. | Different architectures may use different concrete stream values; cross-arch equality is the contract-level parity in DET-4 and the order hash in SCH-2, not byte equality of arbitrary traces. |
-| **DET-4** | Cross-arch parity: for the same seed, the virtual clock values, seeded RNG stream and dispatch order MUST match the formal contract; the A4 conformance workload MUST produce the same digest on x86_64 and arm64 (`7b723751aa86c9b5`, seed 1; `8976574a764f24f8`, seed 2); the SMP scheduler interleaving order hash `oh` MUST match between architectures (`37788dc3beda20f5` for seed 1, mode 2). | Only the listed conformance workloads and order hash are pinned; a general cross-arch trace equality theorem does not exist yet (N-3). |
+| **DET-4** | Cross-arch parity: for the same seed, the virtual clock values, seeded RNG stream and dispatch order MUST match the formal contract; the A4 conformance workload MUST produce the same digest on x86_64 and arm64 (`ccaf76fe843c8580`, seed 1; `7324d7c671fed1c5`, seed 2); the SMP scheduler interleaving order hash `oh` MUST match between architectures (`37788dc3beda20f5` for seed 1, mode 2). | Full event-output trace equality for the shared-source parity workload `parity_workload.c` is also measured: same hash `69e27bee710b00d1` (seed 1) / `e64a1c6bb6130ce8` (seed 2) on x86_64 and arm64. Only the listed conformance workloads and order hash are pinned; a general cross-arch trace equality theorem does not exist yet (N-3). |
 | **DET-5** | Traces MUST NOT contain nondeterministic fields: PID/TID values are replaced by 1-based tracee ordinals, synthetic child ids are deterministic, virtual time is recorded, and the trace header always names the seed plan hash. The canonical seed hash MUST be C++ = Python = Lean. | Workload-owned absolute paths outside the sandbox (e.g. shared `/tmp` state) are the workload's responsibility and are called out as a pilot gap, not silently hidden. |
 
 ### 2.2 Effect semantics: suspend, fork, rollback, linearity
@@ -119,7 +119,7 @@ single-vCPU serialisation rather than by rewriting the memory model.
 
 | ID | Contract | Boundary |
 |---|---|---|
-| **TMR-1** | A relative `nanosleep`/`clock_nanosleep` MUST return 0 immediately and advance the virtual clock by the requested duration; an absolute sleep MUST advance to its deadline. A sleep MUST NOT block real time, and TTL/expiry logic must observe the advanced clock. On the kernel lane the sleep-skip effect must also advance the virtual clock (the current eBPF/fmod_ret skip returns without advancing; this is a v1.0 fix). | Real APIC/hrtimer interrupts may still fire; they MUST NOT change observable scheduling order (single vCPU + `SCX_SLICE_INF` + no real sleep durations). |
+| **TMR-1** | A relative `nanosleep`/`clock_nanosleep` MUST return 0 immediately and advance the virtual clock by the requested duration; an absolute sleep MUST advance to its deadline. A sleep MUST NOT block real time, and TTL/expiry logic must observe the advanced clock. On the kernel lane the sleep-skip effect advances the virtual clock (x86 and arm64: kprobe + `bpf_override_return(0)` + shared virtual-clock advance; TTL workload 100/100 seed1 `162380f3d28e8884`, seed2 `a10eb6fe43382b10`). | Real APIC/hrtimer interrupts may still fire; they MUST NOT change observable scheduling order (single vCPU + `SCX_SLICE_INF` + no real sleep durations). |
 | **TMR-2** | v1.0 timer surface: `timerfd` and POSIX interval timers MUST expire at deterministic virtual deadlines, ordered by `(deadline, insertion tie-break)`; expiry MUST be an effect point and MUST be recorded/replayable. | There is no proof of the timer queue yet (N-4); the current measured guarantee is only that sleep skipping does not affect observable order. True interrupt latency/reordering is not modelled. |
 
 #### I/O completion order and external input
@@ -238,8 +238,7 @@ nondeterministic):
 - **Kernel RNG**: per-task SplitMix64 keyed by `detsim_rng.seed=`, covering
   `getrandom(2)`, `/dev/urandom`, `get_random_bytes`, `get_random_u{8,16,32,64}`;
   faster than the CRNG (measured −24% syscall / −90% `get_random_bytes`).
-- **Sleep/timer effect**: fmod_ret skip of `nanosleep`/`clock_nanosleep` **plus the
-  v1.0 requirement that the virtual clock advances by the requested duration**;
+- **Sleep/timer effect**: kprobe + `bpf_override_return(0)` skip of `nanosleep`/`clock_nanosleep` that advances the virtual clock by the requested duration (relative) or to the deadline (absolute);
   timerfd/POSIX timer deterministic expiry.
 - **sched_ext**: single-DSQ FIFO (`SCX_SLICE_INF`, `-smp 1`) and SMP seeded bucket
   scheduler (`detsched2.bpf.c`, mode 2, 4 vCPUs); mode 1 rejected.
@@ -249,8 +248,8 @@ nondeterministic):
 - **Speed**: full deterministic stack at **0.62× host native** (light stack 0.39×)
   with `mitigations=off pti=off`; no regression above 1.0× native.
 
-Acceptance: A4 100/100 seed 1 (`7b723751aa86c9b5`), seed 2 20/20
-(`8976574a764f24f8`), multi-thread 100/100 (`0b7b1e31c631ef1f`, order hash
+Acceptance: A4 100/100 seed 1 (`ccaf76fe843c8580`), seed 2 20/20
+(`7324d7c671fed1c5`), multi-thread 100/100 (`0b7b1e31c631ef1f`, order hash
 `37788dc3beda20f5`), all ablations nondeterministic on both architectures.
 
 ### 3.3 WB kernel (world-balance kernel)
@@ -344,9 +343,10 @@ restoration, `no5lvl` + patched 5-level boot, `apache-fastpath` 17.36–17.67× 
 - Kernel determinism parity for all v1.0 kernel components: vDSO patch, raw-tp
   clock (113 + 169 with `orig_x0`), `times` fmod_ret, sleep skip + virtual advance,
   kernel RNG, sched_ext FIFO and seeded buckets (mode 2, 4 vCPUs), ablations.
-- A4 100/100 (`7b723751aa86c9b5`), seed 2 20/20 (`8976574a764f24f8`), multithread
-  100/100 (`0b7b1e31c631ef1f`) with the same order hash as x86; CFS
-  nondeterministic; mode 1 rejected.
+- A4 100/100 (`ccaf76fe843c8580`), seed 2 20/20 (`7324d7c671fed1c5`), TTL
+  workload 100/100 (`162380f3d28e8884`), seed 2 20/20 (`a10eb6fe43382b10`),
+  multithread 100/100 (`0b7b1e31c631ef1f`) with the same order hash as x86; CFS
+  nondeterministic; mode 1 rejected; TMR-1 sleep advance parity with x86.
 - `wb` CLI, seed, oracle, covloop build with `ftlc-a64-linux`; `wb doctor` reports
   the arm64 route. QEMU/HVF runner recipe is part of the repo.
 - Required new measurements: speed vs host native on arm64 (currently missing);
@@ -389,11 +389,11 @@ Proof means used below:
 
 | requirement | proof means | exact theorem / evidence | status |
 |---|---|---|---|
-| DET-1 same-seed determinism | L + E + W + N | `Detsim.runO_agree`, `Detsim.runO_add`, `Detsim.runT_replay`; 100/100 `7b723751aa86c9b5` (x86 A4, arm64); 100/100 `0b7b1e31c631ef1f` (MT); trace header/plan hash; runner self-check | model proved; implementation refinement N-1 |
-| DET-2 seed sensitivity | E + N | seed 1 vs 2 hashes `7b723751aa86c9b5`/`8976574a764f24f8`; arm64 seeds 2–4 distinct; MT seeds differ | measured only; N-7 |
+| DET-1 same-seed determinism | L + E + W + N | `Detsim.runO_agree`, `Detsim.runO_add`, `Detsim.runT_replay`; 100/100 `ccaf76fe843c8580` (x86 A4, arm64); 100/100 `0b7b1e31c631ef1f` (MT); trace header/plan hash; runner self-check | model proved; implementation refinement N-1 |
+| DET-2 seed sensitivity | E + N | seed 1 vs 2 hashes `ccaf76fe843c8580`/`7324d7c671fed1c5`; arm64 seeds 2–4 distinct; MT seeds differ | measured only; N-7 |
 | DET-3 cross-lane replay | L + D | `Detsim.runT_replay`, `Detsim.runO_tblSpec`; `formal/diff/semantic_diff.py` (real kernel vs Lean models); `wb diff` | model proved; concrete handlers N-1 |
 | DET-4 cross-arch parity | D + E + N | A4 and MT digests and order hash equal on x86/arm64 (`docs/arm64-parity.md`); scheduler seed-independent in `Sched.fifo_seed_independent` | order equality measured; general proof N-3 |
-| DET-5 trace canonicality | L + D + W + CBMC | `Seed.fnv1a_toNat`, `fnv_chunks_eq`, `cSort_eq_pySort`, `pyCanon_perm`, `seedHashC_eq`, `parseLines_total`, `tokenAt_some_lt`, `cTokensOf_len`, `cParse_events_len`, `snprintfWrite_lt`, `canonLine_fits_160`; `SeedCore.coreCanonLine_refines`, `coreSort_refines`, `coreHash_refines`; CBMC `seed_core.h` 9/9 assertions (`VERIFICATION SUCCESSFUL`); `diff_seed_hash.py` 199/199; PID/TID ordinal virtualisation | canonical core code-level refined; trace-field virtualisation by tests |
+| DET-5 trace canonicality | L + D + W + CBMC | `Seed.fnv1a_toNat`, `fnv_chunks_eq`, `cSort_eq_pySort`, `pyCanon_perm`, `seedHashC_eq`, `parseLines_total`, `tokenAt_some_lt`, `cTokensOf_len`, `cParse_events_len`, `snprintfWrite_lt`, `canonLine_fits_160`; `SeedCore.coreCanonLine_refines`, `coreSort_refines`, `coreHash_refines`; CBMC `seed_core.h` 8/8 assertions (`VERIFICATION SUCCESSFUL`); `diff_seed_hash.py` 199/199; PID/TID ordinal virtualisation | canonical core code-level refined; trace-field virtualisation by tests |
 | EFF-1 exact-once effect | L + T + W | `Detsim.effCount_len`, `runO_tblSpec`, `stepO_tblSpec`, `stepO_tbl_len_succ`; `Core` interface (`Detsim.Core`); trace contiguity | model + interface only; no type system N-2 |
 | EFF-2 suspend/resume | L | `Detsim.runO_add` | proved |
 | EFF-3 rollback | L | `Detsim.rollback_runO`, `rollback_tbl_len`, `rollback_drops_discarded`, `rollback_no_leak`, `restore_tbl_len`, `restore_capture` | proved for model; QEMU-realisation N-5 |
@@ -407,7 +407,7 @@ Proof means used below:
 | SCH-1 FIFO scheduler | L + E + N | `Sched.enqueue_mem`, `dispatch_preserves_pending`, `runDispatch_preserves_pending`, `fifo_no_starvation`, `fifo_position_dispatched`, `fifo_enqueue_order`, `fifo_seed_independent`, `fifo_deterministic`; 100/100 order hash | model proved; C/BPF N-1 |
 | SCH-2 SMP seeded scheduler | E + N | mode 2 100/100; seeds 2–4 differ; mode 1 rejected; CFS 5 digests; order hash x86/arm64 equal | measured; proof N-6 |
 | SCH-3 userspace scheduler | E + W + N | `wb run --sched` MATCH (selftest 6476, visguard 4542); `sched.pick`; cooperative futex waits | no full run-queue proof N-6 |
-| TMR-1 sleep-skip / advance | L + E + N | `vclock_step_exact` for read step; ptrace virtual sleep advance (pilot); kernel skip measured; clock contract | kernel advance + model N-4 |
+| TMR-1 sleep-skip / advance | L + E + N | `vclock_step_exact` for read step; ptrace virtual sleep advance (pilot); kernel kprobe+override sleep advance measured on x86 and arm64 (TTL 100/100 `162380f3d28e8884`, mask-21 negative); clock contract | kernel advance + model N-4 |
 | TMR-2 timer expiry | N + E | no model; sleep/yield eBPFOS component measured (0.02 ms in scope vs 50 ms out) | proof N-4 |
 | IO-1 IO completion order | E + W + N | QEMU timers 2/2, block/net replay, serial logs; single-vCPU serialisation | empirical; model N-5/IO |
 | IO-2 CPU nondeterminism removal | E + N | 5/5 identical TCG boot; A4 ablations; ASLR/PID/RDRAND masking; `nokaslr random.trust_cpu=off` | empirical; proof N-1 |
@@ -419,7 +419,7 @@ Proof means used below:
 | FLT-6 proc.pause | E + W + N | implemented in serial scheduler (`809e178`): `proc.pause at= actor= until=`; PodChaos pod-failure compiles | implemented; operational semantics N-8 |
 | FLT-7 sched.pick | E + W | serial scheduler tests (`sched_interleave.seed`; LOG ABAB…) | semantics N-8 |
 | FLT-8 until window | E + W + N | `until=` window on disk/net/clock events; `sanity.sh` test 13 | implemented; operational semantics N-8 |
-| FLT-9 seed parser/hash | L + D + CBMC | `Seed.*` theorems (see DET-5); `SeedCore.*` bridge + CBMC `seed_core.h` 9/9; strict fail-closed parse; `diff_seed_hash.py` 199/199; `sanity.sh` test 10 hash parity | canonical/hash core code-level refined; parser implementation still differential |
+| FLT-9 seed parser/hash | L + D + CBMC | `Seed.*` theorems (see DET-5); `SeedCore.*` bridge + CBMC `seed_core.h` 8/8; strict fail-closed parse; `diff_seed_hash.py` 199/199; `sanity.sh` test 10 hash parity | canonical/hash core code-level refined; parser implementation still differential |
 | FLT-10 fault witness | W + N | trace annotations; count/fired assertion | runtime only |
 | MUL-1..4 lockstep | E + N | `cluster/` (`multid sim` single-process, `multid coord` socket lockstep, QEMU guest arm); N=2 451 steps / 323 / 266 / 57, N=2/4/8 per-node hashes identical across arms; `make cluster-verify` | product landed (`cluster/`); model + proof N-9 |
 | SNP-1 VM snapshot | E + W + N | `H_record == H0 == H1 == H2`; patched QEMU 8.2.2; QMP stop rule | measured; formal N-5 |
@@ -460,7 +460,7 @@ is in CI or in `make formal`.
 
 | # | gap | affected requirements | plan → done condition |
 |---|---|---|---|
-| **N-1** | Lean models are not refined to the actual C/BPF/kernel code (`detsim_ptrace.c`, `seed.cpp`, `inv.cpp`, `detsim_eff.c`, `detsim_eff_arm64.c`, BPF programs). **Closed for `inv.cpp` decisions (CBMC 7/7 + `OracleCore`)** and **for the shared seed canonicalise/sort/hash core `seed/seed_core.h` (CBMC 9/9 + `SeedCore`)**, both used by `wb` and the in-process twin; still open: the seed parser/syscall tracer/kernel/BPF code and the Lean↔C refinement itself beyond these pure cores. | DET-1, DET-3, DET-5, FLT-9, CLK-2, SCH-1, RNG-1, IO-2 | Extend the differential tests to call the C++ `wb seed` and C twin; add a witness mode that checks effect-index monotonicity/no-reuse/rollback at every effect point; bounded-model-check or prove the pure helpers (SplitMix64, FNV-1a, virtual clock arithmetic, canonicaliser) equivalent to Lean (CBMC/ESBMC or Lean-extracted spec). Done when every shared helper has a proof or bounded proof plus a CI differential. |
+| **N-1** | Lean models are not refined to the actual C/BPF/kernel code (`detsim_ptrace.c`, `seed.cpp`, `inv.cpp`, `detsim_eff.c`, `detsim_eff_arm64.c`, BPF programs). **Closed for `inv.cpp` decisions (CBMC 7/7 + `OracleCore`)** and **for the shared seed canonicalise/sort/hash core `seed/seed_core.h` (CBMC 8/8 + `SeedCore`)**, both used by `wb` and the in-process twin; still open: the seed parser/syscall tracer/kernel/BPF code and the Lean↔C refinement itself beyond these pure cores. | DET-1, DET-3, DET-5, FLT-9, CLK-2, SCH-1, RNG-1, IO-2 | Extend the differential tests to call the C++ `wb seed` and C twin; add a witness mode that checks effect-index monotonicity/no-reuse/rollback at every effect point; bounded-model-check or prove the pure helpers (SplitMix64, FNV-1a, virtual clock arithmetic, canonicaliser) equivalent to Lean (CBMC/ESBMC or Lean-extracted spec). Done when every shared helper has a proof or bounded proof plus a CI differential. |
 | **N-2** | No type-level linear effect / refinement guard in production: double-consume or rollback-leak is only prevented by conventions and tests. | EFF-1, EFF-5 | Define a linear capability token (effect handle) for the effect table and clock/RNG handles in F* or Lean; prove `consume` is one-shot and rollback drops capabilities; generate/check the C++ API against it (or add a checked state-machine header + proof of its transitions). Done when the API cannot double-consume and the proof is in CI. |
 | **N-3** | Cross-architecture parity is measured, not proved. | DET-4, SCH-2, arm64 | Formalise the seeded bucket scheduler and the order hash function; prove dispatch order is independent of arch-specific data; add an x86 + arm64 CI job comparing `oh` for pinned seeds and the A4 digest. Done when the theorem exists and CI runs both arches. |
 | **N-4** | Clock/timer proof covers one monotone counter only; no `clock.jump`, sleep advance, independent REALTIME/MONOTONIC, `gettimeofday`/`time`/`times`, `timerfd`/POSIX timers, per-CPU or compat paths. | CLK-1, CLK-2, CLK-3, TMR-1, TMR-2 | Extend `Clock.lean` to a `(rt, mono)` state with `read`, `advance(dt)`, `jump(ms)` and prove contract preservation (with the documented negative-jump exception); model a virtual timer queue ordered by `(deadline, insertion)` and prove expiry order; add differential probes for every syscall on x86 and arm64. Done when each surface has a theorem + differential test. |
@@ -496,7 +496,7 @@ v1.0 is done when **all** of the following hold simultaneously:
    `until` is implemented fail-closed; `wb install` is sparse and its CI template
    fails until a real repo target is supplied.
 4. **Kernel & WB kernel** — the pinned kernel recipe builds x86_64 and arm64;
-   A4 100/100 seed 1 `7b723751aa86c9b5`, seed 2 20/20 `8976574a764f24f8`,
+   A4 100/100 seed 1 `ccaf76fe843c8580`, seed 2 20/20 `7324d7c671fed1c5`,
    multi-thread 100/100 `0b7b1e31c631ef1f` with matching order hash; every ablation
    is nondeterministic; full stack speed ≤ 1.0× host native (measured 0.62× with
    `mitigations=off pti=off`); sleep-skip advances virtual time and TTL works.

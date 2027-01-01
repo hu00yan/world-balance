@@ -163,9 +163,11 @@ interchangeable at contract level:
 Seed code-level refinement: `SeedCore.lean` defines the Lean bridge for the
 shared C canonicalisation/hash core `seed/seed_core.h` (`coreCanonLine_refines`,
 `coreSort_refines`, `coreHash_refines`); `formal/cbmc/seed_core_refinement.cpp`
-(+ `run_seed.sh` / `run.sh`) proves the actual C core's canonical line, sort
-permutation/order, and FNV hash for all inputs (CBMC 9/9; the pinned
-`f438bc0e47053b03` hash is covered by `wb seed`/sanity). `wb` and `detsim_trace.h` both call this core.
+(+ `run.sh`) proves the actual C core's sort permutation/order and FNV hash
+for all inputs, and branch-complete canonical-line cases with truncation
+refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
+harness). The canonical formatter is a bounded manual writer, so CBMC sees
+the same bytes as `wb` and the C twin without libc `snprintf`. `wb` and `detsim_trace.h` both call this core.
 
 Code-level refinement: `OracleCore.lean` mirrors the pure decisions of
 `oracle/src/inv_core.hpp` and proves each fires iff the corresponding
