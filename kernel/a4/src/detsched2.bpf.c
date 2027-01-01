@@ -15,6 +15,14 @@
  */
 #include <scx/common.bpf.h>
 
+#ifdef DETSIM_SCX_618
+#define DETSIM_INSERT(p, dsq, slice, ef) scx_bpf_dsq_insert((p), (dsq), (slice), (ef))
+#define DETSIM_CONSUME(dsq) scx_bpf_dsq_move_to_local(dsq)
+#else
+#define DETSIM_INSERT(p, dsq, slice, ef) scx_bpf_dispatch((p), (dsq), (slice), (ef))
+#define DETSIM_CONSUME(dsq) scx_bpf_consume(dsq)
+#endif
+
 char _license[] SEC("license") = "GPL";
 
 struct {
@@ -84,18 +92,23 @@ void BPF_STRUCT_OPS(ds_enqueue, struct task_struct *p, u64 enq_flags)
 	u64 *seed = bpf_map_lookup_elem(&cfg, &s);
 
 	if (!is_target(p)) {
-		scx_bpf_dispatch(p, SCX_DSQ_LOCAL, SCX_SLICE_DFL, enq_flags);
+		DETSIM_INSERT(p, SCX_DSQ_LOCAL, SCX_SLICE_DFL, enq_flags);
 		return;
 	}
 	if (mode && *mode == 2 && seed) {
 		u64 b = task_prio(p, *seed) & 3;
-		scx_bpf_dispatch(p, 20 + b, SCX_SLICE_INF, enq_flags);
+		DETSIM_INSERT(p, 20 + b, SCX_SLICE_INF, enq_flags);
 	} else {
 		if (mode && *mode == 1 && seed && (*seed & 1))
 			enq_flags |= SCX_ENQ_HEAD;
-		scx_bpf_dispatch(p, DSQ_FIFO, SCX_SLICE_INF, enq_flags);
+		DETSIM_INSERT(p, DSQ_FIFO, SCX_SLICE_INF, enq_flags);
 	}
+#ifdef DETSIM_SCX_618
+	if (enq_flags == 0)
+		p->scx.slice = 0;
+#else
 	scx_bpf_kick_cpu(0, SCX_KICK_IDLE);
+#endif
 }
 
 void BPF_STRUCT_OPS(ds_dispatch, s32 cpu, struct task_struct *prev)
@@ -113,7 +126,7 @@ void BPF_STRUCT_OPS(ds_dispatch, s32 cpu, struct task_struct *prev)
 #pragma unroll
 		for (int i = 0; i < 4; i++) {
 			u32 b = (u32)((cur + i) & 3);
-			if (scx_bpf_consume(20 + b)) {
+			if (DETSIM_CONSUME(20 + b)) {
 				if (curp)
 					*curp = (b + 1) & 3;
 				return;
@@ -121,7 +134,7 @@ void BPF_STRUCT_OPS(ds_dispatch, s32 cpu, struct task_struct *prev)
 		}
 		return;
 	}
-	scx_bpf_consume(DSQ_FIFO);
+	DETSIM_CONSUME(DSQ_FIFO);
 }
 
 SEC(".struct_ops.link")

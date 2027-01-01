@@ -8,6 +8,16 @@
  */
 #include <scx/common.bpf.h>
 
+/* 6.12 uses scx_bpf_dispatch/scx_bpf_consume; 6.18 renamed them and changed
+ * yield re-enqueue semantics (build with -DDETSIM_SCX_618 against 6.18). */
+#ifdef DETSIM_SCX_618
+#define DETSIM_INSERT(p, dsq, slice, ef) scx_bpf_dsq_insert((p), (dsq), (slice), (ef))
+#define DETSIM_CONSUME(dsq) scx_bpf_dsq_move_to_local(dsq)
+#else
+#define DETSIM_INSERT(p, dsq, slice, ef) scx_bpf_dispatch((p), (dsq), (slice), (ef))
+#define DETSIM_CONSUME(dsq) scx_bpf_consume(dsq)
+#endif
+
 char _license[] SEC("license") = "GPL";
 
 struct {
@@ -57,8 +67,13 @@ void BPF_STRUCT_OPS(ds_enqueue, struct task_struct *p, u64 enq_flags)
 	if (mode && *mode == 1 && seed && c0 == 'w' && c1 >= '0' && c1 <= '9')
 		dsq = RANK_BASE + rank_of((u64)(c1 - '0'), *seed);
 
-	scx_bpf_dispatch(p, dsq, SCX_SLICE_INF, enq_flags);
+	DETSIM_INSERT(p, dsq, SCX_SLICE_INF, enq_flags);
+#ifdef DETSIM_SCX_618
+	if (enq_flags == 0)
+		p->scx.slice = 0;
+#else
 	scx_bpf_kick_cpu(0, SCX_KICK_IDLE);
+#endif
 }
 
 void BPF_STRUCT_OPS(ds_dispatch, s32 cpu, struct task_struct *prev)
@@ -72,7 +87,7 @@ void BPF_STRUCT_OPS(ds_dispatch, s32 cpu, struct task_struct *prev)
 	mode = bpf_map_lookup_elem(&cfg, &z);
 	if (!mode)
 		return;
-	scx_bpf_consume(DSQ_FIFO);
+	DETSIM_CONSUME(DSQ_FIFO);
 	if (*mode == 1) {
 		u32 c = 2, s = 1;
 		u64 *rrp = bpf_map_lookup_elem(&cfg, &c);
@@ -84,7 +99,7 @@ void BPF_STRUCT_OPS(ds_dispatch, s32 cpu, struct task_struct *prev)
 			for (r = 0; r < NR_RANK; r++) {
 				u64 rk = (start + r) % NR_RANK;
 
-				if (scx_bpf_consume(RANK_BASE + rk)) {
+				if (DETSIM_CONSUME(RANK_BASE + rk)) {
 					*rrp = rk + 1;
 					break;
 				}
