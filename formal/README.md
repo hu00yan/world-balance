@@ -175,6 +175,9 @@ Proved: `node_random_deterministic`, `link_delay_deterministic`,
 `link_drop_deterministic`, `step_deterministic`, `run_same_seed`,
 `run_same_seed_state`, `run_step_comm`, `run_add`, `time_travel_replay`,
 `time_travel_first_step`, `deliver_after_send`, `same_seed_same_drop`.
+The constants in `lockstep_vector_*` are mirrored by the Go test
+`cluster/internal/node/lockstep_vectors_test.go` (RNG stream, link delay/drop
+and deterministic step), so a change on either side breaks CI.
 
 Linear effect handle: `EffectHandle.lean` defines the handle operations behind
 `src/wb/effect_handle.hpp` (`consume`, `suspend`, `fork`, `rollback`,

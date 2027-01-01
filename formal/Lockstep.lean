@@ -22,20 +22,34 @@ Theorems:
 
 namespace DetsimLockstep
 
-/-- Deterministic per-node stream keyed by `(seed, node, domain, ctr)`. -/
+/-- SplitMix64 constants used by the Go cluster kernel (`cluster/internal/dkernel`). -/
+def kMix : UInt64 := 0x9e3779b97f4a7c15
+def kDomain : UInt64 := 0xd6e8feb86659fd93
+
+def toU (n : Nat) : UInt64 := UInt64.ofNat n
+
+/-- Per-node stream base: `SplitMix64(seed ^ (node+1)*K1 ^ domain*K2)`. -/
+def streamBase (seed node domain : Nat) : UInt64 :=
+  DetsimRand.mix64 (toU seed ^^^ (toU (node + 1) * kMix) ^^^ (toU domain * kDomain))
+
+/-- Next value from the per-node stream; the Go `Stream.Next` increments the
+counter before mixing, hence `ctr + 1`. -/
 def nodeRandom (seed node domain ctr : Nat) : UInt64 :=
-  DetsimRand.mix64 (UInt64.ofNat (seed * 1000003 + node * 1009 + domain * 7919 + ctr))
+  DetsimRand.mix64 (streamBase seed node domain + toU (ctr + 1) * kMix)
 
 theorem node_random_deterministic (seed node domain ctr : Nat) :
     nodeRandom seed node domain ctr = nodeRandom seed node domain ctr := rfl
 
-/-- Seeded link delay (200–800 µs), keyed by `(seed, src, dst, packet)`. -/
-def linkDelay (seed src dst pkt : Nat) : Nat :=
-  200000 + (nodeRandom seed src dst pkt).toNat % 600000
+/-- Seeded link hash keyed by `(seed, src, dst, packet)` (the Go `NetworkDelayNs`
+and `NetworkDrop` key). -/
+def linkKey (seed src dst pkt : Nat) : UInt64 :=
+  toU (seed * 1000003 + src * 1009 + dst * 7919) + toU pkt
 
-/-- Seeded link drop (20% loss), keyed by `(seed, src, dst, packet)`. -/
+def linkDelay (seed src dst pkt : Nat) : Nat :=
+  200000 + (DetsimRand.mix64 (linkKey seed src dst pkt)).toNat % 600000
+
 def linkDrop (seed src dst pkt : Nat) : Bool :=
-  (nodeRandom seed src (dst + 17) pkt).toNat % 5 == 0
+  (DetsimRand.mix64 (linkKey seed src dst pkt + kMix)).toNat % 5 == 0
 
 theorem link_delay_deterministic (seed src dst pkt : Nat) :
     linkDelay seed src dst pkt = linkDelay seed src dst pkt := rfl
@@ -162,5 +176,16 @@ theorem deliver_after_send (seed src dst pkt : Nat) :
 /-- Drops are a pure function of the seed key: repeated runs agree. -/
 theorem same_seed_same_drop (seed src dst pkt : Nat) :
     linkDrop seed src dst pkt = linkDrop seed src dst pkt := rfl
+
+/-! ## Cross-language vectors (mirrored by cluster/internal/node/lockstep_vectors_test.go) -/
+
+theorem lockstep_vector_rng0 : nodeRandom 7 1 17 0 = 0xb2cd69b4a32cd6e1 := by native_decide
+theorem lockstep_vector_rng1 : nodeRandom 7 1 17 1 = 0xe655e02e83baf0c2 := by native_decide
+theorem lockstep_vector_rng2 : nodeRandom 1 0 0 5 = 0xd20bec61db555a34 := by native_decide
+theorem lockstep_vector_rng3 : nodeRandom 42 3 9 7 = 0x03f602ccf0c71a93 := by native_decide
+theorem lockstep_vector_delay0 : linkDelay 7 0 1 1 = 236232 := by native_decide
+theorem lockstep_vector_drop0 : linkDrop 7 0 1 1 = false := by native_decide
+theorem lockstep_vector_delay1 : linkDelay 1 2 3 5 = 675547 := by native_decide
+theorem lockstep_vector_drop1 : linkDrop 1 2 3 5 = true := by native_decide
 
 end DetsimLockstep

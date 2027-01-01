@@ -140,3 +140,7 @@ import Lockstep
 #print axioms DetsimLockstep.time_travel_first_step
 #print axioms DetsimLockstep.deliver_after_send
 #print axioms DetsimLockstep.same_seed_same_drop
+
+#print axioms DetsimLockstep.lockstep_vector_rng0
+#print axioms DetsimLockstep.lockstep_vector_delay0
+#print axioms DetsimLockstep.lockstep_vector_drop1
