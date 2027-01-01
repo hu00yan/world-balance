@@ -65,6 +65,10 @@ jobs:
       - name: Linear effect handle compile-time enforcement
         run: make linear-effect-test FTLC="$HOME/ftlc"
 
+      - name: Harness sanity suite
+        if: runner.arch == 'X64'
+        run: bash harness/tests/sanity.sh
+
       - name: Deterministic regression — same seed twice must MATCH
         if: runner.arch == 'X64'
         run: |
