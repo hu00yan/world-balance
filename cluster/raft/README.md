@@ -115,3 +115,14 @@ and extracts failover, net_failover and virtio_net modules for the guest.
 - `raft_clock_branch3.py` — 3-node savevm/loadvm multiverse replay: branch A vs branch B
 - `build_initrd.sh` — guest initramfs builder
 - `go.mod`, `go.sum` — hashicorp/raft v1.7.2
+
+## Known flake and root cause
+
+`make cluster-raft3-verify` can rarely produce a different `log_hash` on the fault arm
+while `cmd_hash` and `state_hash` stay pinned. The saved witness shows the surviving
+nodes applying the post-crash commands in **term 4 rather than term 3**: both followers
+timed out in the same election and split the vote, so a second election was needed. The
+shared-clock coordinator's slice gate can have host-load-dependent skew (up to ~1.6 s
+observed versus Raft's default 1 s heartbeat/election and 500 ms leader lease), which lets
+one follower run ahead before the other is stopped. The Raft workload itself is not
+nondeterministic; tighter gating or CPU pinning of the QEMU guests removes the trigger.

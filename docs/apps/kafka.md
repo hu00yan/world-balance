@@ -212,8 +212,18 @@ producer/consumer flow above is the application-level substitute.
 - **G5 — timed waits and JVM threads under the serial scheduler.** `kafka-storage.sh`
   (shell → JVM) does not finish in 120 s under `--sched`; the same watchdog/park rules
   that deadlocked DuckDB 2.0.1 teardown apply to the JVM's thread pools.
-- **G6 — cluster lane flake.** `make cluster-raft3-verify` run 3 changed `log_hash` while
-  the pinned runs 0-2 stayed stable.
+- **G6 — cluster lane flake (root-caused).** `make cluster-raft3-verify` run 3 changed
+  `log_hash` while the pinned runs 0-2 stayed stable. The saved failed run
+  (`~/wbapps/cluster/out/raft3_fault/run3`) shows nodes 1/2 applying idx 12..23 in
+  **term 4** instead of **term 3**, while `cmd_hash`/`state_hash` are unchanged: after the
+  leader shutdown the two followers both timed out in the same election, split the vote,
+  and held a second election. The trigger is the coordinator's shared-clock gate skew
+  (observed per-slice max skew 0.03–1641 ms; Hasicorp Raft default heartbeat/election is
+  1 s and leader lease 500 ms): a delayed guest governor lets one follower run far ahead,
+  so both followers reach the election timeout together. Fresh egress-a runs: 8/8
+  no-fault and 8/8 fault passed, but the skew is host-load dependent; mitigations are
+  tighter gating / pinning the QEMU guests to dedicated host CPUs (or a deterministic
+  per-node election stagger), not a Raft-config change.
 
 Until G1-G5 are closed, a JVM application (Kafka) gets an honest **DIVERGED**, not a
 MATCH: the benchmark for a JVM workload is the per-section witnesses above.
