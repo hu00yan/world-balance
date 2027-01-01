@@ -1,0 +1,150 @@
+# MinIO under world-balance
+
+Measured 2027-01-01 on egress-a (Ubuntu 24.04.5, Linux 6.18.0-boxd7 x86_64, 8 vCPU),
+MinIO built from source (`github.com/minio/minio` `7aac2a2`, Go 1.24.8), `boto3 1.34.46`.
+World-balance `main` `eb35d11`, built with `ftlc 0.5.11`.
+
+## 1. Install
+
+`dl.min.io` no longer serves MinIO binaries — `GET /server/minio/release/linux-amd64/minio`
+answers **410 Gone** ("The open-source MinIO Server, MinIO Client (mc) and MinIO KES projects
+are archived and no longer maintained"). The pilot builds the server from source instead:
+
+```sh
+curl -sSL -o go.tgz https://go.dev/dl/go1.24.8.linux-amd64.tar.gz && tar xzf go.tgz
+git clone -q --depth 1 https://github.com/minio/minio ~/minio-src     # go.mod: go 1.24.0
+cd ~/minio-src && GOROOT=$HOME/go GOPATH=$HOME/gopath GOTOOLCHAIN=local \
+  PATH=$HOME/go/bin:$PATH go build -o ~/wb-apps/bin/minio .
+~/wb-apps/bin/minio --version     # minio version DEVELOPMENT.GOGET, go1.24.8
+pip3 install --user --break-system-packages boto3
+```
+
+## 2. Native workload
+
+Driver: [`apps/minio/minio_driver.py`](../../apps/minio/minio_driver.py). It starts
+
+```
+minio server <cwd>/data --address 127.0.0.1:9100 --console-address 127.0.0.1:9101
+```
+
+with `MINIO_ROOT_USER=minioadmin`, `MINIO_ROOT_PASSWORD=minioadmin`, `MINIO_BROWSER=off`,
+waits on `GET /minio/health/live`, then over the S3 API: `CreateBucket wbucket`,
+`PutObject` ×4 (`alpha.txt`, `dir/beta.txt`, `gamma.bin`, `delta.txt`), `GetObject` ×3
+compared byte-for-byte, `ListObjectsV2`, and stops the server (process group SIGTERM).
+
+```
+$ python3 apps/minio/minio_driver.py 9100
+PUT alpha.txt len=10
+PUT dir/beta.txt len=9
+PUT gamma.bin len=16
+PUT delta.txt len=11
+GET alpha.txt len=10 match=True
+GET dir/beta.txt len=9 match=True
+GET gamma.bin len=16 match=True
+LIST alpha.txt,delta.txt,dir/beta.txt,gamma.bin
+minio_ops=7 exit=0                      # 0.74 s wall
+```
+
+## 3. MinIO under wb
+
+```sh
+cd ~/wb-rmq
+MINIO_BIN=$HOME/wb-apps/bin/minio GOMAXPROCS=1 \
+  ./wb run --seed 7 --fresh-cwd -- python3 /home/boxd/wb-apps/minio_driver.py 9100
+```
+
+| run | result | hashes / notes |
+|---|---|---|
+| plain, seed 7, first pair | **DIVERGED** at event 11526 | A `11526\|2\|brk\|a0=0\|115933184` vs B `11526\|1\|read\|fd=5 cnt=50000\|0`; rep1 51,701 ev `28b8531a4223b658` exit 1, rep2 50,240 ev `69bb2baad468630a` exit 1 |
+| plain, seed 7, clean rep | **DIVERGED** at event 11526 | A `11527\|1\|close\|fd=6\|0` vs B `11525\|2\|execve\|path=minio\|0`; rep1 67,230 ev `9339c4ab5b5bc3dc` **exit 0** (PUT 4 / GET 3 / LIST, `minio_ops=7`), rep2 48,159 ev `79ef69f967f89c0e` exit 4 |
+| `--sched`, seed 7 | **stalled** | Go runtime spin (below), 571,942 events in 5 min with no forward progress |
+
+The workload does run under wb: in the rep that gets a clean start the driver prints the
+full PUT/GET/LIST flow and exits 0 (the rep1 of the run above). The same-seed pair does
+not match, and the first divergence is always in the **process-start interleave**, before
+the S3 traffic:
+
+* rep1 vs rep2 differ on which of the two tracees gets the next event after the client's
+  `fork/exec` of the server (`close fd=6` vs `execve minio`, or `brk` vs `read fd=5`
+  inside boto3's import). The plain lane follows threads but schedules them by arrival,
+  so two actions that are not synchronised by the workload land in different orders.
+* Under wb the server needs ~60-90k syscalls to reach `/minio/health/live` = 200
+  (~2.5 min wall). A client that polls the health endpoint while the server boots
+  advances the virtual clock on every `sleep`, so a *clock-budgeted* poll gives up
+  before the port opens; the driver had to become attempt-counted (`attempts=`, not
+  `time.time()`), and even then the rep can end with the server still spinning.
+* `--sched` does not help: with the serial scheduler the Go runtime stalls in
+  `runtime.osyield` — `nanosleep(0, 20000)` + two `clock_gettime` per iteration, every
+  `nanosleep` carrying `FAULT=virt_sleep advance_ns=20000` — 571,942 events and no
+  progress (also with `GOMAXPROCS=1`). The same 20 µs spin shows up in the plain lane
+  whenever the server is idle.
+
+### 3.1 Fault injection (`disk.errno`)
+
+`./wb seed new --seed 7 --disk-errno EIO@1,write,count=1 --out minio_fault.seed` (seed hash
+`bfe5c7f6cd1bc979`), then
+`./wb run --seedfile minio_fault.seed --fresh-cwd -- python3 minio_driver.py 9100`.
+
+| run | result | hashes / notes |
+|---|---|---|
+| fault, seed 7 | **DIVERGED** at event 11526 (same start-up interleave) | rep1 exit 3 1,847,107 ev `0a0f25955f6d7b7e`, rep2 exit 3 1,853,140 ev `c8da6f2b2e4f41f5` |
+
+The fault itself is delivered identically in both reps: at seq 68460 the first matching
+write of the traced MinIO server takes EIO —
+
+```
+68460|6|write|fd=5 cnt=8 data=89cd31291d2aefa4 FAULT=disk_errno|-5
+```
+
+— and the server never reaches `/minio/health/live`; the driver times out with
+`MINIO_TIMEOUT port=9100` (exit 3) in both reps. The trace still diverges at the same
+process-start event (`11525|2|execve|path=minio|0` vs `11527|1|close|fd=6|0`), and the Go
+idle spin turns a failing boot into ~1.85M events per rep.
+
+## 4. Upstream test suite (minio/minio Go tests)
+
+`go test` on a slice of the internal packages that do not need a running cluster:
+
+```sh
+cd ~/minio-src
+GOROOT=$HOME/go GOPATH=$HOME/gopath GOTOOLCHAIN=local PATH=$HOME/go/bin:$PATH \
+  go test ./internal/bucket/lifecycle/ ./internal/s3select/sql/ ./internal/crypto/ ./internal/event/
+ok  	github.com/minio/minio/internal/bucket/lifecycle	0.011s
+ok  	github.com/minio/minio/internal/s3select/sql	0.029s
+ok  	github.com/minio/minio/internal/crypto	0.008s
+ok  	github.com/minio/minio/internal/event	0.095s
+```
+
+4 packages / 0 failures. The repo carries 143 `cmd/*_test.go` files plus ~90 across the
+`internal/*` packages; this slice is the part that runs standalone without a MinIO
+deployment.
+
+**Under wb**: `go test -c -o /tmp/lifecycle.test ./internal/bucket/lifecycle/` and
+
+```sh
+./wb run --seed 7 --fresh-cwd -- /tmp/lifecycle.test
+#   rep1 exit=0 events=5124 hash=cc62e00a90f7a91a   PASS
+#   rep2 exit=0 events=4819 hash=0e91d215d19b92ac   PASS
+#   DIVERGED at event 221: A 222|2|clock_gettime ...  B 221|3|rseq ...
+```
+
+The package's tests pass in both reps under wb (`PASS` on stdout), and the trace again
+diverges at a Go thread start (`rseq` vs `clock_gettime`), not at a functional step.
+
+## 5. Simulator gaps found
+
+1. **Go runtime `osyield` spin vs the virtual clock** — an idle Go process (MinIO server,
+   and the Go test binary) spins `nanosleep(20µs)` + 2×`clock_gettime`; wb treats each
+   `nanosleep` as `FAULT=virt_sleep` and advances the virtual clock 20 µs, so the spin
+   both fills the trace (hundreds of thousands of events) and races the clock ahead of
+   real progress. Under `--sched` it never leaves the loop (571,942 events, no progress).
+2. **Process-start interleave** — the same-seed pair diverges at the client/server
+   start-up boundary (`close` vs `execve`, `brk` vs `read`) even though the workload
+   itself is identical; the boot ordering between the python client and the minio server
+   is not pinned by the seed.
+3. **`/minio/health/live` is 200 only after ~60-90k traced syscalls** — a poll loop
+   counted in virtual time burns its budget before that; server-ready waits under wb need
+   attempt counts or a start-up event, not `time.time()`.
+4. **Port hygiene** — a previous traced run that is interrupted leaves its `minio server`
+   alive on 127.0.0.1:9100; the next run's driver then talks to the stale (untraced)
+   server (`BucketAlreadyOwnedByYou`) and the trace does not contain the S3 traffic.
