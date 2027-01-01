@@ -169,6 +169,13 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Multi-node lockstep: `Lockstep.lean` models the shared logical clock, seeded
+node RNG (`nodeRandom`), seeded link delay/drop, event ordering and `run`.
+Proved: `node_random_deterministic`, `link_delay_deterministic`,
+`link_drop_deterministic`, `step_deterministic`, `run_same_seed`,
+`run_same_seed_state`, `run_step_comm`, `run_add`, `time_travel_replay`,
+`time_travel_first_step`, `deliver_after_send`, `same_seed_same_drop`.
+
 Linear effect handle: `EffectHandle.lean` defines the handle operations behind
 `src/wb/effect_handle.hpp` (`consume`, `suspend`, `fork`, `rollback`,
 `capture`, `restore`) and proves their EFF-1..6 correspondence:

@@ -8,6 +8,7 @@ import Rand
 import Sched
 import Ebpfos
 import EffectHandle
+import Lockstep
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -125,3 +126,17 @@ import EffectHandle
 #print axioms Detsim.handle_eff6_capture_restore
 #print axioms Detsim.handle_stepO_agree
 #print axioms Detsim.handle_contracts
+
+-- multi-node lockstep / time travel (Lockstep.lean)
+#print axioms DetsimLockstep.node_random_deterministic
+#print axioms DetsimLockstep.link_delay_deterministic
+#print axioms DetsimLockstep.link_drop_deterministic
+#print axioms DetsimLockstep.step_deterministic
+#print axioms DetsimLockstep.run_same_seed
+#print axioms DetsimLockstep.run_same_seed_state
+#print axioms DetsimLockstep.run_step_comm
+#print axioms DetsimLockstep.run_add
+#print axioms DetsimLockstep.time_travel_replay
+#print axioms DetsimLockstep.time_travel_first_step
+#print axioms DetsimLockstep.deliver_after_send
+#print axioms DetsimLockstep.same_seed_same_drop
