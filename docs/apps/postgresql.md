@@ -287,3 +287,13 @@ This is an upstream-suite packaging/compiler gap, not a world-balance determinis
    (same `pclose() failed: No child processes` above). The trace also diverges massively
    because the test driver's untraced children (initdb, postmaster, psql) run on the real
    clock and their completion order leaks into the parent's syscalls.
+
+### Post-fix verification by the wb-apps thread (`d9c0abc`, rebuilt on detsim-box)
+
+- The two-run single-user recipe above (same `pgdata-pristine`, `ipcrm -a`, seed 7,
+  `--repeat 1`) now gives **`MATCH events=1474 hash=2ba3456a09ae3be1`** (both runs exit 0).
+- `initdb` under `wb run` still fails on the post-fix tracer, with a different error:
+  `FATAL: could not create directory "base/1": No such file or directory` /
+  `PANIC: cannot abort transaction 1, it was already committed` (exit 1, 43856 events,
+  hash `9b377ce6e1fb2d4d`), so the pg_regress suite still cannot initialise a cluster
+  inside the traced tree.

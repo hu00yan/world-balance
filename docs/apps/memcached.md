@@ -271,3 +271,11 @@ source with FTLC too), so the suite runs against the distro binary at the expect
 Minimal gaps to make the upstream suite runnable under world-balance: virtualise `times`;
 fix the traced parent's `wait4` on followed children; expose a way to trace one child
 process of an untraced harness (signal-transparent).
+
+### Post-fix verification by the wb-apps thread (`d9c0abc`, rebuilt on detsim-box)
+
+- With the post-fix tracer (follow-threads-by-default) the set/get run no longer returns:
+  `wb run --seed 7 -- memcached -A -p 11311 ...` and the `--sched` variant both hang until
+  killed (client loop `CLIENT_DONE` repeats, server never exits on `shutdown`). The
+  shutdown-liveness gap recorded in the post-fix note above is reproducible in this
+  workload.
