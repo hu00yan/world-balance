@@ -113,9 +113,9 @@ doctor: READY — run `wb run --seed 7 -- ./your-binary args`
 $ ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
 seed   7  plan=0b05667c08e0cfc2  events=0
 outdir /home/boxd/wb-v1-clean/.wb/runs/run-20270101-030708
-rep1   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
-rep2   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
-diff  rep1 vs rep2: MATCH events=39 hash=2003a21264c5391a exit_A=0 exit_B=0
+rep1   exit=0   events=39   hash=3d1b9ab5b7a43ee9 events=39 exit=0
+rep2   exit=0   events=39   hash=3d1b9ab5b7a43ee9 events=39 exit=0
+diff  rep1 vs rep2: MATCH events=39 hash=3d1b9ab5b7a43ee9 exit_A=0 exit_B=0
 RESULT: MATCH
 
 == [2/4] inject a fault: EIO on disk ops at syscall seq 10

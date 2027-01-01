@@ -1,7 +1,7 @@
 
 == [0/4] build with FTLC + doctor
 $ make -j8
-built wb + harness + oracle + covloop workloads (0s)
+built wb + harness + oracle + covloop workloads (1s)
 $ ./wb doctor
 [OK  ] runtime                          C++23 / FTLC single binary
 [OK  ] platform                         Linux/x86_64
@@ -18,10 +18,10 @@ doctor: READY — run `wb run --seed 7 -- ./your-binary args`
 == [1/4] same seed twice -> identical trace
 $ ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
 seed   7  plan=0b05667c08e0cfc2  events=0
-outdir /home/boxd/wb-latest2/.wb/runs/run-20270101-032835-uE7b1r
-rep1   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
-rep2   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
-diff  rep1 vs rep2: MATCH events=39 hash=2003a21264c5391a exit_A=0 exit_B=0
+outdir /home/boxd/wb-latest2/.wb/runs/run-20270101-081940-YtdPuQ
+rep1   exit=0   events=39   hash=3d1b9ab5b7a43ee9 events=39 exit=0
+rep2   exit=0   events=39   hash=3d1b9ab5b7a43ee9 events=39 exit=0
+diff  rep1 vs rep2: MATCH events=39 hash=3d1b9ab5b7a43ee9 exit_A=0 exit_B=0
 RESULT: MATCH
 
 == [2/4] inject a fault: EIO on disk ops at syscall seq 10
@@ -54,4 +54,4 @@ $ ./wb covloop --iters 100 --reps 1 --arms covbh,blind --out .wb/results_seed.js
 [seed] rep=0 arm=blind  cov= 37 corpus=  1 behaviors=   5 viol=yes@12
 wrote .wb/results_seed.json
 
-demo: OK in 1s
+demo: OK in 2s

@@ -186,6 +186,11 @@ static void det_cat(char *d, size_t cap, const char *fmt, ...) {
 static const char *det_ptrword(unsigned long long v) { return v ? "ptr" : "null"; }
 
 static const char *det_trace_path(const char *p, char *buf, size_t cap) {
+    char cwd[512];
+    if (!strcmp(p, ".") || (getcwd(cwd, sizeof cwd) && !strcmp(p, cwd))) {
+        snprintf(buf, cap, "<cwd>");
+        return buf;
+    }
     const char *b = strrchr(p, '/');
     if (b && b[1]) p = b + 1;
     snprintf(buf, cap, "%s", p);
