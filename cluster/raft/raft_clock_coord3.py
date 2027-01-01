@@ -234,8 +234,9 @@ def main():
         args.fault_k = -1
     rows = []
     ok = True
+    base_out = args.out
     for i in range(args.runs):
-        args.out = os.path.join(args.out, f"run{i}")
+        args.out = os.path.join(base_out, f"run{i}")
         r = run(args)
         if r is None:
             ok = False
