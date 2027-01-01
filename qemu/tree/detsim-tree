@@ -1,0 +1,376 @@
+#!/usr/bin/env python3
+"""detsim-tree: deterministic snapshot tree (minimal multiverse) on QEMU 8.2.2 icount.
+
+Nodes:
+  boot   root       cold boot -> guest prints TREE_READY H0=<state hash>
+  fork   snapshot   QMP stop + savevm "fork" (paused at TREE_READY)
+  leaf*  leaf       fresh QEMU loading snapshot "fork" + console input -> H_leaf
+
+Every leaf is named, has a parent edge, a snapshot it can be re-entered from, and a
+deterministic hash. The tree is a JSON file with a CLI list/show/path/replay/verify.
+"""
+import argparse
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+DEFAULTS = {
+    "qemu": os.path.expanduser("~/qemu-8.2.2/build/qemu-system-x86_64"),
+    "kernel": os.path.join(ROOT, "vmlinuz-virt"),
+    "initrd": os.path.join(ROOT, "initramfs.cpio.gz"),
+}
+ICCOUNT = "shift=10,sleep=off,align=off"
+APPEND = "console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog"
+DEFAULT_LEAVES = (("leaf-a", "alpha"), ("leaf-b", "beta"))
+
+
+class QMP:
+    def __init__(self, path, timeout=30):
+        self.s = None
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if os.path.exists(path):
+                try:
+                    self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    self.s.connect(path)
+                    break
+                except OSError:
+                    self.s = None
+            time.sleep(0.02)
+        if self.s is None:
+            raise RuntimeError("cannot connect qmp " + path)
+        self.s.settimeout(60)
+        self.f = self.s.makefile("rwb")
+        self.cmd("qmp_capabilities")
+
+    def cmd(self, execute, arguments=None):
+        obj = {"execute": execute}
+        if arguments:
+            obj["arguments"] = arguments
+        self.f.write((json.dumps(obj) + "\n").encode())
+        self.f.flush()
+        while True:
+            line = self.f.readline()
+            if not line:
+                raise RuntimeError("qmp closed")
+            msg = json.loads(line)
+            if "return" in msg:
+                return msg["return"]
+            if "error" in msg:
+                raise RuntimeError(str(msg["error"]))
+
+    def hmc(self, cmdline):
+        return self.cmd("human-monitor-command", {"command-line": cmdline})
+
+    def close(self):
+        try:
+            self.s.close()
+        except Exception:
+            pass
+
+
+class Serial:
+    def __init__(self, path, timeout=30):
+        self.s = None
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if os.path.exists(path):
+                try:
+                    self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                    self.s.connect(path)
+                    break
+                except OSError:
+                    self.s = None
+            time.sleep(0.02)
+        if self.s is None:
+            raise RuntimeError("cannot connect serial " + path)
+        self.buf = b""
+        self.lock = threading.Lock()
+        self.done = False
+        self.th = threading.Thread(target=self._reader, daemon=True)
+        self.th.start()
+
+    def _reader(self):
+        while True:
+            try:
+                d = self.s.recv(4096)
+            except OSError:
+                d = b""
+            if not d:
+                with self.lock:
+                    self.done = True
+                return
+            with self.lock:
+                self.buf += d
+
+    def wait(self, pattern, timeout=120):
+        rx = re.compile(pattern.encode())
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            with self.lock:
+                m = rx.search(self.buf)
+                if m:
+                    return m
+                if self.done:
+                    raise RuntimeError("serial closed while waiting for %r; tail=%r" % (pattern, self.buf[-300:]))
+            time.sleep(0.02)
+        with self.lock:
+            tail = self.buf[-400:]
+        raise TimeoutError("timeout waiting for %r; tail=%r" % (pattern, tail))
+
+    def send(self, data):
+        self.s.sendall(data.encode())
+
+    def close(self):
+        try:
+            self.s.close()
+        except Exception:
+            pass
+
+
+def base_args(qemu, kernel, initrd, disk, qmp_path, ser_path):
+    return [
+        qemu, "-machine", "pc", "-accel", "tcg,thread=single", "-smp", "1", "-m", "512",
+        "-display", "none", "-no-reboot", "-nodefaults", "-monitor", "none",
+        "-rtc", "base=2000-01-01T00:00:00",
+        "-kernel", kernel, "-initrd", initrd,
+        "-cpu", "qemu64,-rdrand,-rdseed", "-net", "none",
+        "-append", APPEND,
+        "-drive", "file=%s,if=none,id=rr" % disk,
+        "-icount", ICCOUNT,
+        "-qmp", "unix:%s,server=on,wait=off" % qmp_path,
+        "-serial", "unix:%s,server=on,wait=off" % ser_path,
+    ]
+
+
+def cleanup_proc(p, q, s):
+    try:
+        q.cmd("quit")
+    except Exception:
+        pass
+    try:
+        p.wait(timeout=15)
+    except Exception:
+        p.kill()
+        p.wait()
+    s.close()
+    q.close()
+
+
+def run_branch(qemu, kernel, initrd, disk, qmp_path, ser_path, snapshot, inp, err_path):
+    """Fresh QEMU process, loadvm <snapshot>, deliver console input <inp>, return leaf hash."""
+    for p in (qmp_path, ser_path):
+        if os.path.exists(p):
+            os.unlink(p)
+    p = subprocess.Popen(base_args(qemu, kernel, initrd, disk, qmp_path, ser_path),
+                         stdout=subprocess.DEVNULL, stderr=open(err_path, "ab"))
+    q = QMP(qmp_path)
+    s = Serial(ser_path)
+    q.cmd("stop")
+    lv = q.hmc("loadvm %s" % snapshot)
+    if "Error" in str(lv):
+        raise RuntimeError("loadvm %s failed: %r" % (snapshot, lv))
+    s.send(inp + "\n")
+    q.cmd("cont")
+    m = s.wait(r"TREE_LEAF input=(\S+) H=([0-9a-f]{64})", timeout=180)
+    h = m.group(2).decode()
+    cleanup_proc(p, q, s)
+    return h
+
+
+def build_tree(outdir, qemu, kernel, initrd, leaves=DEFAULT_LEAVES):
+    os.makedirs(outdir, exist_ok=True)
+    disk = os.path.join(outdir, "disk.qcow2")
+    qmp1 = os.path.join(outdir, "qmp1.sock")
+    ser1 = os.path.join(outdir, "ser1.sock")
+    for p in (disk, qmp1, ser1):
+        if os.path.exists(p):
+            os.unlink(p)
+    qimg = os.path.join(os.path.dirname(qemu), "qemu-img")
+    if not os.path.exists(qimg):
+        qimg = "qemu-img"
+    subprocess.run([qimg, "create", "-f", "qcow2", disk, "64M"], check=True, capture_output=True)
+
+    # --- machine 1: cold boot -> root -> savevm fork
+    p1 = subprocess.Popen(base_args(qemu, kernel, initrd, disk, qmp1, ser1),
+                          stdout=subprocess.DEVNULL,
+                          stderr=open(os.path.join(outdir, "qemu-boot.stderr"), "wb"))
+    q1 = QMP(qmp1)
+    s1 = Serial(ser1)
+    m = s1.wait(r"TREE_READY H0=([0-9a-f]{64})", timeout=180)
+    h_root = m.group(1).decode()
+    q1.cmd("stop")
+    saved = False
+    last = ""
+    for attempt in range(20):
+        last = str(q1.hmc("savevm fork"))
+        if "Error" not in last:
+            saved = True
+            break
+        q1.cmd("cont")
+        time.sleep(0.05)
+        q1.cmd("stop")
+    if not saved:
+        raise RuntimeError("savevm fork failed: %r" % last)
+    cleanup_proc(p1, q1, s1)
+
+    nodes = {
+        "boot": {"kind": "root", "parent": None, "edge": None, "hash": h_root,
+                 "state": "cold boot; guest prints TREE_READY H0"},
+        "fork": {"kind": "snapshot", "parent": "boot", "edge": "savevm fork",
+                 "snapshot": "fork", "hash": h_root,
+                 "state": "QMP stop + savevm fork; paused at TREE_READY"},
+    }
+    # --- one fresh machine per leaf, each loading the same snapshot
+    for i, (name, inp) in enumerate(leaves):
+        h = run_branch(qemu, kernel, initrd, disk,
+                       os.path.join(outdir, "qmp-leaf%d.sock" % i),
+                       os.path.join(outdir, "ser-leaf%d.sock" % i),
+                       "fork", inp, os.path.join(outdir, "qemu-leaf%d.stderr" % i))
+        nodes[name] = {"kind": "leaf", "parent": "fork",
+                       "edge": {"input": inp, "op": "console"},
+                       "snapshot": "fork", "hash": h}
+
+    tree = {
+        "schema": "detsim-tree v1",
+        "root": "boot",
+        "config": {"icount": ICCOUNT, "append": APPEND,
+                   "qemu": os.path.basename(qemu),
+                   "kernel": os.path.basename(kernel),
+                   "initrd": os.path.basename(initrd)},
+        "nodes": nodes,
+    }
+    with open(os.path.join(outdir, "tree.json"), "w") as f:
+        json.dump(tree, f, indent=2)
+        f.write("\n")
+    return tree
+
+
+def replay_leaf(outdir, name, qemu, kernel, initrd):
+    with open(os.path.join(outdir, "tree.json")) as f:
+        tree = json.load(f)
+    node = tree["nodes"][name]
+    if node["kind"] != "leaf":
+        raise SystemExit("%s is not a leaf" % name)
+    disk = os.path.abspath(os.path.join(outdir, "disk.qcow2"))
+    qmp = os.path.join(outdir, "qmp-r.sock")
+    ser = os.path.join(outdir, "ser-r.sock")
+    h = run_branch(qemu, kernel, initrd, disk, qmp, ser, node["snapshot"],
+                   node["edge"]["input"], os.path.join(outdir, "qemu-replay.stderr"))
+    ok = (h == node["hash"])
+    print("REPLAY %s from snapshot %s with input=%r -> H=%s  %s" % (
+        name, node["snapshot"], node["edge"]["input"], h,
+        "MATCH" if ok else "MISMATCH (recorded %s)" % node["hash"]))
+    return ok
+
+
+def load_tree(d):
+    with open(os.path.join(d, "tree.json")) as f:
+        return json.load(f)
+
+
+def path_of(tree, name):
+    out = []
+    cur = name
+    while cur is not None:
+        out.append(cur)
+        cur = tree["nodes"][cur]["parent"]
+    return list(reversed(out))
+
+
+def leaves_from(a):
+    if not a.leaf:
+        return DEFAULT_LEAVES
+    out = []
+    for spec in a.leaf:
+        n, _, v = spec.partition("=")
+        if not n or not v:
+            raise SystemExit("--leaf wants NAME=INPUT, got %r" % spec)
+        out.append((n, v))
+    return tuple(out)
+
+
+def main():
+    ap = argparse.ArgumentParser(prog="detsim-tree")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def common(p):
+        p.add_argument("--qemu", default=DEFAULTS["qemu"])
+        p.add_argument("--kernel", default=DEFAULTS["kernel"])
+        p.add_argument("--initrd", default=DEFAULTS["initrd"])
+        p.add_argument("--leaf", action="append", default=[], metavar="NAME=INPUT",
+                       help="leaf name and console input; repeatable (default leaf-a=alpha, leaf-b=beta)")
+
+    b = sub.add_parser("build", help="run the multiverse, write tree.json")
+    b.add_argument("dir")
+    common(b)
+
+    l = sub.add_parser("list", help="list all nodes of a tree")
+    l.add_argument("dir")
+
+    sh = sub.add_parser("show", help="show one node")
+    sh.add_argument("dir")
+    sh.add_argument("node")
+
+    pa = sub.add_parser("path", help="lineage from root to node")
+    pa.add_argument("dir")
+    pa.add_argument("node")
+
+    r = sub.add_parser("replay", help="re-enter a leaf from its snapshot and re-check its hash")
+    r.add_argument("dir")
+    r.add_argument("node")
+    common(r)
+
+    v = sub.add_parser("verify", help="rebuild into a scratch dir and compare every node hash")
+    v.add_argument("dir")
+    common(v)
+
+    a = ap.parse_args()
+
+    if a.cmd == "build":
+        t = build_tree(a.dir, a.qemu, a.kernel, a.initrd, leaves_from(a))
+        print("built tree in %s: %d nodes" % (a.dir, len(t["nodes"])))
+        for n in t["nodes"]:
+            print("  %-8s %-8s hash=%s" % (n, t["nodes"][n]["kind"], t["nodes"][n]["hash"]))
+    elif a.cmd == "list":
+        t = load_tree(a.dir)
+        print("root %s  (%d nodes)" % (t["root"], len(t["nodes"])))
+        for n, nd in t["nodes"].items():
+            print("%-8s kind=%-8s parent=%-5s hash=%s%s" % (
+                n, nd["kind"], nd.get("parent") or "-", nd["hash"],
+                (" edge=%s" % json.dumps(nd["edge"])) if nd.get("edge") is not None else ""))
+    elif a.cmd == "show":
+        t = load_tree(a.dir)
+        print(json.dumps(t["nodes"][a.node], indent=2))
+    elif a.cmd == "path":
+        t = load_tree(a.dir)
+        print(" -> ".join(path_of(t, a.node)))
+    elif a.cmd == "replay":
+        ok = replay_leaf(a.dir, a.node, a.qemu, a.kernel, a.initrd)
+        sys.exit(0 if ok else 1)
+    elif a.cmd == "verify":
+        t0 = load_tree(a.dir)
+        with tempfile.TemporaryDirectory() as td:
+            t1 = build_tree(td, a.qemu, a.kernel, a.initrd, leaves_from(a))
+            bad = []
+            for n in t0["nodes"]:
+                h0 = t0["nodes"][n]["hash"]
+                h1 = t1["nodes"].get(n, {}).get("hash")
+                print("%-8s run1=%s run2=%s %s" % (n, h0[:16], (h1 or "MISSING")[:16],
+                                                   "MATCH" if h0 == h1 else "DIFF"))
+                if h0 != h1:
+                    bad.append(n)
+            print("VERIFY %s (%d/%d identical)" % ("OK" if not bad else "FAILED " + ",".join(bad),
+                                                    len(t0["nodes"]) - len(bad), len(t0["nodes"])))
+            sys.exit(0 if not bad else 1)
+
+
+if __name__ == "__main__":
+    main()
