@@ -121,6 +121,7 @@ single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay
 | `kernel/ebpf/` | eBPF capability probes (what stock kernels allow: raw tracepoint vs fmod_ret vs struct_ops), hand-written BPF bytecode | capability table for boxd 6.18 / Ubuntu 6.8 / 6.17 (`kernel/ebpf/README.md`) |
 | `kernel/a4/` | whole-guest integration: vDSO patch + seeded RNG + raw-tp clock + syscall-boundary `time()` hook + sleep-skip fmod_ret + sched_ext FIFO in one boot (`detsim_eff.c`, FTLC) | 100/100 identical hash with the full stack, each of the six ablations nondeterministic (`kernel/a4/README.md`) |
 | `speed/` | SPEED lane: KVM + patched guest kernel vs ptrace/seccomp, and the **layer boundary table** (`LAYERS.md`: what we take over / forward to the real kernel / leave to hardware) | full A4 stack with `mitigations=off pti=off`: **0.62× host native** (light stack 0.39×) vs ptrace 46.5–52.4×, seccomp 23.4–26.9× (`speed/RESULTS.md`, `speed/README.md`) |
+| `kernel/ebpfos/`, `docs/ebpfos-5level.md` | eBPFOS 7.1.8 finding: the `copy_table+0x8f` crash is a 5-level paging (LA57) bug in `ptview.c` `map_page()`, which walks only 4 levels; workaround boot parameter **`no5lvl`** (or `-cpu host,la57=off`), real fix `kernel/ebpfos/ptview-5level.patch` (adds the P4D level + entry checks) | validated on egress-b; unblocks the per-netns HTTP fastpath: **apache-fastpath 17.67× native (p99 6.61 → 0.141 ms)** with `no5lvl`, **17.36× (p99 5.75 → 0.116 ms)** on the patched 5-level kernel; redis-get publish/rollback ok (`docs/ebpfos-5level.md`) |
 | `kernel/a2/` | round-1 sched_ext study (`detsched.bpf.c`, `scxload2.c`) | kept for provenance; E2 in `kernel/laneA` is the working loader |
 | `kernel/arm64/` | **arm64 kernel route**: self-built arm64 Linux 6.12.99 + QEMU `-M virt -accel hvf` on Apple Silicon; vDSO patch, arm64 raw-tp clock (`clock_gettime` 113 + `gettimeofday` 169), kernel RNG, fmod_ret time/sleep, sched_ext (single-DSQ FIFO + SMP seeded buckets `detsched2.bpf.c`), all in one boot (`detsim_eff_arm64.c`, `workload_mt.c`, FTLC a64-linux) | A4 workload same seed **100/100 identical hash** (`7b723751aa86c9b5`, same digest as x86), seed=2 20/20 (`8976574a764f24f8`), 7 ablations nondeterministic; 14-thread SMP workload mode 2 **100/100** (`0b7b1e31c631ef1f`), interleaving order hash `oh` byte-identical to x86 ARM2; parity table `docs/arm64-parity.md`, port table `docs/arm64-port.md`, recipe `kernel/arm64/README.md` |
 | `qemu/b/`, `qemu/b2/`, `qemu/b3/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`); **device determinism** (timers/block/net/serial/kbd) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU; timers 2/2 with icount, block needs `blkreplay`, net needs `filter-replay`, `sleep=off`+`rr=record` drops external input (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`, `qemu/devices.md`) |
@@ -220,6 +221,51 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
 CPU0); use the SMP-safe `detsched2.bpf.c` (mode 0/2) for `-smp 2/4`. `./wb doctor` on an
 arm64 host reports `platform` as expected for the userspace tracer and points at this route.
 
+## Performance (measured)
+
+KVM + patched-guest-kernel determinism vs host native (same FTLC `target bench`, 500k ops,
+egress-a; details `speed/RESULTS.md`):
+
+| arm | vs host native |
+|---|---|
+| **full A4 stack** with `mitigations=off pti=off` | **0.62×** — no slowdown |
+| lightweight stack (mask 1) | **0.39×** |
+| same full stack, default mitigations | 2.10× |
+| ptrace tracer | 46.5–52.4× |
+| seccomp user-notif | 23.4–26.9× |
+
+eBPFOS 7.1.8 kernel-component layer (egress-b, AMD EPYC, nested KVM; SPEED10 + FIX) —
+after the `no5lvl` workaround / `ptview-5level.patch` (`docs/ebpfos-5level.md`):
+
+| workload | native → component | result |
+|---|---|---|
+| `examples/apache-fastpath` (per-netns receive fastpath), `no5lvl` | 20,485 → 361,984 serv/s | **17.67×**, p99 **6.61 → 0.141 ms**, fast-path share ≈ 1.0, byte-identical responses |
+| same, patched 5-level kernel (no boot arg) | 22,621 → 392,651 serv/s | **17.36×**, p99 **5.75 → 0.116 ms** |
+| syscall microbench, sleep-dominated (`nanosleep(1ms)` skipped) | 870 → 104,712 ops/s (fast_only) / 98,039 (fast_det) | **110–118×** (the 1 ms wait becomes 0) |
+| syscall microbench, `fast_det` (deterministic clock/RNG/sleep/yield) | — | mix 1.24–1.42×, `getrandom` 1.67–1.68×, `clock_gettime` 1.10–1.25×, `time()` 0.93×, `sched_yield` 1.31–1.99× |
+| `examples/redis-get` (kernel-cached 264 B reply) | — | publish/rollback ok (`no5lvl`); recorded speed only ~2.5× |
+
+Determinism in the eBPFOS component layer: with the deterministic clock + SplitMix
+`getrandom` + sleep/yield components published in one cgroup scope, two independent boots
+produce a **byte-identical trace** (`rt=1700000000.000000000`, `mono=1000.123456789`,
+same getrandom sequence); native and skip-only arms differ between boots; rollback restores
+the real clock/RNG. Determinism is not an overhead here: the mix benchmark goes from 2.11 M
+(bare aot kernel) to 3.23–3.70 M ops/s with the components on.
+
+**Is 10× reachable?**
+
+| workload | 10× reachable? | why |
+|---|---|---|
+| static HTTP / DNS answered in the kernel receive callback (per-netns fastpath) | **yes — 17.36–17.67× measured** | eBPFOS `apache-fastpath` after the `no5lvl` workaround / 5-level patch (was blocked by the `copy_table+0x8f` release bug, now fixed) |
+| syscall microbench dominated by sleep / wait | **yes — 110–118×** | sleep/yield component returns 0 immediately (empty wait removed; deterministic L4 semantics, not the kernel doing less work) |
+| Redis GET (kernel-cached small reply) | no (~2.5×) | even without the crash only ~2.4–2.5× is recorded |
+| syscall microbench dominated by clock / rand / time | no (1.1–1.7×) | those syscalls are already ~80–260 ns; specialisation saves about half |
+| compute-bound workload | no | the kernel hot path is not the bottleneck |
+
+The earlier SPEED10 conclusion ("10× HTTP/Redis unmeasurable — blocked by a release bug")
+is superseded: the bug's root cause is the 5-level `ptview.c` walk and the workaround/fix
+above restores the HTTP 10× arm.
+
 ## What this cannot do (honest gaps)
 
 - **Snapshot/time travel is VM-level and single-vCPU only.** Patched QEMU 8.2.2 does
@@ -239,6 +285,10 @@ arm64 host reports `platform` as expected for the userspace tracer and points at
   `getrandom` (error-injection whitelist only has `__do_sys_ni_syscall` on stock 6.8).
 - **A3 does not intercept RDRAND/RDSEED** (`arch_get_random_*`); boot with `nokaslr
   random.trust_cpu=off` for full kernel RNG determinism.
+- **eBPFOS 7.1.8 is an x86-64 kernel image with a 5-level paging bug.** The bundle crashes
+  on any host that boots LA57 (`copy_table+0x8f` in `ptview.c`); use `no5lvl` (or the
+  shipped `ptview-5level.patch`) — see `docs/ebpfos-5level.md`. The component layer is
+  x86-64 only.
 - **arm64 is the kernel route only; TCG/record-replay/eBPFOS are not ported.** The userspace
   `wb` tracer stays Linux x86_64 (ptrace + x86_64 syscall numbers). On arm64 the
   deterministic run is the self-built kernel under QEMU/HVF. Missing on arm64: QEMU

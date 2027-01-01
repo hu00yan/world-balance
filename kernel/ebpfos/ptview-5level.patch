@@ -1,0 +1,44 @@
+--- ptview.orig.c	2027-01-01 00:16:52
++++ ptview.c	2027-01-01 00:16:56
+@@ -299,11 +299,12 @@
+  unsigned long address = page->address;
+  unsigned int index = pgd_index(address);
+  struct ptview_slot *slot = find_slot(binding, index);
++ p4d_t *p4d;
+  pud_t *pud;
+  pmd_t *pmd;
+  pte_t *pte;
+  void *copy;
+- /* Four levels, folded p4d. Upper permission bits stay exactly as before. */
++ /* Four levels, plus the p4d level when the host runs five-level paging. */
+  if (!slot) {
+   struct ptview_slot *old = find_slot(mm->context.ptview, index);
+   /* Never derive the next mapping from a previous private path. */
+@@ -315,12 +316,27 @@
+   slot->selected = __pgd(__pa(copy) | (pgd_val(slot->original) & ~PTE_PFN_MASK));
+  } else {
+   copy = (void *)pgd_page_vaddr(slot->selected);
++ }
++#if CONFIG_PGTABLE_LEVELS > 4
++ if (pgtable_l5_enabled()) {
++  p4d = (p4d_t *)copy + p4d_index(address);
++  if (!p4d_present(*p4d)) return -EINVAL;
++  copy = copy_table(binding, (void *)p4d_pgtable(*p4d), false);
++  if (!copy) return -ENOMEM;
++  set_p4d(p4d, __p4d(__pa(copy) | (p4d_val(*p4d) & ~PTE_PFN_MASK)));
++  pud = (pud_t *)copy + pud_index(address);
++ } else {
++  pud = (pud_t *)copy + pud_index(address);
+  }
++#else
+  pud = (pud_t *)copy + pud_index(address);
++#endif
++ if (!pud_present(*pud) || pud_leaf(*pud)) return -EINVAL;
+  copy = copy_table(binding, (void *)pud_pgtable(*pud), false);
+  if (!copy) return -ENOMEM;
+  set_pud(pud, __pud(__pa(copy) | (pud_val(*pud) & ~PTE_PFN_MASK)));
+  pmd = (pmd_t *)copy + pmd_index(address);
++ if (!pmd_present(*pmd) || pmd_leaf(*pmd)) return -EINVAL;
+  copy = copy_table(binding, (void *)pmd_page_vaddr(*pmd), true);
+  if (!copy) return -ENOMEM;
+  set_pmd(pmd, __pmd(__pa(copy) | (pmd_val(*pmd) & ~PTE_PFN_MASK)));

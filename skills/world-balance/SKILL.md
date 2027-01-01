@@ -319,6 +319,10 @@ one-command installs:
   clang-18 only for the BPF objects; plain FIFO needs `-smp 1`, SMP uses `detsched2.bpf.c`.
   Parity table (x86 ↔ arm64, measured): `tools/world-balance/docs/arm64-parity.md`;
   port/difference table: `tools/world-balance/docs/arm64-port.md`.
+- `tools/world-balance/docs/ebpfos-5level.md` — eBPFOS 7.1.8 `copy_table+0x8f` crash:
+  5-level paging (LA57) bug in `ptview.c`; boot with `no5lvl` or apply
+  `tools/world-balance/kernel/ebpfos/ptview-5level.patch`. Unblocks the per-netns
+  apache-fastpath (17.36–17.67× native, p99 6.61 → 0.141 ms).
 
 ## Command cheat sheet
 

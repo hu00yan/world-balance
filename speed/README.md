@@ -22,6 +22,10 @@ getrandom, sendto, recvfrom), 500k ops, egress-a.
   the real kernel / leave to hardware), `detsim_kp.c` (FTLC kprobe loader used for the
   kprobe arm), `init3`, `qrun.sh`, `qrun2.sh` (guest init + runners).
 - Launch template with `mitigations=off pti=off`: `qemu/kvm-deterministic-guest.sh`.
+- eBPFOS 7.1.8 kernel-component numbers (apache-fastpath **17.36–17.67× native**, p99
+  6.61 → 0.141 ms; sleep-dominated syscall microbench 110–118×; the 10× reachable /
+  not-reachable table) are in the README "Performance (measured)" section and
+  [`docs/ebpfos-5level.md`](../docs/ebpfos-5level.md).
 
 ## Layer boundary in one line
 
