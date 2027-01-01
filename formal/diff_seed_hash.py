@@ -33,7 +33,11 @@ def check_file(path, label):
             text = f.read()
     except UnicodeDecodeError:
         return None
-    seed = ds.Seed.loads(text)
+    try:
+        seed = ds.Seed.loads(text)
+    except ds.SeedError:
+        # not a detsim-seed document (oracle/seeds/*.seed are binary workload op scripts)
+        return None
     py_hash = seed.hash()
     lean_hash = lean("hash", path).strip()
     py_text = seed.canonical()
@@ -73,9 +77,9 @@ def main():
     for p in files:
         try:
             with open(p, encoding="utf-8") as f:
-                f.read()
+                ds.Seed.loads(f.read())
             bases.append(p)
-        except UnicodeDecodeError:
+        except (UnicodeDecodeError, ds.SeedError):
             pass
     if not bases:
         print("no readable seed files")
