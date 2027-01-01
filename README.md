@@ -280,17 +280,18 @@ namespaced operator (`wb.dev/v1alpha1`) that turns a CR into a Job and writes th
 
 ```bash
 docker build --platform linux/amd64 -f deploy/k8s/Dockerfile -t wb-runner:dev .
-helm install wb-run deploy/k8s/charts/wb-runner --set-file chaos=deploy/k8s/examples/io-fault.yaml
+helm install wb-run deploy/k8s/charts/wb-runner --set-file chaos=deploy/k8s/examples/io-fault.yaml \
+  --set expectExit=3
 kubectl get pod -l app.kubernetes.io/instance=wb-run \
   -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}'
-# operator path (see docs/k8s-e2e-egress-a.md):
-# RESULT: MATCH plan=e651df868b6fbd44 trace-hash=487f211334a69847 repeats=2
+# post-pointer-normalization entrypoint (see docs/k8s-e2e-egress-a.md):
+# RESULT: MATCH plan=e651df868b6fbd44 trace-hash=ec92de082aad7ded repeats=2
 ```
 
 End-to-end on egress-a's k3s with the real `wb-runner:dev` image: the operator-created Job
 pod completed `Succeeded`, `.status` reported `match: true, planHash: e651df868b6fbd44,
-traceHash: 487f211334a69847`; running the entrypoint twice produced the same
-`trace-hash=bdafe37e5204a66b`; an unsupported `IOChaos action: latency` returned
+traceHash: 487f211334a69847` (v1.0 run; post-pointer-normalization the same entrypoint gives
+`trace-hash=ec92de082aad7ded`); an unsupported `IOChaos action: latency` returned
 `RESULT: REFUSED` (exit 2) with a reason; `helm lint` is clean and the chart renders only a
 ConfigMap + Job. The anchor that Chaos Mesh does not have — the syscall-sequence index — is
 the annotation `wb.dev/at`. Anything the seed cannot express exactly (`percent != 100`,

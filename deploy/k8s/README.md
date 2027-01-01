@@ -28,7 +28,7 @@ docker build --platform linux/amd64 -f deploy/k8s/Dockerfile -t wb-runner:dev .
 # install into a namespace without Pod Security Admission enforcement (see §4)
 helm install wb-run deploy/k8s/charts/wb-runner \
   --set-file chaos=deploy/k8s/examples/io-fault.yaml \
-  --set image.repository=wb-runner --set image.tag=dev
+  --set image.repository=wb-runner --set image.tag=dev --set expectExit=3
 
 kubectl wait --for=condition=complete job/wb-run-wb-runner --timeout=5m
 kubectl logs job/wb-run-wb-runner | tail -12
@@ -76,7 +76,7 @@ loaded on a single node and pinned there). Pin the Job with the chart's
 ```bash
 helm install wb-run deploy/k8s/charts/wb-runner \
   --set-file chaos=deploy/k8s/examples/io-fault.yaml \
-  --set image.repository=wb-runner --set image.tag=dev \
+  --set image.repository=wb-runner --set image.tag=dev --set expectExit=3 \
   --set image.pullPolicy=Never \
   --set nodeSelector."kubernetes\.io/hostname"=egress-a
 ```
