@@ -154,6 +154,54 @@ this patch). The 6.18 kernel used for every number here was rebuilt from the pri
 `linux-6.18.71.tar.xz` plus `apply_patches` / `apply_rng_patch` / `apply_scx_618_patch`
 from main; that build reproduces `ccaf76fe843c8580` 100/100.
 
+## 5c. vDSO virtual clock: designed, evaluated, rejected
+
+The remaining ~0.10 s is the sys_exit raw tracepoint program that filters 3 M syscalls.
+The asked-for alternative — make `clock_gettime` / `gettimeofday` / `time()` answer from a
+shared virtual-clock page read by the guest vDSO, so no syscall (and no BPF) is on the
+clock path — was evaluated against the actual 6.12.99 vDSO/vvar code and rejected for
+these concrete couplings:
+
+1. **vvar is a kernel-owned read-only page.** `map_vdso()` maps the `[vvar]` VMA with
+   `VM_READ|VM_MAYREAD|VM_IO|VM_DONTDUMP|VM_PFNMAP` and `vvar_fault()` inserts
+   `__vvar_page` with `vmf_insert_pfn()`. The kernel updates that page itself
+   (seq/clock_mode/basetime per clock, time-namespace offsets). A vDSO clock cannot
+   advance a per-call counter there: the counter would have to be incremented in user
+   mode. Making vvar writable would put kernel-published timekeeping state in reach of
+   the workload; a second writable special mapping would need a new `[vclk]` VMA, a new
+   fault handler, and a new symbol offset in the generated vdso image
+   (`image->sym_*`, used by `vvar_fault` to dispatch pages).
+2. **The tick counter is shared with the effect layer, not just read.** Each call
+   consumes the next 1 ms tick (n = seed*1e6 + counter, one increment per
+   clock_gettime/gettimeofday), and the sleep-skip kprobe and the `clock.jump` fault hook
+   *advance the same counter* (BPF array map `mctr`, one global word across all tasks).
+   Moving that word into a user-mapped page forces the kprobe and the `fault_enter` raw
+   tracepoint to `bpf_probe_write_user` into whichever task's mapping is current, and
+   changes it from a global kernel counter to a per-mm one. That is a new kernel-to-user
+   memory coupling in the effect layer that `shared/eff_core.h` / `Clock.lean` model as
+   pure kernel state, and it is the one piece of the design that gives no way to keep
+   the Lean model and the CBMC-refined decision function true.
+3. **It removes syscalls from the fault engine's sequence space.** `fault_enter` numbers
+   every syscall of the workload (`mseq`; windows are `seq >= at && seq < until`, pct
+   draws hash `seed || seq`). Dropping the two clock syscalls per iteration shifts every
+   seq-indexed window, so the fault-arm pins (`clock.jump at=1`, `disk.errno at=1`, ...)
+   move even if the deterministic value order is unchanged.
+4. **The vvar API itself differs between the two kernels we support.** 6.12 has one
+   `struct vdso_time_data`; 6.18 renamed it per clock to `struct vdso_clock` (the vDSO
+   clock patch already carries both signatures). A vDSO-side virtual clock would need two
+   implementations plus new vdso-image symbols kept in sync, for a ~0.10 s (14 % of the
+   current full stack) gain, while the clock syscall is also a scheduling point the
+   A4/TTL pins were recorded with.
+
+**What was tried in its place (measured, negative):** a per-call BTF `fexit` hook on
+`__x64_sys_clock_gettime` / `__x64_sys_gettimeofday` (mask bit 64, same arithmetic and
+same counter, no raw tracepoint): correct hashes (`ccaf76fe843c8580`, bench checksum
+`3d2bd145c21fde29`) but **slower** — full stack with mask 77 (13|64) is 1.03–1.07 s on
+both kernels vs 0.68–0.78 s with the exit-only raw tracepoint (mask 45). The BPF
+trampoline call per clock reader costs ~0.7 µs (500 k calls), more than the raw
+tracepoint program costs across all 3 M syscalls. The bit stays in the loader as a
+documented negative, off by default.
+
 ## 6. Residual ceiling
 
 The floor after the two fixes is the "plain + kernel RNG" arm: 0.51–0.54 s for 3M
@@ -161,7 +209,9 @@ syscalls, of which the guest kernel itself spends ~0.44 s (micro sum above). The
 is already ~2× cheaper per syscall than the host native path because the host runs with
 its Spectre/Meltdown mitigations on. What is left above the floor:
 
-- clock exit-only raw tracepoint: ~0.10 s (one BPF program per syscall, 3M runs),
+- clock exit-only raw tracepoint: ~0.10 s (one BPF program per syscall, 3M runs) — the
+  vDSO route is rejected above and the fexit route measured slower (1.03 s), so this is
+  the practical floor without moving the effect layer's shared tick into user memory,
 - sched_ext: ~0.03 s,
 - time() and sleep hooks: 0 in this workload.
 

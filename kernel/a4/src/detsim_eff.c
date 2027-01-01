@@ -7,6 +7,7 @@
  *                 (replaces the expensive fmod_ret on ktime_get_real_seconds)
  *   mask bit 8  : fmod_ret skip clock_nanosleep / nanosleep     [timer / hrtimer effect]
  *   mask bit 32 : clock fast path -- exit-only raw tp, arg pointer from pt_regs (no sys_enter)
+ *   mask bit 64 : clock fexit hooks (BTF fexit on __x64_sys_clock_gettime/gettimeofday; no raw tp at all)
  *
  * FTLC-compiled, hand-written BPF bytecode, raw bpf() syscalls (no libbpf/clang).
  */
@@ -71,6 +72,7 @@ struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
 #define PROG_TYPE_TRACING 26
 #define PROG_TYPE_KPROBE 2
 #define ATYPE_MODIFY_RETURN 26
+#define ATYPE_FEXIT 25
 #define CMD_RAW_TP_OPEN 17
 #define FN_map_lookup_elem 1
 #define FN_map_update_elem 2
@@ -288,6 +290,42 @@ static int attach_fmodret(struct prog *p, const char *fn, const char *tag) {
         return -1;
     }
     printf("  EFF fmodret=%s btf=%u ok\n", tag, bid);
+    fflush(stdout);
+    return lfd;
+}
+
+static int attach_fexit(struct prog *p, const char *fn, const char *tag) {
+    static char log[65536];
+    memset(log, 0, sizeof log);
+    u32 bid = btf_func_id(fn);
+    if (!bid) { fprintf(stderr, "fexit %s: BTF id not found\n", fn); return -1; }
+    struct attr_prog_load2 a;
+    memset(&a, 0, sizeof a);
+    a.prog_type = PROG_TYPE_TRACING;
+    a.insn_cnt = (u32)p->n;
+    a.insns = (u64)(uintptr_t)p->ins;
+    a.license = (u64)(uintptr_t)"GPL";
+    a.log_level = 1;
+    a.log_size = sizeof log;
+    a.log_buf = (u64)(uintptr_t)log;
+    a.expected_attach_type = ATYPE_FEXIT;
+    a.attach_btf_id = bid;
+    int pfd = bpf_call(CMD_PROG_LOAD, &a, sizeof a);
+    if (pfd < 0) {
+        fprintf(stderr, "fexit %s load failed: %s\n%s\n", tag, strerror(errno), log);
+        return -1;
+    }
+    struct attr_link_create lc;
+    memset(&lc, 0, sizeof lc);
+    lc.prog_fd = (u32)pfd;
+    lc.target_fd = 0;
+    lc.attach_type = ATYPE_FEXIT;
+    int lfd = bpf_call(CMD_LINK_CREATE, &lc, sizeof lc);
+    if (lfd < 0) {
+        fprintf(stderr, "fexit %s link failed: %s\n", tag, strerror(errno));
+        return -1;
+    }
+    printf("  EFF fexit=%s btf=%u ok\n", tag, bid);
     fflush(stdout);
     return lfd;
 }
@@ -529,6 +567,49 @@ static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_ra
     for (int i = 0; i < nja; i++)
         p.ins[ja_end[i]].off = (s16)(l_exit - ja_end[i] - 1);
     return load_rawtp(&p, "exit");
+}
+
+/* clock fexit hook: runs only on __x64_sys_clock_gettime / __x64_sys_gettimeofday
+ * (BTF writing the virtual ts/tv), no per-syscall raw tracepoint program. */
+static int build_clock_fexit(int mctr, int ptr_off, int usec) {
+    struct prog p;
+    memset(&p, 0, sizeof p);
+    mov_reg(&p, 6, 1);                                   /* ctx = u64 args[] */
+    ldx_dw(&p, 7, 6, 0);                                 /* regs pointer (args[0]) */
+    mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -16);
+    mov_imm(&p, 2, 8);
+    mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, ptr_off);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+    ldx_dw(&p, 7, 10, -16);                              /* r7 = user ts/tv pointer */
+    int j_u = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 0));
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+    E(&p, I(BPF_ST|BPF_W|BPF_MEM, 2, 0, 0, 0));
+    ld_map(&p, 1, mctr);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+    int j_m = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 8, 0, 0);
+    mov_reg(&p, 9, 8);
+    alu(&p, BPF_ADD, 9, 1);
+    stx_dw(&p, 0, 9, 0);
+    mov_reg(&p, 2, 8);
+    alu(&p, BPF_DIV, 2, 1000);
+    alu(&p, BPF_ADD, 2, 1700000000);
+    mov_reg(&p, 3, 8);
+    alu(&p, BPF_MOD, 3, 1000);
+    alu(&p, BPF_MUL, 3, usec ? 1000 : 1000000);
+    E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 2, -24, 0));
+    E(&p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 3, -16, 0));
+    mov_reg(&p, 1, 7);
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -24);
+    mov_imm(&p, 3, 16);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_write_user));
+    int l_exit = p.n;
+    mov_imm(&p, 0, 0);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    p.ins[j_u].off = (s16)(l_exit - j_u - 1);
+    p.ins[j_m].off = (s16)(l_exit - j_m - 1);
+    return attach_fexit(&p, usec ? "__x64_sys_gettimeofday" : "__x64_sys_clock_gettime",
+                        usec ? "__x64_sys_gettimeofday" : "__x64_sys_clock_gettime");
 }
 
 /* fmod_ret on __x64_sys_time (the syscall boundary, not ktime_get_real_seconds):
@@ -1215,7 +1296,11 @@ int main(int argc, char **argv) {
         map_update(mtime, 0, 1700000000ULL + (seed % 1000ULL) * 1000ULL);
     }
     int clk_fast = (mask & EFF_MASK_CLKFAST) != 0;
-    if (eff_mask_clock(mask)) {
+    if (eff_mask_clock(mask) && (mask & EFF_MASK_CLKFEXIT)) {
+        int l1 = build_clock_fexit(mctr, 104, 0);
+        int l2 = build_clock_fexit(mctr, 112, 1);
+        if (l1 < 0 || l2 < 0) return 1;
+    } else if (eff_mask_clock(mask)) {
         int px = build_exit(mc, mr, mctr, mrt, 1, 0, clk_fast);
         if (px < 0) return 1;
         if (!clk_fast) {
