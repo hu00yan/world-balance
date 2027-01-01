@@ -420,6 +420,7 @@ typedef struct {
     pid_t pid;
     int used;
     int in_sys;
+    unsigned long long seq;   /* syscall-sequence number assigned at entry */
     long nr;
     unsigned long long args[6];
     ds_act act;
@@ -883,6 +884,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
     if (!ps->in_sys) {
         /* ---- entry ---- */
         S->seq++;
+        ps->seq = S->seq;
         ps->in_sys = 1;
         ps->nr = (long)r.orig_rax;
         ps->args[0] = r.rdi; ps->args[1] = r.rsi; ps->args[2] = r.rdx;
@@ -1029,6 +1031,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                             pe->at, pe->actor, pe->until, S->seq);
                 }
                 if (S->seq < (unsigned long long)pe->until) S->seq = (unsigned long long)pe->until;
+                ps->seq = S->seq;
             }
         }
         /* ---- seed plan: proc.kill — signal tracee `actor` at its sequence point ---- */
@@ -1202,7 +1205,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             ds_time_advance(S, (unsigned long long)ps->net_delay_ms * VC_NS_PER_MS);
             det_cat(ps->detail, sizeof ps->detail, " FAULT=net_delay advance_ns=%llu", dns);
         }
-        tr_event(&S->tr, S->seq, ps->ord ? ps->ord : ps->pid, nm, ps->detail, logged_ret);
+        tr_event(&S->tr, ps->seq, ps->ord ? ps->ord : ps->pid, nm, ps->detail, logged_ret);
 
         if (need_setregs) set_regs(ps->pid, &r);
     }

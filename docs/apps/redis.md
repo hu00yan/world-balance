@@ -1,0 +1,129 @@
+# Redis under world-balance
+
+Measured 2027-01-01 on egress-b (Ubuntu 24.04.5, Linux 6.18.0-boxd6 x86_64, 8 vCPU),
+`redis-server 7.0.15`, `redis-cli 7.0.15`, `redis-check-rdb`, `redis-check-aof` (apt).
+World-balance `main` `cf1818d` (real-app tracer fixes from the sibling pilot) + this
+thread's per-tracee `ps->seq` fix (see `docs/apps/nginx.md` §5.3). `egress-a` was
+unreachable (`boxd machine exec egress-a` timed out for every command), so the
+kernel/a4 and QEMU/cluster routes were not run.
+
+## 1. Install and workload driver
+
+```sh
+sudo apt-get install -y redis-server      # 7.0.15
+```
+
+Driver: [`apps/redis/redis_driver.c`](../../apps/redis/redis_driver.c). Writes
+`redis.conf` in the fresh cwd and forks `/usr/bin/redis-server redis.conf`:
+
+```
+port <port>
+bind 127.0.0.1
+daemonize no
+dir ./data
+dbfilename dump.rdb
+appendonly yes
+appendfilename appendonly.aof
+appendfsync always
+save ""
+logfile ""
+loglevel warning
+pidfile logs/redis.pid
+```
+
+then sends inline RESP: `SET alpha/beta/gamma`, `INCR counter` ×2, `LPUSH mylist a b c`,
+`SAVE` (RDB), `SET delta`, `GET alpha`, `SHUTDOWN NOSAVE`.
+
+Native smoke (`unshare` PID namespace only to pin the PID natively):
+
+```sh
+~/ftlc-x64-linux -std=gnu++23 -O2 -o redis_driver redis_driver.c
+rm -rf /tmp/rtest && mkdir /tmp/rtest && cd /tmp/rtest
+unshare -rpf --mount-proc ~/wb-apps/redis_driver 16379
+# CMD 0..8 replies +OK/+OK/+OK/:1/:2/:3/+OK/+OK/$3 ; redis_replies=9 exit=0
+# data/dump.rdb (166 B) + data/appendonlydir/{appendonly.aof.1.base.rdb,
+# appendonly.aof.1.incr.aof, appendonly.aof.manifest}
+```
+
+## 2. Redis under wb
+
+### 2.1 Deterministic single-process Redis tools — MATCH
+
+```sh
+cd ~/wb-apps/world-balance
+./wb run --seed 7 --cwd /tmp/rtest/data -- /usr/bin/redis-check-rdb dump.rdb
+#   rep1/rep2 exit=0 events=291 hash=13a82c4e48f670d2   RESULT: MATCH
+./wb run --seed 7 --cwd /tmp/rtest/data -- \
+  /usr/bin/redis-check-aof appendonlydir/appendonly.aof.1.incr.aof
+#   rep1/rep2 exit=0 events=303 hash=053a88ab8afd7b5b   RESULT: MATCH
+```
+
+(Both used to diverge on a 4096-byte `/dev/urandom` read — fixed by the urandom seeding
+in `cf1818d`.)
+
+### 2.2 Serving workload (writes, RDB, AOF)
+
+```sh
+# driver direct as traced root (no namespace wrapper)
+./wb run --seed 7 --fresh-cwd --sched -- ~/wb-apps/redis_driver 16388
+```
+
+Result: the run **does the work** (trace reaches `write fd=10 cnt=166` = AOF, `fsync`,
+`epoll_wait`; `data/appendonlydir/*` and `dump.rdb` are created in the rep cwd) but rep1
+had not finished after 90 s / 9231 events and was still running; no same-seed hash was
+obtained in this session. The slowness is the serial scheduler's 50 ms parking watchdog
+every time redis (or the client) blocks.
+
+The `unshare -rpf` wrapper variant gave `RESULT: MATCH 276bc14b2fe0a768` (1345 events,
+exit 1) on `cf1818d`, but the output shows `unshare: waitpid failed: No child processes`
+and `CONNECT_FAIL` — redis never started, so that is not a serving result.
+
+### 2.3 Fault-injection attempt
+
+Not completed for the same reason (the serving run does not terminate). The seed grammar
+itself is covered by `harness/tests/sanity.sh` (25/25 passing) and the nginx fault run.
+
+## 3. Upstream test suite (redis 7.0.15 `runtest`)
+
+```sh
+cd /tmp && curl -sS -o redis-7.0.15.tar.gz https://download.redis.io/releases/redis-7.0.15.tar.gz
+tar xzf redis-7.0.15.tar.gz && cd redis-7.0.15
+mkdir -p src
+for b in redis-server redis-cli redis-check-rdb redis-check-aof redis-benchmark; do
+  ln -sf /usr/bin/$b src/$b; done
+```
+
+Targeted suites — all green:
+
+```sh
+./runtest --single unit/type/string --single unit/dump --single unit/expire --single unit/multi
+#   All tests passed without errors   (5 s / 22 s / 16 s / 6 s)
+./runtest --single integration/aof --single integration/rdb
+#   All tests passed without errors   (10 s / 6 s)
+```
+
+Full suite `./runtest --clients 1` was still running at the end of the session:
+**1252 `[ok]`, 0 `[err]`** at the last sample (earlier `--clients 4` hit
+`I/O error reading reply` in the diskless-replication tests on a box shared with other
+Redis instances).
+
+Running the Tcl suite under wb was not attempted to completion: the harness forks a
+redis-server per test, uses `/dev/urandom` for `expr rand()` and real wall-clock sleeps,
+which the current serial scheduler cannot drive.
+
+## 4. Simulator gaps found (Redis view)
+
+1. **PID in output/pidfile** — `logs/redis.pid` gets the PID; fixed by `cf1818d` PID
+   virtualization for the ptrace lane.
+2. **`/dev/urandom` seeding** — was unseeded, broke `redis-check-rdb` /
+   `redis-check-aof`; fixed in `cf1818d`.
+3. **Per-tracee seq numbering** — needed the `ps->seq` fix (this thread).
+4. **Two-process serving workload under `--sched` doesn't finish** — the serial scheduler
+   parks on every blocking read/epoll wait with a 50 ms watchdog; a Redis SET/SAVE/AOF run
+   reaches ~9k events and drains minutes without rep2 completing.
+5. **`unshare` inside the trace breaks on PID virtualization** (`waitpid` on an ordinal
+   fails) — see nginx §5.8; don't wrap the workload in `unshare` as the traced root.
+6. **Temp file names with PIDs** (`temp-<pid>.rdb` during `BGSAVE`, not exercised) would
+   rely on PID virtualization now.
+7. **Teardown via `SHUTDOWN NOSAVE`** — the client+server exit is not closed cleanly in
+   serial mode (same as nginx §5.6).
