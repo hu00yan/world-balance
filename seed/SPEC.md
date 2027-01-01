@@ -149,5 +149,5 @@ The parser, canonicalisation and FNV-1a hash above are formalised in Lean 4
 the Python `sorted()` and the C insertion sort, and C-chunked = Python
 single-buffer FNV-1a (`seedHashC_eq`). `formal/SeedMain.lean` builds
 `seedhash`, and `formal/diff_seed_hash.py` cross-checks it against
-`seed/detsim_seed.py` (200/200 on the repo corpus + fuzz + legacy plans).
+`seed/detsim_seed.py` (all cases agree on the repo corpus + fuzz + legacy plans; 199/199 at the time of writing).
 Run `make formal` from the repo root.

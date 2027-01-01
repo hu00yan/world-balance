@@ -313,7 +313,7 @@ make formal                    # = cd formal && bash verify.sh
 ```
 
 It fails on any ``sorryAx``, false witness, or Lean↔Python hash/canonical mismatch
-(`diff_seed_hash: 200 agree, 0 mismatch` on the current corpus). The dedicated workflow is
+(`diff_seed_hash: 199 agree, 0 mismatch` on the current corpus). The dedicated workflow is
 `.github/workflows/formal.yml` (installs elan, the pinned toolchain, runs `verify.sh`).
 The invariant ↔ `inv.cpp` mapping is `docs/oracle-invariants.md`.
 

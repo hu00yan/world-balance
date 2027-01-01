@@ -415,13 +415,13 @@ Proof means used below:
 | FLT-2 net.loss | E + W + N | seed + tracer implementation; `FAULT=net_loss`; sane determinism on repeated runs | operational semantics N-8 |
 | FLT-3 net.delay | E + W + N | implemented on main `7cefb19`: virtual clock advance, no wall sleep; `harness/tests/sanity.sh` test 3c asserts `FAULT=net_delay advance_ns=10000000` and same-seed `MATCH` (17/17); trace annotation | implementation + regression test done; operational semantics proof N-8 |
 | FLT-4 clock.jump | E + W + N | qemu/virtual clock tests; trace `seed-event clock.jump` | semantics N-8 |
-| FLT-5 proc.kill | N + W | **new in v1.0**; trace + exit status witnesses required | not implemented; N-8 |
-| FLT-6 proc.pause | N | optional; PodChaos path | not implemented |
+| FLT-5 proc.kill | E + W + N | implemented in tracer + C/Python twins (`ba980d5`): `proc.kill at= actor= count= signal=`; `sanity.sh` test 14 (SIGKILL exit 137); trace `FAULT=proc_kill` | implemented; operational semantics N-8 |
+| FLT-6 proc.pause | E + W + N | implemented in serial scheduler (`809e178`): `proc.pause at= actor= until=`; PodChaos pod-failure compiles | implemented; operational semantics N-8 |
 | FLT-7 sched.pick | E + W | serial scheduler tests (`sched_interleave.seed`; LOG ABAB…) | semantics N-8 |
-| FLT-8 until window | N + W | **new in v1.0** | not implemented |
+| FLT-8 until window | E + W + N | `until=` window on disk/net/clock events; `sanity.sh` test 13 | implemented; operational semantics N-8 |
 | FLT-9 seed parser/hash | L + D + CBMC | `Seed.*` theorems (see DET-5); `SeedCore.*` bridge + CBMC `seed_core.h` 8/8; strict fail-closed parse; `diff_seed_hash.py` 199/199; `sanity.sh` test 10 hash parity | canonical/hash core code-level refined; parser implementation still differential |
 | FLT-10 fault witness | W + N | trace annotations; count/fired assertion | runtime only |
-| MUL-1..4 lockstep | E + N | MULTI2 handoff: N=2, 10/10 repeats, identical hashes between arms, 451 steps / 323 / 266 / 57; both node hashes | handoff only; product + proof N-9 |
+| MUL-1..4 lockstep | E + N | `cluster/` (`multid sim` single-process, `multid coord` socket lockstep, QEMU guest arm); N=2 451 steps / 323 / 266 / 57, N=2/4/8 per-node hashes identical across arms; `make cluster-verify` | product landed (`cluster/`); model + proof N-9 |
 | SNP-1 VM snapshot | E + W + N | `H_record == H0 == H1 == H2`; patched QEMU 8.2.2; QMP stop rule | measured; formal N-5 |
 | SNP-2 snapshot tree | E + W + N | TREE 4/4 `tree.json` sha256; leaf replay 0.34/0.28 s; 3 independent builds | measured; proof N-5 |
 | SNP-3 time travel | E | leaf replay MATCH | measured |
@@ -434,7 +434,7 @@ Proof means used below:
 | ORC-2 sound/complete checker | L + E + CBMC | `checkAtomicity_iff`, `checkDurability_iff`, `checkRecoveryConsistency_iff`, `checkMonotonicity_iff`, `checkIdempotence_iff`, `witnesses_all`; `cFireAtomicity_refines`, `cFireDurability_refines`, `cFireRecovery_refines`, `cFireMonotonicity_refines`, `cFireIdempotence_refines`; CBMC `inv.cpp` 7/7 (VERIFICATION SUCCESSFUL); mutant matrix; clean scan | code-level refinement proved for the five decision predicates; workload callbacks N-11 |
 | ORC-3 extensibility | E + N | `inv_register`/`inv_report`, lightweight oracle flags; pilot PASS tests | custom semantics N-11 |
 | ORC-4 replay coupling | L | `DetsimOracle.replay_matches_live`, `recovery_deterministic`, `recoverByReplay_idempotent` | proved for model |
-| K8s CRD/compiler | D + W + N | `wb seed from-chaosmesh` golden tests; refusal reasons; helm template | compiler semantics N-13 |
+| K8s CRD/compiler | D + W + N | `wb seed from-chaosmesh` golden tests; refusal reasons; helm template; `deploy/operator` `DeterministicRun` CRD + controller creates ConfigMap + Job and reads verdict | compiler semantics N-13 |
 | eBPFOS components | E + W + N | two-boot normalized equality; in/out scope; rollback; 5-level patch; 17.36–17.67× | no contract theorem N-12 |
 | arm64 parity | D + E | parity table checkmarks; same digests/order hash | speed not measured; general proof N-3 |
 | speed | E + W | 0.62× full / 0.39× light / 2.10× default; ptrace 46.5–52.4×; seccomp 23.4–26.9×; 17.36–17.67× eBPFOS | measurement gate, no proof obligation |
@@ -487,7 +487,7 @@ v1.0 is done when **all** of the following hold simultaneously:
    claimed as proved in README/announcements when its row says N.
 2. **Proof gate** — `make formal` is green: all Lean libraries build with zero
    `sorry`, the axiom audit lists only `propext`, `Quot.sound`, `Classical.choice`,
-   oracle witnesses pass, `diff_seed_hash.py` agrees 200/200, and
+   oracle witnesses pass, `diff_seed_hash.py` agrees on every case (199/199 on the current corpus), and
    `semantic_diff.py` passes on both the real-kernel and virtual arms. CI runs the
    same script on every push/PR.
 3. **Userspace** — `./demo.sh` completes in a few seconds: `wb doctor` READY,
