@@ -84,7 +84,19 @@ static ds_pev_kind ds_plan_kind_of(const char *op) {
     if (!strcmp(op, "net.delay")) return DS_PEV_NET_DELAY;
     if (!strcmp(op, "sched.pick")) return DS_PEV_SCHED_PICK;
     if (!strncmp(op, "effect.", 7)) return DS_PEV_EFFECT;
+    if (!strcmp(op, "proc.kill")) return DS_PEV_PROC_KILL;
+    if (!strcmp(op, "proc.pause")) return DS_PEV_PROC_PAUSE;
     return DS_PEV_UNKNOWN;
+}
+
+static long ds_str_to_signal(const char *v) {
+    struct { const char *n; long x; } tab[] = {
+        {"SIGHUP", 1}, {"SIGINT", 2}, {"SIGQUIT", 3}, {"SIGABRT", 6}, {"SIGKILL", 9},
+        {"SIGUSR1", 10}, {"SIGSEGV", 11}, {"SIGUSR2", 12}, {"SIGPIPE", 13}, {"SIGTERM", 15},
+    };
+    for (size_t i = 0; i < sizeof tab / sizeof tab[0]; i++)
+        if (!strcmp(tab[i].n, v)) return tab[i].x;
+    return strtol(v, NULL, 0);
 }
 
 static long ds_parse_ops_mask(const char *v) {
@@ -109,13 +121,35 @@ static long ds_parse_ops_mask(const char *v) {
 }
 
 int ds_plan_canonical_line(const ds_plan_ev *e, char *b, size_t cap) {
+    int n;
     switch (e->kind) {
-    case DS_PEV_CLOCK_JUMP: return snprintf(b, cap, "clock.jump at=%ld ms=%ld", e->at, e->ms);
-    case DS_PEV_DISK_ERRNO: return snprintf(b, cap, "disk.errno at=%ld count=%ld errno=%ld ops=%ld",
-                                            e->at, e->count, e->err, e->ops);
-    case DS_PEV_NET_LOSS: return snprintf(b, cap, "net.loss at=%ld pct=%ld", e->at, e->pct);
-    case DS_PEV_NET_DELAY: return snprintf(b, cap, "net.delay at=%ld ms=%ld", e->at, e->ms);
+    case DS_PEV_CLOCK_JUMP:
+        n = snprintf(b, cap, "clock.jump at=%ld ms=%ld", e->at, e->ms);
+        if (e->until > 0) n += snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+        return n;
+    case DS_PEV_DISK_ERRNO:
+        n = snprintf(b, cap, "disk.errno at=%ld count=%ld errno=%ld ops=%ld", e->at, e->count,
+                     e->err, e->ops);
+        if (e->path[0]) n += snprintf(b + n, cap - (size_t)n, " path=%s", e->path);
+        if (e->pct > 0) n += snprintf(b + n, cap - (size_t)n, " pct=%ld", e->pct);
+        if (e->until > 0) n += snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+        return n;
+    case DS_PEV_NET_LOSS:
+        n = snprintf(b, cap, "net.loss at=%ld pct=%ld", e->at, e->pct);
+        if (e->until > 0) n += snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+        return n;
+    case DS_PEV_NET_DELAY:
+        n = snprintf(b, cap, "net.delay at=%ld ms=%ld", e->at, e->ms);
+        if (e->until > 0) n += snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+        return n;
     case DS_PEV_SCHED_PICK: return snprintf(b, cap, "sched.pick actor=%d at=%ld", e->actor, e->at);
+    case DS_PEV_PROC_KILL:
+        return snprintf(b, cap, "proc.kill at=%ld actor=%d count=%ld signal=%ld", e->at, e->actor,
+                        e->count, e->signal ? e->signal : 9);
+    case DS_PEV_PROC_PAUSE:
+        n = snprintf(b, cap, "proc.pause at=%ld actor=%d", e->at, e->actor);
+        if (e->until > 0) n += snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+        return n;
     case DS_PEV_EFFECT: return snprintf(b, cap, "%s at=%ld value=%s", e->op, e->at, e->value);
     default: return snprintf(b, cap, "%s at=%ld value=%s", e->op, e->at, e->value);
     }
@@ -128,7 +162,7 @@ static int ds_plan_cmp(const ds_plan_ev *evs, const char *lines, int stride, int
 
 unsigned long long ds_plan_hash(const ds_plan_ev *evs, int n, unsigned long long seed) {
     if (n > DS_MAX_PLAN) n = DS_MAX_PLAN;
-    static char lines[DS_MAX_PLAN][160];
+    static char lines[DS_MAX_PLAN][320];
     int ord[DS_MAX_PLAN];
     for (int i = 0; i < n; i++) {
         ds_plan_canonical_line(&evs[i], lines[i], sizeof lines[i]);
@@ -136,7 +170,7 @@ unsigned long long ds_plan_hash(const ds_plan_ev *evs, int n, unsigned long long
     }
     for (int i = 1; i < n; i++) {
         int k = ord[i], j = i - 1;
-        while (j >= 0 && ds_plan_cmp(evs, &lines[0][0], 160, ord[j], k) > 0) { ord[j + 1] = ord[j]; j--; }
+        while (j >= 0 && ds_plan_cmp(evs, &lines[0][0], 320, ord[j], k) > 0) { ord[j + 1] = ord[j]; j--; }
         ord[j + 1] = k;
     }
     unsigned long long h = 0xcbf29ce484222325ULL;
@@ -160,12 +194,16 @@ int ds_plan_has_kind(const ds_plan_ev *evs, int n, ds_pev_kind kind) {
  * silently dropping one would turn "50% of calls fail" into "every call fails". */
 static int ds_plan_token_ok(ds_pev_kind kind, const char *k) {
     switch (kind) {
-    case DS_PEV_CLOCK_JUMP: return !strcmp(k, "at") || !strcmp(k, "ms");
+    case DS_PEV_CLOCK_JUMP: return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
     case DS_PEV_DISK_ERRNO: return !strcmp(k, "at") || !strcmp(k, "errno") ||
-                                    !strcmp(k, "ops") || !strcmp(k, "count");
-    case DS_PEV_NET_LOSS: return !strcmp(k, "at") || !strcmp(k, "pct");
-    case DS_PEV_NET_DELAY: return !strcmp(k, "at") || !strcmp(k, "ms");
+                                    !strcmp(k, "ops") || !strcmp(k, "count") ||
+                                    !strcmp(k, "pct") || !strcmp(k, "path") || !strcmp(k, "until");
+    case DS_PEV_NET_LOSS: return !strcmp(k, "at") || !strcmp(k, "pct") || !strcmp(k, "until");
+    case DS_PEV_NET_DELAY: return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
     case DS_PEV_SCHED_PICK: return !strcmp(k, "at") || !strcmp(k, "actor");
+    case DS_PEV_PROC_KILL: return !strcmp(k, "at") || !strcmp(k, "actor") || !strcmp(k, "count") ||
+                                  !strcmp(k, "signal") || !strcmp(k, "until");
+    case DS_PEV_PROC_PAUSE: return !strcmp(k, "at") || !strcmp(k, "actor") || !strcmp(k, "until");
     case DS_PEV_EFFECT: return !strcmp(k, "at") || !strcmp(k, "value");
     default: return 0;
     }
@@ -246,6 +284,9 @@ int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
             else if (!strcmp(k, "ops")) e->ops = ds_parse_ops_mask(v);
             else if (!strcmp(k, "count")) e->count = atol(v);
             else if (!strcmp(k, "actor")) e->actor = atoi(v);
+            else if (!strcmp(k, "until")) e->until = atol(v);
+            else if (!strcmp(k, "signal")) e->signal = ds_str_to_signal(v);
+            else if (!strcmp(k, "path")) snprintf(e->path, sizeof e->path, "%s", v);
             else if (!strcmp(k, "value")) snprintf(e->value, sizeof e->value, "%s", v);
         }
         /* at defaults to 0 for effect-table entries (no sequence gate) */
@@ -401,6 +442,7 @@ typedef struct {
     unsigned long park_addr;  /* futex wait piggyback for deterministic park */
     unsigned park_val;
     int pending_stop;         /* serial mode: initial stop of a pre-registered child */
+    char open_path[96];       /* path argument of the open/openat in flight */
 } ds_proc;
 
 #define DS_MAX_PROCS 128
@@ -426,6 +468,9 @@ typedef struct {
     pid_t running_pid;
     int last_ord;             /* ordinal of the last tracee that ran */
     long long synth_seq;      /* synthetic deterministic ids for untraced clone children */
+    /* fd -> path map for the disk.errno `path=` filter (filled at open/openat exit) */
+    struct { pid_t pid; int fd; char path[96]; } fdpath[64];
+    int fdpath_n;
 } ds_state_t;
 
 static ds_proc *proc_find(ds_state_t *S, pid_t pid) {
@@ -719,6 +764,70 @@ static int is_sockio(long nr) {
     return nr == DS_NR_sendto || nr == DS_NR_recvfrom || nr == DS_NR_sendmsg || nr == DS_NR_recvmsg;
 }
 
+/* deterministic fault draw: a pure function of (seed, seq), never a shared PRNG, so a
+ * pct decision is reproducible from the seed alone. */
+static int ds_fault_roll(unsigned long long seed, unsigned long long seq) {
+    unsigned char b[16];
+    for (int i = 0; i < 8; i++) b[i] = (unsigned char)(seed >> (8 * i));
+    for (int i = 0; i < 8; i++) b[8 + i] = (unsigned char)(seq >> (8 * i));
+    return (int)(ds_fnv1a(0xcbf29ce484222325ULL, b, 16) % 100);
+}
+
+static int ds_glob_match(const char *pat, const char *s) {
+    while (*pat) {
+        if (*pat == '*') {
+            while (*pat == '*') pat++;
+            if (!*pat) return 1;
+            for (; *s; s++)
+                if (ds_glob_match(pat, s)) return 1;
+            return 0;
+        }
+        if (*pat == '?') {
+            if (!*s) return 0;
+            pat++; s++;
+            continue;
+        }
+        if (*pat != *s) return 0;
+        pat++; s++;
+    }
+    return *s == 0;
+}
+
+/* active for at <= seq < until (until 0 = open-ended) */
+static int ds_window_active(const ds_plan_ev *pe, unsigned long long seq) {
+    if (seq < (unsigned long long)pe->at) return 0;
+    if (pe->until > 0 && seq >= (unsigned long long)pe->until) return 0;
+    return 1;
+}
+
+static void ds_fdpath_set(ds_state_t *S, pid_t pid, int fd, const char *path) {
+    for (int i = 0; i < S->fdpath_n; i++)
+        if (S->fdpath[i].pid == pid && S->fdpath[i].fd == fd) {
+            snprintf(S->fdpath[i].path, sizeof S->fdpath[i].path, "%s", path);
+            return;
+        }
+    if (S->fdpath_n < 64) {
+        S->fdpath[S->fdpath_n].pid = pid;
+        S->fdpath[S->fdpath_n].fd = fd;
+        snprintf(S->fdpath[S->fdpath_n].path, sizeof S->fdpath[S->fdpath_n].path, "%s", path);
+        S->fdpath_n++;
+    }
+}
+
+static void ds_fdpath_del(ds_state_t *S, pid_t pid, int fd) {
+    for (int i = 0; i < S->fdpath_n; i++)
+        if (S->fdpath[i].pid == pid && S->fdpath[i].fd == fd) {
+            S->fdpath[i] = S->fdpath[--S->fdpath_n];
+            return;
+        }
+}
+
+static const char *ds_fdpath_get(ds_state_t *S, pid_t pid, int fd) {
+    for (int i = 0; i < S->fdpath_n; i++)
+        if (S->fdpath[i].pid == pid && S->fdpath[i].fd == fd) return S->fdpath[i].path;
+    return NULL;
+}
+
 /* ---------- syscall stop handling ---------- */
 static void handle_stop(ds_state_t *S, ds_proc *ps) {
     ds_regs r;
@@ -740,11 +849,23 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         long nr = ps->nr;
         const unsigned long long *a = ps->args;
         build_entry_detail(S, ps, &r, ps->pid, nr, a);
+        ps->open_path[0] = 0;
+        if (nr == DS_NR_open || nr == DS_NR_openat) {
+            char opb[96];
+            read_cstr(ps->pid, nr == DS_NR_open ? a[0] : a[1], opb, sizeof opb);
+            snprintf(ps->open_path, sizeof ps->open_path, "%s", opb);
+            if (nr == DS_NR_openat) {
+                /* resolve relative to the tracee's cwd best-effort: keep the raw argument */
+                for (char *q = ps->open_path; *q; q++) if (*q == '\n') *q = ' ';
+            }
+        } else if (nr == DS_NR_close) {
+            ds_fdpath_del(S, ps->pid, (int)a[0]);
+        }
 
         /* ---- seed plan: clock jumps (each fires once at/after its `at`) ---- */
         for (int pi = 0; pi < S->plan_n; pi++) {
             ds_plan_ev *pe = &S->plan[pi];
-            if (pe->kind == DS_PEV_CLOCK_JUMP && !pe->fired && S->seq >= (unsigned long long)pe->at) {
+            if (pe->kind == DS_PEV_CLOCK_JUMP && !pe->fired && ds_window_active(pe, S->seq)) {
                 S->virt_ns += (unsigned long long)pe->ms * 1000000ULL;
                 pe->fired = 1;
                 pe->fired_at = (long)S->seq;
@@ -788,14 +909,14 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             long pct = 0, dms = 0;
             for (int pi = 0; pi < S->plan_n; pi++) {
                 ds_plan_ev *pe = &S->plan[pi];
-                if (pe->kind == DS_PEV_NET_LOSS && S->seq >= (unsigned long long)pe->at) {
+                if (pe->kind == DS_PEV_NET_LOSS && ds_window_active(pe, S->seq)) {
                     pct = pe->pct;
                     if (!pe->fired) {
                         pe->fired = 1; pe->fired_at = (long)S->seq;
                         tr_note(&S->tr, "seed-event net.loss at=%ld pct=%ld seq=%llu", pe->at, pe->pct, S->seq);
                     }
                 }
-                if (pe->kind == DS_PEV_NET_DELAY && S->seq >= (unsigned long long)pe->at) {
+                if (pe->kind == DS_PEV_NET_DELAY && ds_window_active(pe, S->seq)) {
                     dms = pe->ms;
                     if (!pe->fired) {
                         pe->fired = 1; pe->fired_at = (long)S->seq;
@@ -805,7 +926,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             }
             ps->net_delay_ms = (int)dms;
             if (pct > 0) {
-                int roll = (int)(ds_prng() % 100);
+                int roll = ds_fault_roll(S->cfg.seed, S->seq);
                 if (roll < pct) {
                     ps->act = ACT_SKIP;
                     if (nr == DS_NR_sendto) ps->fake_ret = (long long)a[2];
@@ -819,12 +940,19 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         for (int pi = 0; pi < S->plan_n; pi++) {
             ds_plan_ev *pe = &S->plan[pi];
             if (pe->kind != DS_PEV_DISK_ERRNO || pe->err == 0) continue;
-            if (S->seq < (unsigned long long)pe->at) continue;
+            if (!ds_window_active(pe, S->seq)) continue;
             if (pe->count > 0 && pe->fired >= pe->count) continue;
+            if (pe->pct > 0 && ds_fault_roll(S->cfg.seed, S->seq) >= pe->pct) continue;
             int is_stdio = (nr == DS_NR_read || nr == DS_NR_write || nr == DS_NR_pread64 ||
                             nr == DS_NR_pwrite64 || nr == DS_NR_fsync || nr == DS_NR_fdatasync ||
                             nr == DS_NR_fsync_range) && (long)a[0] >= 0 && (long)a[0] <= 2;
             if (is_stdio || !disk_op_matches((int)pe->ops, nr)) continue;
+            if (pe->path[0]) {
+                const char *fp = NULL;
+                if (nr == DS_NR_open || nr == DS_NR_openat) fp = ps->open_path;
+                else fp = ds_fdpath_get(S, ps->pid, (int)a[0]);
+                if (!fp || !ds_glob_match(pe->path, fp)) continue;
+            }
             ps->act = ACT_SKIP;
             ps->fake_ret = -(long long)pe->err;
             strcpy(ps->fault, "disk_errno");
@@ -834,6 +962,26 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                 tr_note(&S->tr, "seed-event disk.errno at=%ld errno=%ld ops=%ld seq=%llu",
                         pe->at, pe->err, pe->ops, S->seq);
             break;
+        }
+        /* ---- seed plan: proc.kill — signal tracee `actor` at its sequence point ---- */
+        for (int pi = 0; pi < S->plan_n; pi++) {
+            ds_plan_ev *pe = &S->plan[pi];
+            if (pe->kind != DS_PEV_PROC_KILL) continue;
+            if (!ds_window_active(pe, S->seq)) continue;
+            if (pe->count > 0 && pe->fired >= pe->count) continue;
+            int sig = (int)(pe->signal ? pe->signal : 9);
+            pid_t target = 0;
+            for (int k = 0; k < DS_MAX_PROCS; k++) {
+                ds_proc *q = &S->procs[k];
+                if (!q->used) continue;
+                if (pe->actor == 0 ? (q->pid == S->root) : (q->ord == pe->actor)) target = q->pid;
+            }
+            if (!target) continue;
+            if (kill(target, sig) != 0) continue;
+            pe->fired++;
+            pe->fired_at = (long)S->seq;
+            tr_note(&S->tr, "seed-event proc.kill at=%ld actor=%d count=%ld signal=%d seq=%llu",
+                    pe->at, pe->actor, pe->count, sig, S->seq);
         }
         if (ps->act == ACT_SKIP) {
             r.orig_rax = DS_NR_getpid;
@@ -899,6 +1047,8 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             }
         }
 
+        if ((nr == DS_NR_open || nr == DS_NR_openat) && ret >= 0 && ps->open_path[0])
+            ds_fdpath_set(S, ps->pid, (int)ret, ps->open_path);
         if (ps->buf_digest_at_exit && ret > 0) {
             size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
             unsigned long long d = digest_mem(ps->pid, ps->args[1], len);

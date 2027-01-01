@@ -1,0 +1,6 @@
+# detsim-seed v1.1 seed=1
+disk.errno at=10 errno=5 ops=write,fsync count=0 pct=50 path=/var/run/data/test until=40
+net.loss at=1 pct=25 until=30
+proc.kill at=25 actor=0 count=1 signal=SIGKILL
+proc.pause at=3 actor=0 until=9
+clock.jump at=12 ms=9900000 until=20

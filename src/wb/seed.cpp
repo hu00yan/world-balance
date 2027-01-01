@@ -28,6 +28,26 @@ std::string errno_name(long long n) {
     return std::to_string(n);
 }
 
+static const std::map<std::string, long long>& signal_map() {
+    static const std::map<std::string, long long> m = {
+        {"SIGHUP", 1},  {"SIGINT", 2},   {"SIGQUIT", 3}, {"SIGABRT", 6}, {"SIGKILL", 9},
+        {"SIGUSR1", 10}, {"SIGSEGV", 11}, {"SIGUSR2", 12}, {"SIGPIPE", 13}, {"SIGTERM", 15},
+    };
+    return m;
+}
+
+std::string signal_name(long long n) {
+    for (auto& kv : signal_map())
+        if (kv.second == n) return kv.first;
+    return std::to_string(n);
+}
+
+long long seed_signal(const std::string& v) {
+    auto it = signal_map().find(v);
+    if (it != signal_map().end()) return it->second;
+    return seed_num(v);
+}
+
 long long seed_num(const std::string& v) {
     if (v.empty()) return 0;
     errno = 0;
@@ -72,25 +92,43 @@ long long seed_ops(const std::string& v) {
 
 std::string Event::canon() const {
     char buf[256];
+    const long long sig = signal ? signal : 9;
     if (op == "clock.jump") {
         snprintf(buf, sizeof buf, "clock.jump at=%lld ms=%lld", at, ms);
+        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
         return buf;
     }
     if (op == "disk.errno") {
         snprintf(buf, sizeof buf, "disk.errno at=%lld count=%lld errno=%lld ops=%lld", at, count,
                  errno_v, ops);
+        if (!path.empty())
+            snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " path=%s", path.c_str());
+        if (pct > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " pct=%lld", pct);
+        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
         return buf;
     }
     if (op == "net.loss") {
         snprintf(buf, sizeof buf, "net.loss at=%lld pct=%lld", at, pct);
+        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
         return buf;
     }
     if (op == "net.delay") {
         snprintf(buf, sizeof buf, "net.delay at=%lld ms=%lld", at, ms);
+        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
         return buf;
     }
     if (op == "sched.pick") {
         snprintf(buf, sizeof buf, "sched.pick actor=%lld at=%lld", actor, at);
+        return buf;
+    }
+    if (op == "proc.kill") {
+        snprintf(buf, sizeof buf, "proc.kill at=%lld actor=%lld count=%lld signal=%lld", at, actor,
+                 count, sig);
+        return buf;
+    }
+    if (op == "proc.pause") {
+        snprintf(buf, sizeof buf, "proc.pause at=%lld actor=%lld", at, actor);
+        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
         return buf;
     }
     return op + " at=" + std::to_string(at) + " value=" + value;
@@ -117,6 +155,16 @@ std::string Event::display() const {
         char buf[256];
         snprintf(buf, sizeof buf, "disk.errno at=%lld errno=%s ops=%s count=%lld", at, err.c_str(),
                  ops_s.c_str(), count);
+        if (!path.empty())
+            snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " path=%s", path.c_str());
+        if (pct > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " pct=%lld", pct);
+        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
+        return buf;
+    }
+    if (op == "proc.kill") {
+        char buf[256];
+        snprintf(buf, sizeof buf, "proc.kill at=%lld actor=%lld count=%lld signal=%s", at, actor,
+                 count, signal_name(signal ? signal : 9).c_str());
         return buf;
     }
     return canon();
@@ -152,6 +200,11 @@ static bool seed_errno_ok(const std::string& v) {
     return errn_map().count(v) || seed_num_ok(v);
 }
 
+static bool seed_signal_ok(const std::string& v) {
+    if (signal_map().count(v)) return true;
+    return seed_num_ok(v) && seed_num(v) > 0 && seed_num(v) < 32;
+}
+
 static bool seed_ops_ok(const std::string& v) {
     if (seed_num_ok(v)) return true;
     std::string cur;
@@ -174,11 +227,13 @@ static bool seed_ops_ok(const std::string& v) {
 // silently dropping a token turns "50% of calls fail" into "every call fails".
 static const std::vector<std::string>* seed_tokens_for(const std::string& op) {
     static const std::map<std::string, std::vector<std::string>> m = {
-        {"clock.jump", {"at", "ms"}},
-        {"disk.errno", {"at", "errno", "ops", "count"}},
-        {"net.loss", {"at", "pct"}},
-        {"net.delay", {"at", "ms"}},
+        {"clock.jump", {"at", "ms", "until"}},
+        {"disk.errno", {"at", "errno", "ops", "count", "pct", "path", "until"}},
+        {"net.loss", {"at", "pct", "until"}},
+        {"net.delay", {"at", "ms", "until"}},
         {"sched.pick", {"at", "actor"}},
+        {"proc.kill", {"at", "actor", "count", "signal", "until"}},
+        {"proc.pause", {"at", "actor", "until"}},
         {"effect.", {"at", "value"}},
     };
     if (starts_with(op, "effect.")) return &m.at("effect.");
@@ -266,7 +321,7 @@ Seed Seed::loads(const std::string& text) {
                 }
                 e.ms = seed_num(v);
             } else if (k == "pct") {
-                if (!seed_num_ok(v)) {
+                if (!seed_num_ok(v) || seed_num(v) < 0 || seed_num(v) > 100) {
                     fail("bad value for pct: '" + v + "'");
                     continue;
                 }
@@ -295,6 +350,24 @@ Seed Seed::loads(const std::string& text) {
                     continue;
                 }
                 e.actor = seed_num(v);
+            } else if (k == "until") {
+                if (!seed_num_ok(v) || seed_num(v) <= 0) {
+                    fail("bad value for until: '" + v + "'");
+                    continue;
+                }
+                e.until = seed_num(v);
+            } else if (k == "path") {
+                if (v.empty()) {
+                    fail("empty path filter");
+                    continue;
+                }
+                e.path = v;
+            } else if (k == "signal") {
+                if (!seed_signal_ok(v)) {
+                    fail("bad value for signal: '" + v + "'");
+                    continue;
+                }
+                e.signal = seed_signal(v);
             } else if (k == "value") {
                 e.value = v;
                 e.has_value = true;

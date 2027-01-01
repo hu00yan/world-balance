@@ -178,9 +178,9 @@ fi
 
 # 9. strict seed parsing: an unknown token or unknown event op is refused everywhere.
 #    A silently dropped token would turn "50 % of calls fail" into "every call fails".
-printf '# detsim-seed v1 seed=1\ndisk.errno at=10 errno=5 ops=15 count=0 pct=50\n' > "$TMP/strict_tok.seed"
-printf '# detsim-seed v1 seed=1\nproc.kill at=25 signal=SIGKILL\n' > "$TMP/strict_op.seed"
-printf '# detsim-seed v1 seed=1\nproc.kill at=25 signal=SIGTERM\n' > "$TMP/strict_op2.seed"
+printf '# detsim-seed v1 seed=1\ndisk.errno at=10 errno=5 ops=15 count=0 pct=50 frobnicate=1\n' > "$TMP/strict_tok.seed"
+printf '# detsim-seed v1 seed=1\nproc.teleport at=25 actor=0\n' > "$TMP/strict_op.seed"
+printf '# detsim-seed v1 seed=1\nproc.kill at=25 actor=0 count=1 signal=NOSUCHSIG\n' > "$TMP/strict_op2.seed"
 py_tok=0; py_op=0; py_op2=0
 python3 src/detsim_seed.py hash "$TMP/strict_tok.seed" > /dev/null 2>&1 || py_tok=1
 python3 src/detsim_seed.py hash "$TMP/strict_op.seed" > /dev/null 2>&1 || py_op=1
@@ -203,14 +203,75 @@ if [ -x "$WB" ]; then
   "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/time-chaos.yaml -o "$TMP/cm.seed" > /dev/null 2>&1
   cm_wb=$("$WB" seed hash "$TMP/cm.seed" 2>/dev/null)
   cm_py=$(python3 src/detsim_seed.py hash "$TMP/cm.seed" 2>/dev/null)
-  "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/io-fault-50.yaml -o "$TMP/cm_bad.seed" > /dev/null 2>&1; rc_bad=$?
-  if [ "$wb_tok" = 1 ] && [ "$wb_op" = 1 ] && [ -n "$cm_wb" ] && [ "$cm_wb" = "$cm_py" ] && [ "$rc_bad" != 0 ]; then
-    ok "9b. wb seed: strict parse ($wb_tok/$wb_op), from-chaosmesh hash wb==python ($cm_wb), percent!=100 refused"
+  "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/io-fault-50.yaml -o "$TMP/cm50.seed" > /dev/null 2>&1
+  cm50_hash=$("$WB" seed hash "$TMP/cm50.seed" 2>/dev/null)
+  cm50_py=$(python3 src/detsim_seed.py hash "$TMP/cm50.seed" 2>/dev/null)
+  if [ "$wb_tok" = 1 ] && [ "$wb_op" = 1 ] && [ -n "$cm_wb" ] && [ "$cm_wb" = "$cm_py" ] && \
+     grep -q 'pct=50' "$TMP/cm50.seed" && [ "$cm50_hash" = "$cm50_py" ]; then
+    ok "9b. wb seed: strict parse ($wb_tok/$wb_op), from-chaosmesh wb==python ($cm_wb), percent 50 -> pct=50 ($cm50_hash)"
   else
-    bad "9b. wb seed: strict=$wb_tok/$wb_op cm=$cm_wb/$cm_py rc_bad=$rc_bad"
+    bad "9b. wb seed: strict=$wb_tok/$wb_op cm=$cm_wb/$cm_py cm50=$cm50_hash/$cm50_py"
   fi
 else
   echo "skip 9b: $WB not built"
+fi
+
+# 10. detsim-seed v1.1: the same v1.1 seed hashes identically in the C++ wb, the Python twin
+#     and the C tracer (plan= line), and the v1 seeds above still hash the same
+V11="../seed/examples/v11.seed"
+$BIN/tracesample --trace "$TMP/v11.trace" --seedfile "$V11" --quiet -- $BIN/target transact "$TMP/v11.bin" 5 > /dev/null 2>&1
+v11_c=$(head -1 "$TMP/v11.trace" | sed -n 's/.*plan=\([0-9a-f]\{16\}\).*/\1/p')
+v11_py=$(python3 src/detsim_seed.py hash "$V11")
+v11_wb=""
+[ -x "$WB" ] && v11_wb=$("$WB" seed hash "$V11" 2>/dev/null)
+if [ "$v11_c" = "$v11_py" ] && { [ -z "$v11_wb" ] || [ "$v11_wb" = "$v11_py" ]; }; then
+  ok "10. seed v1.1 hash: C tracer == Python == wb ($v11_py)"
+else
+  bad "10. seed v1.1 hash mismatch: c=$v11_c py=$v11_py wb=$v11_wb"
+fi
+
+# 11. pct= deterministic draw: hash(seed,seq)%100 < pct — the knob must actually decide
+printf '# detsim-seed v1 seed=1\ndisk.errno at=1 errno=5 ops=15 count=0 pct=1\n' > "$TMP/p1.seed"
+printf '# detsim-seed v1 seed=1\ndisk.errno at=1 errno=5 ops=15 count=0 pct=99\n' > "$TMP/p99.seed"
+$BIN/tracesample --trace "$TMP/p1.trace" --seedfile "$TMP/p1.seed" --quiet -- $BIN/target transact "$TMP/p1.bin" 5 > /dev/null 2>&1
+$BIN/tracesample --trace "$TMP/p99a.trace" --seedfile "$TMP/p99.seed" --quiet -- $BIN/target transact "$TMP/p99.bin" 5 > /dev/null 2>&1
+$BIN/tracesample --trace "$TMP/p99b.trace" --seedfile "$TMP/p99.seed" --quiet -- $BIN/target transact "$TMP/p99.bin" 5 > /dev/null 2>&1
+if [ "$(grep -c FAULT=disk_errno "$TMP/p1.trace")" = 0 ] && [ "$(grep -c FAULT=disk_errno "$TMP/p99a.trace")" -ge 1 ] && \
+   $BIN/tracediff "$TMP/p99a.trace" "$TMP/p99b.trace" > /dev/null; then
+  ok "11. pct draw: pct=1 no fault, pct=99 fires, same seed -> same trace"
+else
+  bad "11. pct draw failed: p1=$(grep -c FAULT=disk_errno "$TMP/p1.trace") p99=$(grep -c FAULT=disk_errno "$TMP/p99a.trace")"
+fi
+
+# 12. path= filter: only the matching path is faulted (fd -> path resolved from openat)
+printf '# detsim-seed v1 seed=1\ndisk.errno at=1 errno=5 ops=15 count=0 path=*nomatch*.bin\n' > "$TMP/pathA.seed"
+printf '# detsim-seed v1 seed=1\ndisk.errno at=1 errno=5 ops=15 count=0 path=*match*.bin\n' > "$TMP/pathB.seed"
+$BIN/tracesample --trace "$TMP/pathA.trace" --seedfile "$TMP/pathA.seed" --quiet -- $BIN/target transact "$TMP/pathA.bin" 5 > /dev/null 2>&1
+$BIN/tracesample --trace "$TMP/pathB.trace" --seedfile "$TMP/pathB.seed" --quiet -- $BIN/target transact "$TMP/path_match.bin" 5 > /dev/null 2>&1
+if [ "$(grep -c FAULT=disk_errno "$TMP/pathA.trace")" = 0 ] && [ "$(grep -c FAULT=disk_errno "$TMP/pathB.trace")" -ge 1 ]; then
+  ok "12. path filter: non-matching pattern fires nothing, matching path fires"
+else
+  bad "12. path filter failed: A=$(grep -c FAULT=disk_errno "$TMP/pathA.trace") B=$(grep -c FAULT=disk_errno "$TMP/pathB.trace")"
+fi
+
+# 13. until= window: active only for at <= seq < until (the first openat is seq 3)
+printf '# detsim-seed v1 seed=1\ndisk.errno at=1 errno=5 ops=15 count=0 until=3\n' > "$TMP/w3.seed"
+printf '# detsim-seed v1 seed=1\ndisk.errno at=1 errno=5 ops=15 count=0 until=4\n' > "$TMP/w4.seed"
+$BIN/tracesample --trace "$TMP/w3.trace" --seedfile "$TMP/w3.seed" --quiet -- $BIN/target transact "$TMP/w3.bin" 5 > /dev/null 2>&1
+$BIN/tracesample --trace "$TMP/w4.trace" --seedfile "$TMP/w4.seed" --quiet -- $BIN/target transact "$TMP/w4.bin" 5 > /dev/null 2>&1
+if [ "$(grep -c FAULT=disk_errno "$TMP/w3.trace")" = 0 ] && [ "$(grep -c FAULT=disk_errno "$TMP/w4.trace")" -ge 1 ]; then
+  ok "13. until window: closed at seq 3 (no fault), open at seq 4 (fault)"
+else
+  bad "13. until window failed: w3=$(grep -c FAULT=disk_errno "$TMP/w3.trace") w4=$(grep -c FAULT=disk_errno "$TMP/w4.trace")"
+fi
+
+# 14. proc.kill: the root tracee dies at its sequence point (exit 128+SIGKILL) and the trace says so
+printf '# detsim-seed v1 seed=1\nproc.kill at=6 actor=0 count=1 signal=SIGKILL\n' > "$TMP/kill.seed"
+$BIN/tracesample --trace "$TMP/kill.trace" --seedfile "$TMP/kill.seed" --quiet -- $BIN/target transact "$TMP/kill.bin" 5 > /dev/null 2>&1; rc_kill=$?
+if [ "$rc_kill" = 137 ] && grep -q 'seed-event proc.kill at=6 actor=0 count=1 signal=9 seq=6' "$TMP/kill.trace"; then
+  ok "14. proc.kill: tracee killed at seq 6 (exit 137), seed-event recorded"
+else
+  bad "14. proc.kill failed: rc=$rc_kill"
 fi
 
 echo "== summary: $pass passed, $fail failed"

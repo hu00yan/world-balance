@@ -120,6 +120,8 @@ typedef enum {
     DS_PEV_NET_DELAY,
     DS_PEV_SCHED_PICK,
     DS_PEV_EFFECT,
+    DS_PEV_PROC_KILL,
+    DS_PEV_PROC_PAUSE,
     DS_PEV_UNKNOWN
 } ds_pev_kind;
 
@@ -129,8 +131,11 @@ typedef struct {
     long at;
     long err, ops, count;   /* disk.errno: errno number, op mask, fire limit (0 = unlimited) */
     long ms;                /* clock.jump / net.delay */
-    long pct;               /* net.loss */
-    int actor;              /* sched.pick (1-based tracee ordinal) */
+    long pct;               /* net.loss / disk.errno probability (0 = always) */
+    long until;             /* window end: active for at <= seq < until (0 = open) */
+    long signal;            /* proc.kill signal number (0 = SIGKILL) */
+    char path[96];          /* disk.errno path filter (glob), empty = any */
+    int actor;              /* sched.pick / proc.* (tracee ordinal) */
     char value[64];         /* effect.* response value */
     int fired;              /* runtime: fired / active / fire count */
     long fired_at;          /* runtime: trace event index where it fired */

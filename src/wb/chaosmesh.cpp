@@ -296,24 +296,23 @@ void compile_iochaos(const YNode& spec, long long at, Emit& e) {
         e.refuse("IOChaos percent must be 0..100");
         return;
     }
-    if (percent != 100) {
-        // Refused, not approximated: without a probability field the seed would inject on every
-        // call, turning a 50 % flicker into a 100 % outage.
-        e.refuse("IOChaos percent=" + std::to_string(percent) +
-                 " cannot be expressed in detsim-seed v1 (no probability field); use percent: 100 "
-                 "or wait for seed v1.1");
-        return;
-    }
-    if (spec.has("path") && !spec.str("path").empty()) {
-        e.refuse("IOChaos path=" + spec.str("path") +
-                 " cannot be expressed in detsim-seed v1 (no path filter)");
-        return;
-    }
+    if (percent <= 0)
+        e.refuse("IOChaos percent=0 injects nothing; omit the experiment instead");
+    std::string path = spec.has("path") ? spec.str("path") : "";
+    for (char c : path)
+        if (c == ' ' || c == '\t') {
+            e.refuse("IOChaos path='" + path + "' contains whitespace (not expressible in a seed)");
+            return;
+        }
     if (spec.has("duration"))
         e.note("dropped: duration=" + spec.str("duration") +
-               " (a deterministic run is pinned by syscall sequence, not wall time)");
-    e.events.push_back("disk.errno at=" + std::to_string(at) + " errno=" + errno_seed_name(errno_v) +
-                       " ops=" + std::to_string(ops) + " count=0");
+               " (a deterministic run is pinned by syscall sequence, not wall time; set the "
+               "annotation wb.dev/until to close the window)");
+    std::string ev = "disk.errno at=" + std::to_string(at) + " errno=" + errno_seed_name(errno_v) +
+                     " ops=" + std::to_string(ops) + " count=0";
+    if (!path.empty()) ev += " path=" + path;
+    if (percent != 100) ev += " pct=" + std::to_string(percent);
+    e.events.push_back(ev);
 }
 
 void compile_networkchaos(const YNode& spec, long long at, Emit& e) {
@@ -375,14 +374,26 @@ void compile_timechaos(const YNode& spec, long long at, Emit& e) {
     }
     if (spec.has("duration"))
         e.note("dropped: duration=" + spec.str("duration") +
-               " (clock.jump is one-shot in detsim-seed v1; the skew lasts the rest of the run)");
+               " (clock.jump is one-shot; set annotation wb.dev/until to close the window)");
     e.events.push_back("clock.jump at=" + std::to_string(at) + " ms=" + std::to_string(ms));
 }
 
-void compile_podchaos(const YNode& spec, Emit& e) {
-    e.refuse("PodChaos action '" + spec.str("action", "pod-kill") +
-             "' needs a process-kill seed event (proc.kill / proc.pause), which detsim-seed v1 "
-             "does not have yet");
+void compile_podchaos(const YNode& spec, long long at, Emit& e) {
+    std::string action = spec.str("action", "pod-kill");
+    long long grace = 0;
+    if (spec.has("gracePeriod")) parse_int(spec.str("gracePeriod"), grace);
+    if (action == "pod-kill" || action == "container-kill") {
+        std::string sig = grace == 0 ? "SIGKILL" : "SIGTERM";
+        e.events.push_back("proc.kill at=" + std::to_string(at) + " actor=0 count=1 signal=" + sig);
+        if (spec.has("duration"))
+            e.note("dropped: duration=" + spec.str("duration") + " (a kill is one-shot)");
+        return;
+    }
+    if (action == "pod-failure") {
+        e.refuse("PodChaos pod-failure needs proc.pause, which the tracer does not enforce yet");
+        return;
+    }
+    e.refuse("PodChaos action '" + action + "' is not modelled");
 }
 
 }  // namespace
@@ -438,6 +449,12 @@ int seed_from_chaosmesh(std::vector<std::string> args) {
     } else {
         seed_n = 1;
     }
+    long long until = 0;
+    if (ann && ann->has("wb.dev/until") && !parse_int(ann->str("wb.dev/until"), until)) {
+        fprintf(stderr, "world-balance: %s: annotation wb.dev/until must be an integer seq\n",
+                in.c_str());
+        return 2;
+    }
     const YNode* spec = root.get("spec");
     if (!spec || spec->kind != YNode::MAP) {
         fprintf(stderr, "world-balance: %s: missing spec\n", in.c_str());
@@ -451,7 +468,7 @@ int seed_from_chaosmesh(std::vector<std::string> args) {
     else if (kind == "TimeChaos")
         compile_timechaos(*spec, at, e);
     else if (kind == "PodChaos")
-        compile_podchaos(*spec, e);
+        compile_podchaos(*spec, at, e);
     else {
         e.refuse("kind '" + kind + "' is not compiled (TimeChaos, IOChaos fault, NetworkChaos "
                  "loss/delay)");
@@ -466,7 +483,8 @@ int seed_from_chaosmesh(std::vector<std::string> args) {
         return 2;
     }
     std::string body = "# detsim-seed v1 seed=" + std::to_string(seed_n) + "\n";
-    for (const auto& ev : e.events) body += ev + "\n";
+    for (const auto& ev : e.events)
+        body += ev + (until > 0 ? " until=" + std::to_string(until) : "") + "\n";
     Seed s = Seed::loads(body);
     if (!s.ok) {
         fprintf(stderr, "world-balance: internal: generated seed rejected: %s\n", s.error.c_str());

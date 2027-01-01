@@ -106,6 +106,9 @@ structure Event where
   ops : Nat := 15
   count : Nat := 0
   actor : Nat := 0
+  untilv : Nat := 0
+  signal : Nat := 0
+  path : String := ""
   value : String := ""
   deriving DecidableEq, Repr
 
@@ -113,16 +116,28 @@ structure Event where
 `ds_plan_canonical_line`). -/
 def Event.canonLine (e : Event) : String :=
   if e.op = "clock.jump" then
-    "clock.jump at=" ++ toString e.atv ++ " ms=" ++ toString e.ms
+    "clock.jump at=" ++ toString e.atv ++ " ms=" ++ toString e.ms ++
+      (if e.untilv > 0 then " until=" ++ toString e.untilv else "")
   else if e.op = "disk.errno" then
     "disk.errno at=" ++ toString e.atv ++ " count=" ++ toString e.count ++
-      " errno=" ++ toString e.errno ++ " ops=" ++ toString e.ops
+      " errno=" ++ toString e.errno ++ " ops=" ++ toString e.ops ++
+      (if e.path ≠ "" then " path=" ++ e.path else "") ++
+      (if e.pct > 0 then " pct=" ++ toString e.pct else "") ++
+      (if e.untilv > 0 then " until=" ++ toString e.untilv else "")
   else if e.op = "net.loss" then
-    "net.loss at=" ++ toString e.atv ++ " pct=" ++ toString e.pct
+    "net.loss at=" ++ toString e.atv ++ " pct=" ++ toString e.pct ++
+      (if e.untilv > 0 then " until=" ++ toString e.untilv else "")
   else if e.op = "net.delay" then
-    "net.delay at=" ++ toString e.atv ++ " ms=" ++ toString e.ms
+    "net.delay at=" ++ toString e.atv ++ " ms=" ++ toString e.ms ++
+      (if e.untilv > 0 then " until=" ++ toString e.untilv else "")
   else if e.op = "sched.pick" then
     "sched.pick actor=" ++ toString e.actor ++ " at=" ++ toString e.atv
+  else if e.op = "proc.kill" then
+    "proc.kill at=" ++ toString e.atv ++ " actor=" ++ toString e.actor ++
+      " count=" ++ toString e.count ++ " signal=" ++ toString (if e.signal = 0 then 9 else e.signal)
+  else if e.op = "proc.pause" then
+    "proc.pause at=" ++ toString e.atv ++ " actor=" ++ toString e.actor ++
+      (if e.untilv > 0 then " until=" ++ toString e.untilv else "")
   else
     e.op ++ " at=" ++ toString e.atv ++ " value=" ++ e.value
 
@@ -389,6 +404,9 @@ def applyField (e : Event) (k v : String) : Event × Bool :=
   | "ops" => ({ e with ops := parseOps v }, false)
   | "count" => ({ e with count := parseNum v }, false)
   | "actor" => ({ e with actor := parseNum v }, false)
+  | "until" => ({ e with untilv := parseNum v }, false)
+  | "signal" => ({ e with signal := parseNum v }, false)
+  | "path" => ({ e with path := v }, false)
   | "value" => ({ e with value := v }, false)
   | _ => (e, false)
 
@@ -549,16 +567,41 @@ theorem snprintfWrite_lt (cap : Nat) (hc : 0 < cap) (s : String) :
   simp
   omega
 
+/-- Guards used by the canonical writer: each optional suffix adds at most its
+literal plus one bounded field. -/
+theorem until_bound (e : Event) (h : (toString e.untilv).length ≤ 20) :
+    (if e.untilv > 0 then " until=" ++ toString e.untilv else "").length ≤ 27 := by
+  have hl : (" until=" : String).length = 7 := by decide
+  by_cases hc : e.untilv > 0
+  · simp only [if_pos hc, String.length_append, hl]; omega
+  · simp only [if_neg hc, String.length_empty]; omega
+
+theorem path_bound (e : Event) (h : e.path.length ≤ 39) :
+    (if e.path ≠ "" then " path=" ++ e.path else "").length ≤ 45 := by
+  have hl : (" path=" : String).length = 6 := by decide
+  by_cases hc : e.path ≠ ""
+  · simp only [if_pos hc, String.length_append, hl]; omega
+  · simp only [if_neg hc, String.length_empty]; omega
+
+theorem pct_bound (e : Event) (h : (toString e.pct).length ≤ 20) :
+    (if e.pct > 0 then " pct=" ++ toString e.pct else "").length ≤ 25 := by
+  have hl : (" pct=" : String).length = 5 := by decide
+  by_cases hc : e.pct > 0
+  · simp only [if_pos hc, String.length_append, hl]; omega
+  · simp only [if_neg hc, String.length_empty]; omega
+
 /-- Field-width contract of the canonical writer: if each numeric decimal
-field is ≤ 20 digits and `op`/`value` fit their C buffers (39/63), the
-canonical line is shorter than the 160-byte C line buffer — no truncation. -/
+field is ≤ 20 digits and `op`/`value`/`path` fit their C buffers (39/63/95),
+the canonical line is shorter than the 320-byte C line buffer — no truncation. -/
 theorem canonLine_fits_160 (e : Event)
     (hop : e.op.length ≤ 39) (hval : e.value.length ≤ 63)
     (hat : (toString e.atv).length ≤ 20) (hms : (toString e.ms).length ≤ 20)
     (hpct : (toString e.pct).length ≤ 20) (herr : (toString e.errno).length ≤ 20)
     (hops : (toString e.ops).length ≤ 20) (hcnt : (toString e.count).length ≤ 20)
-    (hact : (toString e.actor).length ≤ 20) :
-    (e.canonLine).length ≤ 159 := by
+    (hact : (toString e.actor).length ≤ 20)
+    (hunt : (toString e.untilv).length ≤ 20) (hpath : e.path.length ≤ 39)
+    (hsig : (toString (if e.signal = 0 then 9 else e.signal)).length ≤ 20) :
+    (e.canonLine).length ≤ 255 := by
   have l1 : ("clock.jump at=" : String).length = 14 := by decide
   have l2 : (" ms=" : String).length = 4 := by decide
   have l3 : ("disk.errno at=" : String).length = 14 := by decide
@@ -571,6 +614,13 @@ theorem canonLine_fits_160 (e : Event)
   have l10 : ("sched.pick actor=" : String).length = 17 := by decide
   have l11 : (" at=" : String).length = 4 := by decide
   have l12 : (" value=" : String).length = 7 := by decide
+  have l13 : ("proc.kill at=" : String).length = 13 := by decide
+  have l14 : (" actor=" : String).length = 7 := by decide
+  have l15 : (" signal=" : String).length = 8 := by decide
+  have l16 : ("proc.pause at=" : String).length = 14 := by decide
+  have hu := until_bound e hunt
+  have hp := path_bound e hpath
+  have hq := pct_bound e hpct
   unfold Event.canonLine
   by_cases h1 : e.op = "clock.jump"
   · rw [if_pos h1]; simp only [String.length_append, l1, l2]; omega
@@ -585,7 +635,13 @@ theorem canonLine_fits_160 (e : Event)
         · by_cases h5 : e.op = "sched.pick"
           · rw [if_neg h1, if_neg h2, if_neg h3, if_neg h4, if_pos h5]
             simp only [String.length_append, l10, l11]; omega
-          · rw [if_neg h1, if_neg h2, if_neg h3, if_neg h4, if_neg h5]
-            simp only [String.length_append, l11, l12]; omega
+          · by_cases h6 : e.op = "proc.kill"
+            · rw [if_neg h1, if_neg h2, if_neg h3, if_neg h4, if_neg h5, if_pos h6]
+              simp only [String.length_append, l13, l14, l4, l15]; omega
+            · by_cases h7 : e.op = "proc.pause"
+              · rw [if_neg h1, if_neg h2, if_neg h3, if_neg h4, if_neg h5, if_neg h6, if_pos h7]
+                simp only [String.length_append, l16, l14]; omega
+              · rw [if_neg h1, if_neg h2, if_neg h3, if_neg h4, if_neg h5, if_neg h6, if_neg h7]
+                simp only [String.length_append, l11, l12]; omega
 
 end DetsimSeed

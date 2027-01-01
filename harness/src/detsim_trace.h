@@ -22,8 +22,10 @@ typedef struct {
     char op[40];
     long at;
     long err, ops, count, ms, pct;
+    long until, signal;
     int actor;
     char value[64];
+    char path[96];
     int used;
 } dt_sev;
 
@@ -90,16 +92,32 @@ static long dt_sev_ops(const char *v) {
 
 /* canonical event line — must match ds_plan_canonical_line in detsim_ptrace.c */
 static void dt_sev_line(const dt_sev *e, char *b, size_t cap) {
-    if (!strcmp(e->op, "clock.jump")) snprintf(b, cap, "clock.jump at=%ld ms=%ld", e->at, e->ms);
-    else if (!strcmp(e->op, "disk.errno")) snprintf(b, cap, "disk.errno at=%ld count=%ld errno=%ld ops=%ld", e->at, e->count, e->err, e->ops);
-    else if (!strcmp(e->op, "net.loss")) snprintf(b, cap, "net.loss at=%ld pct=%ld", e->at, e->pct);
-    else if (!strcmp(e->op, "net.delay")) snprintf(b, cap, "net.delay at=%ld ms=%ld", e->at, e->ms);
-    else if (!strcmp(e->op, "sched.pick")) snprintf(b, cap, "sched.pick actor=%d at=%ld", e->actor, e->at);
+    int n;
+    if (!strcmp(e->op, "clock.jump")) {
+        n = snprintf(b, cap, "clock.jump at=%ld ms=%ld", e->at, e->ms);
+        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+    } else if (!strcmp(e->op, "disk.errno")) {
+        n = snprintf(b, cap, "disk.errno at=%ld count=%ld errno=%ld ops=%ld", e->at, e->count, e->err, e->ops);
+        if (e->path[0]) n += snprintf(b + n, cap - (size_t)n, " path=%s", e->path);
+        if (e->pct > 0) n += snprintf(b + n, cap - (size_t)n, " pct=%ld", e->pct);
+        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+    } else if (!strcmp(e->op, "net.loss")) {
+        n = snprintf(b, cap, "net.loss at=%ld pct=%ld", e->at, e->pct);
+        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+    } else if (!strcmp(e->op, "net.delay")) {
+        n = snprintf(b, cap, "net.delay at=%ld ms=%ld", e->at, e->ms);
+        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+    } else if (!strcmp(e->op, "sched.pick")) snprintf(b, cap, "sched.pick actor=%d at=%ld", e->actor, e->at);
+    else if (!strcmp(e->op, "proc.kill")) snprintf(b, cap, "proc.kill at=%ld actor=%d count=%ld signal=%ld", e->at, e->actor, e->count, e->signal ? e->signal : 9);
+    else if (!strcmp(e->op, "proc.pause")) {
+        n = snprintf(b, cap, "proc.pause at=%ld actor=%d", e->at, e->actor);
+        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
+    }
     else snprintf(b, cap, "%s at=%ld value=%s", e->op, e->at, e->value);
 }
 
 static unsigned long long dt_seed_hash(const dt_seed *sd) {
-    static char lines[128][160];
+    static char lines[128][320];
     int ord[128];
     int n = sd->n;
     for (int i = 0; i < n; i++) { dt_sev_line(&sd->ev[i], lines[i], sizeof lines[i]); ord[i] = i; }
@@ -130,19 +148,26 @@ static unsigned long long dt_seed_hash(const dt_seed *sd) {
  * an unknown op rejects the whole seed instead of injecting the wrong thing. */
 static int dt_seed_token_ok(const char *op, const char *k) {
     if (!strncmp(op, "effect.", 7)) return !strcmp(k, "at") || !strcmp(k, "value");
-    if (!strcmp(op, "clock.jump")) return !strcmp(k, "at") || !strcmp(k, "ms");
+    if (!strcmp(op, "clock.jump")) return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
     if (!strcmp(op, "disk.errno")) return !strcmp(k, "at") || !strcmp(k, "errno") ||
-                                          !strcmp(k, "ops") || !strcmp(k, "count");
-    if (!strcmp(op, "net.loss")) return !strcmp(k, "at") || !strcmp(k, "pct");
-    if (!strcmp(op, "net.delay")) return !strcmp(k, "at") || !strcmp(k, "ms");
+                                          !strcmp(k, "ops") || !strcmp(k, "count") ||
+                                          !strcmp(k, "pct") || !strcmp(k, "path") || !strcmp(k, "until");
+    if (!strcmp(op, "net.loss")) return !strcmp(k, "at") || !strcmp(k, "pct") || !strcmp(k, "until");
+    if (!strcmp(op, "net.delay")) return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
     if (!strcmp(op, "sched.pick")) return !strcmp(k, "at") || !strcmp(k, "actor");
+    if (!strcmp(op, "proc.kill")) return !strcmp(k, "at") || !strcmp(k, "actor") ||
+                                        !strcmp(k, "count") || !strcmp(k, "signal") ||
+                                        !strcmp(k, "until");
+    if (!strcmp(op, "proc.pause")) return !strcmp(k, "at") || !strcmp(k, "actor") ||
+                                         !strcmp(k, "until");
     return 0;
 }
 
 static int dt_seed_op_known(const char *op) {
     if (!strncmp(op, "effect.", 7)) return 1;
     return !strcmp(op, "clock.jump") || !strcmp(op, "disk.errno") || !strcmp(op, "net.loss") ||
-           !strcmp(op, "net.delay") || !strcmp(op, "sched.pick");
+           !strcmp(op, "net.delay") || !strcmp(op, "sched.pick") ||
+           !strcmp(op, "proc.kill") || !strcmp(op, "proc.pause");
 }
 
 /* Parse a detsim-seed v1 file (same grammar as the tracer's ds_plan_load_file). */
@@ -217,6 +242,17 @@ static int dt_seed_load(const char *path, dt_seed *sd) {
             else if (!strcmp(k, "ops")) e->ops = dt_sev_ops(v);
             else if (!strcmp(k, "count")) e->count = dt_sev_num(v);
             else if (!strcmp(k, "actor")) e->actor = atoi(v);
+            else if (!strcmp(k, "until")) e->until = dt_sev_num(v);
+            else if (!strcmp(k, "signal")) {
+                struct { const char *n; long x; } tab[] = {
+                    {"SIGHUP", 1}, {"SIGINT", 2}, {"SIGQUIT", 3}, {"SIGABRT", 6}, {"SIGKILL", 9},
+                    {"SIGUSR1", 10}, {"SIGSEGV", 11}, {"SIGUSR2", 12}, {"SIGPIPE", 13}, {"SIGTERM", 15},
+                };
+                e->signal = dt_sev_num(v);
+                for (size_t ti = 0; ti < sizeof tab / sizeof tab[0]; ti++)
+                    if (!strcmp(tab[ti].n, v)) { e->signal = tab[ti].x; break; }
+            }
+            else if (!strcmp(k, "path")) snprintf(e->path, sizeof e->path, "%s", v);
             else if (!strcmp(k, "value")) snprintf(e->value, sizeof e->value, "%s", v);
         }
         if (!has_at && !strncmp(e->op, "effect.", 7)) e->at = 0;

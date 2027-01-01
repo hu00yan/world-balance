@@ -79,13 +79,19 @@ class SeedError(ValueError):
 # Tokens each event op may carry. Anything else is a parse error: silently dropping a
 # token would turn "50% of calls fail" into "every call fails".
 ALLOWED_TOKENS = {
-    "clock.jump": ("at", "ms"),
-    "disk.errno": ("at", "errno", "ops", "count"),
-    "net.loss": ("at", "pct"),
-    "net.delay": ("at", "ms"),
+    "clock.jump": ("at", "ms", "until"),
+    "disk.errno": ("at", "errno", "ops", "count", "pct", "path", "until"),
+    "net.loss": ("at", "pct", "until"),
+    "net.delay": ("at", "ms", "until"),
     "sched.pick": ("at", "actor"),
+    "proc.kill": ("at", "actor", "count", "signal", "until"),
+    "proc.pause": ("at", "actor", "until"),
     "effect.": ("at", "value"),
 }
+
+SIGNALS = {"SIGHUP": 1, "SIGINT": 2, "SIGQUIT": 3, "SIGABRT": 6, "SIGKILL": 9,
+           "SIGUSR1": 10, "SIGSEGV": 11, "SIGUSR2": 12, "SIGPIPE": 13, "SIGTERM": 15}
+SIG_BY_NUM = {v: k for k, v in SIGNALS.items()}
 
 
 def _strict_int(lineno, key, v):
@@ -125,31 +131,53 @@ class Event(dict):
     def at(self):
         return self["at"]
 
+    def _until(self):
+        u = self.get("until", 0)
+        return " until=%d" % u if u > 0 else ""
+
+    def _path(self):
+        return " path=%s" % self["path"] if self.get("path") else ""
+
+    def _pct(self):
+        p = self.get("pct", 0)
+        return " pct=%d" % p if p > 0 else ""
+
     def canon(self):
         op = self.op
         if op == "clock.jump":
-            return "clock.jump at=%d ms=%d" % (self["at"], self.get("ms", 0))
+            return "clock.jump at=%d ms=%d%s" % (self["at"], self.get("ms", 0), self._until())
         if op == "disk.errno":
-            return "disk.errno at=%d count=%d errno=%d ops=%d" % (
-                self["at"], self.get("count", 0), self.get("errno", 0), self.get("ops", 15))
+            return "disk.errno at=%d count=%d errno=%d ops=%d%s%s%s" % (
+                self["at"], self.get("count", 0), self.get("errno", 0), self.get("ops", 15),
+                self._path(), self._pct(), self._until())
         if op == "net.loss":
-            return "net.loss at=%d pct=%d" % (self["at"], self.get("pct", 0))
+            return "net.loss at=%d pct=%d%s" % (self["at"], self.get("pct", 0), self._until())
         if op == "net.delay":
-            return "net.delay at=%d ms=%d" % (self["at"], self.get("ms", 0))
+            return "net.delay at=%d ms=%d%s" % (self["at"], self.get("ms", 0), self._until())
         if op == "sched.pick":
             return "sched.pick actor=%d at=%d" % (self.get("actor", 0), self["at"])
+        if op == "proc.kill":
+            return "proc.kill at=%d actor=%d count=%d signal=%d%s" % (
+                self["at"], self.get("actor", 0), self.get("count", 0),
+                self.get("signal", 9) or 9, self._until())
+        if op == "proc.pause":
+            return "proc.pause at=%d actor=%d%s" % (self["at"], self.get("actor", 0), self._until())
         return "%s at=%d value=%s" % (op, self["at"], self.get("value", ""))
 
     def display(self):
-        """seed-file line (friendly names for errno / ops)."""
+        """seed-file line (friendly names for errno / ops / signal)."""
         op = self.op
         if op == "disk.errno":
             err = ERRN_BY_NUM.get(self.get("errno", 0), str(self.get("errno", 0)))
             ops = self.get("ops", 15)
             names = [k for k, b in OPS_BITS.items() if ops & b]
             ops_s = ",".join(names) if ops in (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15) and names else str(ops)
-            return "disk.errno at=%d errno=%s ops=%s count=%d" % (
-                self["at"], err, ops_s, self.get("count", 0))
+            return "disk.errno at=%d errno=%s ops=%s count=%d%s%s%s" % (
+                self["at"], err, ops_s, self.get("count", 0), self._path(), self._pct(), self._until())
+        if op == "proc.kill":
+            return "proc.kill at=%d actor=%d count=%d signal=%s%s" % (
+                self["at"], self.get("actor", 0), self.get("count", 0),
+                SIG_BY_NUM.get(self.get("signal", 9) or 9, str(self.get("signal", 9) or 9)), self._until())
         return self.canon()
 
     def copy(self):
@@ -210,7 +238,10 @@ class Seed:
                 elif k == "ms":
                     e["ms"] = _strict_int(lineno, k, v)
                 elif k == "pct":
-                    e["pct"] = _strict_int(lineno, k, v)
+                    p = _strict_int(lineno, k, v)
+                    if p < 0 or p > 100:
+                        raise SeedError("line %d: bad value for pct: '%s'" % (lineno, v))
+                    e["pct"] = p
                 elif k == "errno":
                     if v not in ERRN:
                         _strict_int(lineno, k, v)
@@ -221,6 +252,23 @@ class Seed:
                     e["count"] = _strict_int(lineno, k, v)
                 elif k == "actor":
                     e["actor"] = _strict_int(lineno, k, v)
+                elif k == "until":
+                    u = _strict_int(lineno, k, v)
+                    if u <= 0:
+                        raise SeedError("line %d: bad value for until: '%s'" % (lineno, v))
+                    e["until"] = u
+                elif k == "path":
+                    if not v:
+                        raise SeedError("line %d: empty path filter" % lineno)
+                    e["path"] = v
+                elif k == "signal":
+                    if v in SIGNALS:
+                        e["signal"] = SIGNALS[v]
+                    else:
+                        sig = _strict_int(lineno, k, v)
+                        if sig <= 0 or sig >= 32:
+                            raise SeedError("line %d: bad value for signal: '%s'" % (lineno, v))
+                        e["signal"] = sig
                 elif k == "value":
                     e["value"] = v
             e["ops"] = ops

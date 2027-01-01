@@ -34,12 +34,35 @@ different faults, one hash). `effect.*` ops keep their open `value` field.
 
 | event | fields | meaning |
 |---|---|---|
-| `clock.jump` | `at`, `ms` | jump the virtual clock by `ms` once at/after trace sequence `at` |
-| `disk.errno` | `at`, `errno`, `ops` (mask/names), `count` | inject `errno` on disk syscalls at/after `at`; `ops` picks which (write/pwrite 1, fsync/fdatasync 2, open/openat 4, read/pread 8, default 15); `count` = how many times, 0 = unlimited |
-| `net.loss` | `at`, `pct` | deterministic packet loss percentage on socket calls from `at` |
-| `net.delay` | `at`, `ms` | wall-clock delay per socket call from `at` |
+| `clock.jump` | `at`, `ms`, `until` | jump the virtual clock by `ms` once at/after trace sequence `at` |
+| `disk.errno` | `at`, `errno`, `ops` (mask/names), `count`, `pct`, `path`, `until` | inject `errno` on disk syscalls at/after `at`; `ops` picks which (write/pwrite 1, fsync/fdatasync 2, open/openat 4, read/pread 8, default 15); `count` = how many times, 0 = unlimited; `pct` = probability drawn from `hash(seed,seq)%100 < pct` (absent = always); `path` = glob on the opened path (fd→path resolved from `open`) |
+| `net.loss` | `at`, `pct`, `until` | deterministic packet loss percentage on socket calls from `at` |
+| `net.delay` | `at`, `ms`, `until` | delay per socket call from `at` |
 | `sched.pick` | `at`, `actor` | serial scheduler: at decision point `at`, run tracee ordinal `actor` (implies follow/serial mode) |
+| `proc.kill` | `at`, `actor`, `count`, `signal` | deliver `signal` (SIGKILL default) to tracee ordinal `actor` (0 = root) at sequence point `at` |
+| `proc.pause` | `at`, `actor`, `until` | parsed and hashed; the ptrace tracer does not enforce it yet |
 | `effect.*` | `at`, `value` | in-process (lane A) effect table response; parsed and hashed, ignored by the tracer |
+
+**`until=<seq>` (any event)** closes the window: the event is active only for `at ≤ seq < until`.
+
+**`pct`** is a pure function of `(seed, seq)`: `fnv1a(seed_le64 ‖ seq_le64) % 100 < pct` — never a
+shared PRNG, so a decision is reproducible from the seed alone (and a new `seed=` gives a new draw).
+
+Canonical lines (v1.1 — the optional suffixes are appended only when present, so every v1 seed
+keeps its hash):
+
+```
+clock.jump at=12 ms=9900000 until=20
+disk.errno at=10 count=0 errno=5 ops=3 path=/var/run/data/test pct=50 until=40
+net.loss at=1 pct=25 until=30
+net.delay at=1 ms=5 until=30
+sched.pick actor=2 at=3
+proc.kill at=25 actor=0 count=1 signal=9
+proc.pause at=3 actor=0 until=9
+```
+
+`signal` accepts a name (`SIGKILL`, `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGABRT`, `SIGUSR1`,
+`SIGUSR2`, `SIGSEGV`, `SIGPIPE`) or a number and canonicalises to the number.
 
 `errno` accepts a name (`EIO`, `ENOSPC`, `EACCES`, `EPERM`, `ENXIO`, `EINTR`, `EBUSY`,
 `EROFS`, `ENOMEM`, `EFBIG`, `EPIPE`, `EINVAL`, …) or a number. `ops` accepts a number or
@@ -87,6 +110,11 @@ wb seed mutate a.seed --rng 3 --out b.seed
 wb seed frombytes HEX          # legacy 16-byte plan -> seed file
 wb seed from-chaosmesh CR.yaml -o fault.seed   # compile a Chaos Mesh experiment
 ```
+
+`wb seed from-chaosmesh` maps TimeChaos `timeOffset` → `clock.jump`, NetworkChaos `loss`/`delay`
+→ `net.loss`/`net.delay`, IOChaos `fault` → `disk.errno` (with `pct`/`path`), PodChaos
+`pod-kill`/`container-kill` → `proc.kill`; the anchor is the annotation `wb.dev/at` and
+`wb.dev/until` closes the window. Anything else is refused with a reason (exit 2).
 
 (Reference twin: `python3 seed/detsim_seed.py hash|show|diff|mutate|frombytes|json FILE`.)
 
