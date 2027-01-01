@@ -74,7 +74,7 @@ static bool install_keep(const std::string& rel) {
     // (plus the skill and CI template when requested). Kernel/qemu/formal/deploy/docs/
     // cluster sources stay in the world-balance repository.
     static const char* keep[] = {"Makefile", "README.md", "demo.sh", ".gitignore", "src",
-                                 "harness", "oracle", "covloop", "seed", "skills", "ci"};
+                                 "harness", "oracle", "covloop", "seed", "shared", "skills", "ci"};
     std::string top = rel.substr(0, rel.find('/'));
     for (const char* k : keep)
         if (top == k) return true;
