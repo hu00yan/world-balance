@@ -166,3 +166,17 @@ cd ~/wb-wbapps
 ./wb run --seedfile ~/kill_mc.seed --repeat 1 --expect-exit 137 --trace-dir ~/runs/mc-fault -- \
   memcached -A -p 11311 -l 127.0.0.1 -U 0 -t 1 -m 64
 ```
+
+## Post-fix re-test (2027-01-01, tracer fixes)
+
+- `clone3` returns are normalized (including thread creation) and `wb run` now follows
+  threads by default; the trace contains worker-thread events. PID/getppid/gettid and default
+  cwd/pointer leaks are normalized, `/dev/urandom` is seeded, and `--sched` now waits for
+  epoll-parked tracees instead of declaring `sched.deadlock`.
+- In the current single-client smoke run under the new default follow lane, memcached's
+  shutdown path did not exit within the 15 s timeout (trace reached 229k events while the
+  clock thread kept running); the `--sched` arm still loops on the clock thread and did not
+  complete. This remains open: the new follow/serial scheduler combination needs a
+  thread-exit/shutdown fix before memcached can be claimed MATCH. The pilot's original
+  hash differences (clone3, epoll deadlock, PID, urandom, cwd) are addressed; this residual
+  liveness issue is tracked as a follow-up.

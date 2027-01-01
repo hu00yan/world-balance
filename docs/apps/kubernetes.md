@@ -161,3 +161,14 @@ Job manifests are the ones shown in this run: a ConfigMap with the Chaos CR text
 (`io-fault.yaml` / `time-chaos.yaml` from `deploy/k8s/examples/`), a Job with
 `image: wb-runner:dev`, `imagePullPolicy: Never`, `securityContext.capabilities.add:
 ["SYS_PTRACE"]`, env `CHAOS_FILE`, `WB_REPEAT=2`, `WB_EXPECT_EXIT=3`.
+
+## Post-fix note (2027-01-01, tracer fixes)
+
+- The container first-`getrandom` short return is now normalized to the requested length
+  (`wb run` ignores the short kernel `ret` and returns/fills the requested buffer size), so the
+  clean seed-7 pod run is no longer expected to diverge on ret=1 vs ret=8.
+- `mmap`/`brk`/`mremap`/`shmat` pointer returns are normalized to the sentinel
+  `4294967296` in the trace.
+- Go runtime's `rt_sigreturn`/clone/futex storm and real TLS/socket traffic to the apiserver
+  remain out of scope for the ptrace lane (needs a signal/replay layer; not claimed fixed).
+- Pod-boundary determinism (Chaos CR → seed → `wb run`) remains validated.

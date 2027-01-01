@@ -171,3 +171,12 @@ mkdir -p /tmp/pgfix/rep1/pgdata
 # then the per-run reset + wb run command from "The command shape (and why)" twice,
 # and `wb diff pg14a.trace pg14b.trace`.
 ```
+
+## Post-fix re-test (2027-01-01, tracer fixes)
+
+After normalizing pointer returns, PID/gettid/getppid returns, `/proc/meminfo` read digests,
+AF_UNIX sockaddr padding, and SysV shm ids, the exact two-run recipe above was re-run on
+`detsim-box` (same `pgdata-pristine`, `ipcrm -a`, seed 7, repeat 1) and both runs gave the
+same trace: **1474 events, hash `d279fc8b1b44b355`, `wb diff` MATCH**. The gap table above is
+closed; PID namespace is no longer needed because getpid/getppid/gettid are virtualized in the
+ptrace lane.

@@ -124,3 +124,15 @@ $HOME/ks-apps/wb-src/wb oracle --bin ../sqlite_wl --seedfile $PWD/fault.seed \
 Gaps 1 and 2 are tracer-side: seeding `/dev/urandom` reads (map the opened path to the
 seeded RNG stream) and normalising a tracee's own cwd (`.`/cwd basename → a fixed token)
 would let the stock SQLite build match with default `--repeat`.
+
+## Post-fix re-test (2027-01-01, tracer fixes)
+
+- `/dev/urandom` reads are now seeded from the deterministic PRNG; the cwd path is emitted as
+  `<cwd>`; `/proc/meminfo` is skipped; `getrandom` short returns are normalized to the
+  requested length; `mmap` returns use the pointer sentinel.
+- A dedicated workload on `detsim-box` (open `/dev/urandom`, read 44 bytes, openat("."),
+  mmap/munmap, getrandom(8), run with `wb run --seed 7 --repeat 2`) gives **12 events,
+  hash `361dd002dbc65679`, MATCH**; trace shows `path=urandom`, `read|... data=…`,
+  `openat|... path=<cwd>`, `mmap|...|4294967296`, `getrandom|len=8 ...|8`. The stock SQLite
+  build should no longer need `-DSQLITE_OMIT_RANDOMNESS` or a shared `--cwd`; the earlier
+  workaround results above remain valid.
