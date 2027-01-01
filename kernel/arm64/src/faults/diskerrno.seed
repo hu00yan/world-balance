@@ -1,0 +1,2 @@
+# fault engine test: disk EIO on all disk ops
+disk.errno at=1 errno=EIO ops=15 count=0

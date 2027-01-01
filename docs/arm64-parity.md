@@ -228,6 +228,40 @@ stays missing by design and is excluded from arm64 claims.
 hash `37788dc3beda20f5` (unchanged); full-trace parity 10/10
 `69e27bee710b00d1` (seed 1).
 
+## Kernel fault-event engine on arm64 (2027-01-01)
+
+Ported the x86 A4 kernel fault engine (`2034bfd`) to the arm64 loader
+(`ds.fault=<seedfile>`, raw tracepoint `sys_enter` seq counter + `fmod_ret`
+overrides on `__arm64_sys_*`, same `shared/fault_core.h` pct/count/window
+decisions). arm64 specifics: pt_regs arg offsets regs[0..2] at +0/+8/+16;
+asm-generic syscall numbers (read 63, write 64, pread64 67, pwrite64 68, fsync
+82, fdatasync 83, openat 56, sendto 206, recvfrom 207, sendmsg 211, recvmsg
+212); no `open` (only openat) and no `fsync_range` syscall; verifier log
+disabled for the large fault program.
+
+| arm (seed 1, full stack) | arm64 | x86 (re-measured) | observable |
+|---|---|---|---|
+| no fault (`-`) | `1ff080d307db2d5c` | same | baseline |
+| `clock.jump at=1 ms=5000` | `0ed263fcd7f4bd5e` | same | t0 → 1700001005 |
+| `disk.errno at=1 errno=EIO ops=15 count=0` | `f79b4dd74467f35d` | same | open=-1 |
+| `net.loss at=1 pct=100` | `3b022c10b087886b` | same | recv=-1 |
+| `proc.pause at=2 actor=0 until=6` | `1ff080d307db2d5c` | same | completes |
+| `all.seed` (jump+disk+loss+pause) | `b290ffd70b49b128` | same | t0 +5 s, open=-1, recv=-1 |
+| `proc.kill at=2 actor=0 count=1 signal=SIGKILL` | status 9 | status 9 | killed |
+
+2/2 identical per arm on arm64; no-fault main workload `ccaf76fe843c8580` and
+TTL `162380f3d28e8884` unchanged.
+
+arm64-specific notes / still not possible (same as x86 limits): `path=` filter
+refused (event skipped); `fsync_range` absent on arm64 (openat instead of open);
+`net.loss` sendmsg cannot return 0 via fmod_ret (falls through); negative
+`clock.jump` unsupported; `clock.jump` shifts clock_gettime/gettimeofday but not
+the separate `times()` counter; actor other than 0 not targeted; ≤32 events;
+`sched.pick`/`effect.*` skipped. One cross-arch note discovered during porting:
+the arm64 vs x86 FTLC runtimes consume a different number of RNG words in the
+main task before `main`, so `workload_faults.c` now takes its random word in a
+fresh thread (thread streams match across arches; both lanes re-measured).
+
 ## v1.1 feature parity audit on arm64 (2027-01-01)
 
 Ran each recent v1.1 feature on arm64 (OrbStack Ubuntu aarch64, `wb` built
@@ -240,7 +274,7 @@ with `ftlc-a64-linux`; full log `kernel/arm64/results/v11_audit_arm64.txt`):
 | `wb multi` lockstep (sim) | **works** — 2 nodes, steps=8876 sent=6548 delivered=5228 dropped=1319; per-node fnv1a `2810bab018689fd7` / `f81db6aaf030fe58` | Go `cluster/bin/multid` (built on arm64 with Go 1.24.2) |
 | `wb multi` lockstep (socket) | **works** — identical per-node hashes `2810bab018689fd7` / `f81db6aaf030fe58` and counters to sim | userspace socket lockstep |
 | `wb multi --arm verify` (QEMU single-process vs socket) | **not on arm64** — needs x86_64 QEMU + amd64 `vmlinuz-virt` (x86-only arm) | x86_64 QEMU |
-| `clock.jump` / `net.delay` virtual advance, `disk.errno`/`net.loss` `pct`/`path`/`until`, `proc.kill`/`proc.pause` **effects in the kernel lane** | **not implemented in either kernel lane** — the effect table lives in the x86_64-only ptrace tracer (`harness/src/detsim_trace.h`, `detsim_ptrace.c`); `kernel/a4/src/detsim_eff.c` and `kernel/arm64/src/detsim_eff_arm64.c` have no fault-event handling | gap on x86 A4 and arm64 alike (kernel-lane fault engine is future work; arm64 parity with x86 A4 holds) |
+| `clock.jump` / `net.delay` virtual advance, `disk.errno`/`net.loss` `pct`/`path`/`until`, `proc.kill`/`proc.pause` **effects in the kernel lane** | **works** (ported 2027-01-01): `ds.fault=<file>` raw-tp sys_enter + fmod_ret on `__arm64_sys_*`; hashes identical to x86 for every fault arm (below) | kernel lane both arches |
 | `wb doctor` on arm64 | platform FAIL by design (ptrace tracer Linux x86_64 only); kernel caps btf/tracefs OK | expected |
 
 Summary: all arm64-applicable v1.1 user-space features run on arm64; the two

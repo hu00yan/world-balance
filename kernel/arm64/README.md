@@ -124,3 +124,47 @@ still needs `-smp 1` (the SMP-safe scheduler is `detsched2.bpf.c`).
   sched_ext and is unmodifiable → self-built kernel required.
 - Not ported: QEMU TCG+icount, patched-QEMU record/replay/savevm, eBPFOS
   components, speed measurements. See `docs/arm64-parity.md`.
+
+## Fault-event engine (v1.0 FLT-1/2/3/4/5/6 in the arm64 kernel lane, 2027-01-01)
+
+Ported from x86 A4 (`2034bfd`): seed plan file via `ds.fault=<name>` cmdline and
+`detsim_eff <seed> <mask> [seedfile] -- cmd`. Raw tracepoint `sys_enter`
+maintains the per-run sequence counter (`mseq`) for comm prefix `workload`,
+walks ≤32 fault records (`mfault`), and uses the exact `shared/fault_core.h`
+decisions (FNV-1a over `seed_le64 || seq_le64`, `pct % 100 < pct`, count/window,
+first-match/last-active). fmod_ret `MODIFY_RETURN` programs on the arm64 syscall
+wrappers (`__arm64_sys_read/write/pread64/pwrite64/fsync/fdatasync/openat/
+sendto/recvfrom/sendmsg/recvmsg`) apply the per-tid decision from `mact`.
+Handlers: `clock.jump` (mctr ticks), `net.delay` (sockio 206/207/211/212),
+`net.loss` (sendto ret=len, sendmsg→0, else -EAGAIN), `disk.errno` (bitmask
+write/pwrite=1 (64/68), fsync/fdatasync=2 (82/83), openat=4 (56), read/pread=8
+(63/67), stdio fd skip, count/pct), `proc.kill` (bpf_send_signal), `proc.pause`
+(seq skip).
+
+arm64 differences: raw `sys_enter` arg offsets are `regs[0..2]` at +0/+8/+16
+(x86 +112/+104/+96); syscall numbers are asm-generic; there is no `open`
+syscall (only `openat` 56) and no `fsync_range`, so those branches are omitted;
+the fault program is large enough that the verifier log is disabled
+(`load_rawtp_quiet`, otherwise ENOSPC from a full 64 KB log buffer). The
+kprobe-sleep/clock/RNG effects are unchanged.
+
+Verification (`workload_faults.c`, seed 1, full stack mask 13 + scx + RNG;
+`results/out3_faults_arm64.txt`, x86 identical hashes):
+
+| arm | arm64 hash (2/2 same) | x86 hash | observable |
+|---|---|---|---|
+| no fault (`-`) | `1ff080d307db2d5c` | same | baseline |
+| `clock.jump at=1 ms=5000` | `0ed263fcd7f4bd5e` | same | t0 1700001000 → 1700001005 |
+| `disk.errno at=1 errno=EIO ops=15 count=0` | `f79b4dd74467f35d` | same | open=-1 |
+| `net.loss at=1 pct=100` | `3b022c10b087886b` | same | recv=-1 (sendto ret=5) |
+| `proc.pause at=2 actor=0 until=6` | `1ff080d307db2d5c` | same | completes |
+| `all.seed` | `b290ffd70b49b128` | same | t0 +5 s, open=-1, recv=-1 |
+| `proc.kill at=2 actor=0 count=1 signal=SIGKILL` | status 9 | status 9 | killed |
+
+Note: the first `getrandom` in the main task differs between the x86 and arm64
+FTLC runtimes (different runtime RNG draws before `main`), so
+`workload_faults.c` reads its random word in a fresh thread (thread stream keys
+match across arches); this changed the x86 fault hashes and both lanes were
+re-measured to the values above. Main workload (`ccaf76fe843c8580`) and TTL
+(`162380f3d28e8884`) are unaffected with no fault file.
+

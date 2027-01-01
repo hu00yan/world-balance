@@ -6,10 +6,10 @@ int main(void) {
   ps_init(&p, 7);
   ps_event cj = {PS_CLOCK_JUMP, 2, 0, 0, 0, 0, 0, 5000};
   ps_event nl = {PS_NET_LOSS, 1, 5, 0, 0, 0, 0, 20};
-  ps_event nl2 = {PS_NET_LOSS, 3, 9, 0, 0, 0, 0, 50};
+  ps_event nl2 = {PS_NET_LOSS, 1, 9, 0, 0, 0, 0, 50};
   ps_event nd = {PS_NET_DELAY, 1, 0, 0, 0, 0, 0, 5};
   ps_event d1 = {PS_DISK_ERRNO, 1, 0, 1, 0, 0, 15, 5};
-  ps_event d2 = {PS_DISK_ERRNO, 1, 0, 0, 0, 0, 15, 7};
+  ps_event d2 = {PS_DISK_ERRNO, 1, 0, 1, 0, 0, 15, 7};
   ps_event pp = {PS_PROC_PAUSE, 1, 4, 0, 0, 0, 0, 0, 0, 0};
   ps_event pk = {PS_PROC_KILL, 1, 0, 1, 0, 0, 0, 0, 0, 1};
   ps_push(&p, cj); ps_push(&p, nl); ps_push(&p, nl2); ps_push(&p, nd);

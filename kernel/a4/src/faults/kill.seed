@@ -1,0 +1,2 @@
+# fault engine test: proc.kill
+proc.kill at=2 actor=0 count=1 signal=SIGKILL
