@@ -612,6 +612,15 @@ static void det_cat(char *det, size_t cap, const char *fmt, ...) {
 
 static const char *det_ptrword(unsigned long long v) { return v ? "ptr" : "null"; }
 
+/* Absolute paths are normalized to their basename in traces so a checkout's
+ * directory does not change a same-seed trace hash. */
+static const char *det_trace_path(const char *p, char *buf, size_t cap) {
+    const char *b = strrchr(p, '/');
+    if (b && b[1]) p = b + 1;
+    snprintf(buf, cap, "%s", p);
+    return buf;
+}
+
 static void det_cat_a(char *det, size_t cap, int idx, unsigned long long v, int *first) {
     if (!*first) det_cat(det, cap, " ");
     *first = 0;
@@ -636,7 +645,7 @@ static unsigned long long digest_mem(pid_t pid, unsigned long addr, size_t len) 
 static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
                                pid_t pid, long nr, const unsigned long long a[6]) {
     ps->detail[0] = 0;
-    char tmp[160];
+    char tmp[160], trp[160];
     switch (nr) {
     case DS_NR_read: case DS_NR_pread64:
         det_cat(ps->detail, sizeof ps->detail, "fd=%lld cnt=%llu", (long long)a[0], a[2]);
@@ -650,11 +659,11 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
     }
     case DS_NR_open:
         read_cstr(pid, a[0], tmp, sizeof tmp);
-        det_cat(ps->detail, sizeof ps->detail, "path=%s flags=%llu", tmp, a[1]);
+        det_cat(ps->detail, sizeof ps->detail, "path=%s flags=%llu", det_trace_path(tmp, trp, sizeof trp), a[1]);
         break;
     case DS_NR_openat:
         read_cstr(pid, a[1], tmp, sizeof tmp);
-        det_cat(ps->detail, sizeof ps->detail, "dirfd=%lld path=%s flags=%llu", (long long)a[0], tmp, a[2]);
+        det_cat(ps->detail, sizeof ps->detail, "dirfd=%lld path=%s flags=%llu", (long long)a[0], det_trace_path(tmp, trp, sizeof trp), a[2]);
         break;
     case DS_NR_close:
         det_cat(ps->detail, sizeof ps->detail, "fd=%lld", (long long)a[0]);
@@ -758,11 +767,11 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
         break;
     case DS_NR_execve:
         read_cstr(pid, a[0], tmp, sizeof tmp);
-        det_cat(ps->detail, sizeof ps->detail, "path=%s", tmp);
+        det_cat(ps->detail, sizeof ps->detail, "path=%s", det_trace_path(tmp, trp, sizeof trp));
         break;
     case DS_NR_unlink: case DS_NR_unlinkat:
         read_cstr(pid, nr == DS_NR_unlink ? a[0] : a[1], tmp, sizeof tmp);
-        det_cat(ps->detail, sizeof ps->detail, "path=%s", tmp);
+        det_cat(ps->detail, sizeof ps->detail, "path=%s", det_trace_path(tmp, trp, sizeof trp));
         break;
     default: {
         int first = 1;

@@ -9,7 +9,7 @@ $ ./wb doctor
 [OK  ] harness binaries                 harness/bin/{tracesample,tracediff,target,...}
 [OK  ] oracle workload                  oracle/bin/kvd2i_m0
 [OK  ] covloop workload                 covloop/bin/kvd3
-[OK  ] ptrace trace self-test           MATCH events=27 hash=8da1e519112226d0 exit_A=0 exit_B=0
+[OK  ] ptrace trace self-test           MATCH events=27 hash=ad34a77a6e6aff10 exit_A=0 exit_B=0
 [OK  ] qemu (optional, VM snapshot)     /usr/bin/qemu-system-x86_64 — QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); time travel needs the patched 8.2.2 build (qemu/snapshot-time-travel.md)
 [OK  ] kernel caps (advanced, optional) btf=no tracefs=no sched_ext=no kcov=no  — vDSO/RNG patches, sched_ext and eBPF need the kernel work in kernel/
 
@@ -18,10 +18,10 @@ doctor: READY — run `wb run --seed 7 -- ./your-binary args`
 == [1/4] same seed twice -> identical trace
 $ ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
 seed   7  plan=0b05667c08e0cfc2  events=0
-outdir /home/boxd/wb-latest2/.wb/runs/run-20270101-032152-sclZz0
-rep1   exit=0   events=39   hash=2a562a1013d99073 events=39 exit=0
-rep2   exit=0   events=39   hash=2a562a1013d99073 events=39 exit=0
-diff  rep1 vs rep2: MATCH events=39 hash=2a562a1013d99073 exit_A=0 exit_B=0
+outdir /home/boxd/wb-latest2/.wb/runs/run-20270101-032835-uE7b1r
+rep1   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
+rep2   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
+diff  rep1 vs rep2: MATCH events=39 hash=2003a21264c5391a exit_A=0 exit_B=0
 RESULT: MATCH
 
 == [2/4] inject a fault: EIO on disk ops at syscall seq 10

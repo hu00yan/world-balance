@@ -89,7 +89,7 @@ uncordoned right after (`kubectl uncordon egress-b`; both nodes `Ready`).
 
 The trace normalization added after v1.0 removes raw stack/heap pointer arguments from
 traces. Re-running the entrypoint on egress-a after that change gives
-`RESULT: MATCH plan=e651df868b6fbd44 trace-hash=ec92de082aad7ded repeats=2` for the same
+`RESULT: MATCH plan=e651df868b6fbd44 trace-hash=5cf6cd7a78d694ad repeats=2` for the same
 IOChaos example (the target exits 3 on the injected write EIO, so set
 `WB_EXPECT_EXIT=3` on the entrypoint / `expectExit: 3` on the `DeterministicRun` CR).
 The pod result above (`487f…`) predates that normalization.

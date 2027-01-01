@@ -185,6 +185,13 @@ static void det_cat(char *d, size_t cap, const char *fmt, ...) {
 
 static const char *det_ptrword(unsigned long long v) { return v ? "ptr" : "null"; }
 
+static const char *det_trace_path(const char *p, char *buf, size_t cap) {
+    const char *b = strrchr(p, '/');
+    if (b && b[1]) p = b + 1;
+    snprintf(buf, cap, "%s", p);
+    return buf;
+}
+
 static void det_cat_a(char *det, size_t cap, int idx, unsigned long long v, int *first) {
     if (!*first) det_cat(det, cap, " ");
     *first = 0;
@@ -259,7 +266,7 @@ static void handle_notif(int lfd, struct seccomp_notif *req, int virtclock, pid_
     }
 
     if (!is_time) {
-        char tmp[160];
+        char tmp[160], trp[160];
         if (nr == DS_NR_read || nr == DS_NR_pread64) det_cat(det, sizeof det, "fd=%lld cnt=%llu", (long long)a[0], a[2]);
         else if (nr == DS_NR_write || nr == DS_NR_pwrite64) {
             size_t len = a[2] > 4096 ? 4096 : (size_t)a[2];
@@ -267,13 +274,13 @@ static void handle_notif(int lfd, struct seccomp_notif *req, int virtclock, pid_
             det_cat(det, sizeof det, "fd=%lld cnt=%llu data=%016llx", (long long)a[0], a[2], d);
         } else if (nr == DS_NR_open) {
             ds_read_cstr(pid, a[0], tmp, sizeof tmp);
-            det_cat(det, sizeof det, "path=%s flags=%llu", tmp, a[1]);
+            det_cat(det, sizeof det, "path=%s flags=%llu", det_trace_path(tmp, trp, sizeof trp), a[1]);
         } else if (nr == DS_NR_openat) {
             ds_read_cstr(pid, a[1], tmp, sizeof tmp);
-            det_cat(det, sizeof det, "dirfd=%lld path=%s flags=%llu", (long long)a[0], tmp, a[2]);
+            det_cat(det, sizeof det, "dirfd=%lld path=%s flags=%llu", (long long)a[0], det_trace_path(tmp, trp, sizeof trp), a[2]);
         } else if (nr == DS_NR_execve) {
             ds_read_cstr(pid, a[0], tmp, sizeof tmp);
-            det_cat(det, sizeof det, "path=%s", tmp);
+            det_cat(det, sizeof det, "path=%s", det_trace_path(tmp, trp, sizeof trp));
         } else if (nr == DS_NR_sendto) {
             size_t len = a[2] > 4096 ? 4096 : (size_t)a[2];
             unsigned long long d = ds_digest_mem(pid, a[1], len);

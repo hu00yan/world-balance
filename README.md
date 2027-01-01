@@ -103,7 +103,7 @@ $ ./wb doctor
 [OK  ] harness binaries                 harness/bin/{tracesample,tracediff,target,...}
 [OK  ] oracle workload                  oracle/bin/kvd2i_m0
 [OK  ] covloop workload                 covloop/bin/kvd3
-[OK  ] ptrace trace self-test           MATCH events=27 hash=8da1e519112226d0 exit_A=0 exit_B=0
+[OK  ] ptrace trace self-test           MATCH events=27 hash=ad34a77a6e6aff10 exit_A=0 exit_B=0
 [OK  ] qemu (optional, VM snapshot)     /usr/bin/qemu-system-x86_64 — QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); time travel needs the patched 8.2.2 build (qemu/snapshot-time-travel.md)
 [OK  ] kernel caps (advanced, optional) btf=no tracefs=no sched_ext=no kcov=no  — vDSO/RNG patches, sched_ext and eBPF need the kernel work in kernel/
 
@@ -113,9 +113,9 @@ doctor: READY — run `wb run --seed 7 -- ./your-binary args`
 $ ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
 seed   7  plan=0b05667c08e0cfc2  events=0
 outdir /home/boxd/wb-v1-clean/.wb/runs/run-20270101-030708
-rep1   exit=0   events=39   hash=2a562a1013d99073 events=39 exit=0
-rep2   exit=0   events=39   hash=2a562a1013d99073 events=39 exit=0
-diff  rep1 vs rep2: MATCH events=39 hash=2a562a1013d99073 exit_A=0 exit_B=0
+rep1   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
+rep2   exit=0   events=39   hash=2003a21264c5391a events=39 exit=0
+diff  rep1 vs rep2: MATCH events=39 hash=2003a21264c5391a exit_A=0 exit_B=0
 RESULT: MATCH
 
 == [2/4] inject a fault: EIO on disk ops at syscall seq 10
@@ -285,13 +285,13 @@ helm install wb-run deploy/k8s/charts/wb-runner --set-file chaos=deploy/k8s/exam
 kubectl get pod -l app.kubernetes.io/instance=wb-run \
   -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}'
 # post-pointer-normalization entrypoint (see docs/k8s-e2e-egress-a.md):
-# RESULT: MATCH plan=e651df868b6fbd44 trace-hash=ec92de082aad7ded repeats=2
+# RESULT: MATCH plan=e651df868b6fbd44 trace-hash=5cf6cd7a78d694ad repeats=2
 ```
 
 End-to-end on egress-a's k3s with the real `wb-runner:dev` image: the operator-created Job
 pod completed `Succeeded`, `.status` reported `match: true, planHash: e651df868b6fbd44,
 traceHash: 487f211334a69847` (v1.0 run; post-pointer-normalization the same entrypoint gives
-`trace-hash=ec92de082aad7ded`); an unsupported `IOChaos action: latency` returned
+`trace-hash=5cf6cd7a78d694ad`); an unsupported `IOChaos action: latency` returned
 `RESULT: REFUSED` (exit 2) with a reason; `helm lint` is clean and the chart renders only a
 ConfigMap + Job. The anchor that Chaos Mesh does not have — the syscall-sequence index — is
 the annotation `wb.dev/at`. Anything the seed cannot express exactly (`percent != 100`,
