@@ -5,6 +5,7 @@
  */
 #define _GNU_SOURCE
 #include "detsim.h"
+#include "../../shared/vclock_core.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -795,9 +796,8 @@ static int ds_glob_match(const char *pat, const char *s) {
 
 /* active for at <= seq < until (until 0 = open-ended) */
 static int ds_window_active(const ds_plan_ev *pe, unsigned long long seq) {
-    if (seq < (unsigned long long)pe->at) return 0;
-    if (pe->until > 0 && seq >= (unsigned long long)pe->until) return 0;
-    return 1;
+    return vc_window_active(seq, (unsigned long long)pe->at,
+                            pe->until > 0 ? (unsigned long long)pe->until : 0);
 }
 
 static void ds_fdpath_set(ds_state_t *S, pid_t pid, int fd, const char *path) {
@@ -866,7 +866,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         for (int pi = 0; pi < S->plan_n; pi++) {
             ds_plan_ev *pe = &S->plan[pi];
             if (pe->kind == DS_PEV_CLOCK_JUMP && !pe->fired && ds_window_active(pe, S->seq)) {
-                S->virt_ns += (unsigned long long)pe->ms * 1000000ULL;
+                S->virt_ns = vc_advance_ms(S->virt_ns, (unsigned long long)pe->ms);
                 pe->fired = 1;
                 pe->fired_at = (long)S->seq;
                 tr_note(&S->tr, "seed-event clock.jump at=%ld ms=%ld seq=%llu", pe->at, pe->ms, S->seq);
@@ -882,16 +882,16 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                     if (read_mem(ps->pid, (unsigned long)a[0], tsb, 16) == 0) {
                         long s_, ns_; memcpy(&s_, tsb, 8); memcpy(&ns_, tsb + 8, 8);
                         if (s_ >= 0 && ns_ >= 0 && ns_ < 1000000000L)
-                            ps->sleep_ns = (unsigned long long)s_ * 1000000000ULL + (unsigned long long)ns_;
+                            ps->sleep_ns = vc_dur_ns((unsigned long long)s_, (unsigned long long)ns_);
                     }
                 } else if (nr == DS_NR_clock_nanosleep && a[2]) {
                     unsigned char tsb[16];
                     if (read_mem(ps->pid, (unsigned long)a[2], tsb, 16) == 0) {
                         long s_, ns_; memcpy(&s_, tsb, 8); memcpy(&ns_, tsb + 8, 8);
                         if (s_ >= 0 && ns_ >= 0 && ns_ < 1000000000L) {
-                            unsigned long long dur = (unsigned long long)s_ * 1000000000ULL + (unsigned long long)ns_;
+                            unsigned long long dur = vc_dur_ns((unsigned long long)s_, (unsigned long long)ns_);
                             if (a[1] & 1ULL) {
-                                ps->sleep_ns = dur > S->virt_ns ? dur - S->virt_ns : 0;
+                                ps->sleep_ns = vc_abs_delta(S->virt_ns, dur);
                             } else {
                                 ps->sleep_ns = dur;
                             }
@@ -1093,8 +1093,8 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         }
         /* FLT-3: net.delay advances the virtual clock deterministically; no wall sleep */
         if (is_sockio(nr) && ps->net_delay_ms > 0) {
-            unsigned long long dns = (unsigned long long)ps->net_delay_ms * 1000000ULL;
-            S->virt_ns += dns;
+            unsigned long long dns = (unsigned long long)ps->net_delay_ms * VC_NS_PER_MS;
+            S->virt_ns = vc_advance_ms(S->virt_ns, (unsigned long long)ps->net_delay_ms);
             det_cat(ps->detail, sizeof ps->detail, " FAULT=net_delay advance_ns=%llu", dns);
         }
         tr_event(&S->tr, S->seq, ps->ord ? ps->ord : ps->pid, nm, ps->detail, logged_ret);

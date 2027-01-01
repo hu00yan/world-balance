@@ -74,3 +74,17 @@ import Sched
 #print axioms DetsimSeed.coreCanonLine_refines
 #print axioms DetsimSeed.coreSort_refines
 #print axioms DetsimSeed.coreHash_refines
+
+-- timer / virtual-time extensions (Clock.lean)
+#print axioms DetsimClock.VOp.apply_mono
+#print axioms DetsimClock.runOps_mono
+#print axioms DetsimClock.clockJump_advances
+#print axioms DetsimClock.netDelay_advances
+#print axioms DetsimClock.sleepRel_advances
+#print axioms DetsimClock.sleepAbs_reaches_deadline
+#print axioms DetsimClock.dueStep_reaches
+#print axioms DetsimClock.dueStep_minimal
+#print axioms DetsimClock.ttl_expires_within_600
+#print axioms DetsimClock.ttl_dueStep_600
+#print axioms DetsimClock.windowActive_iff
+#print axioms DetsimClock.TimerBefore_total

@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <sys/syscall.h>
 #include <time.h>
+#include "../../../shared/vclock_core.h"
 
 #ifndef SYS_nanosleep
 #define SYS_nanosleep 35
@@ -34,8 +35,8 @@ static void mix(const void *p, size_t n) {
 	}
 }
 static int ge(const struct timespec *a, const struct timespec *b) {
-	return a->tv_sec > b->tv_sec ||
-	       (a->tv_sec == b->tv_sec && a->tv_nsec >= b->tv_nsec);
+	return vc_ge((uint64_t)a->tv_sec, (uint64_t)a->tv_nsec,
+	             (uint64_t)b->tv_sec, (uint64_t)b->tv_nsec);
 }
 
 int main(void) {
@@ -80,22 +81,23 @@ int main(void) {
 	mix(&ns_after, sizeof ns_after);
 	mix(&rn, sizeof rn);
 	struct timespec expect_ns = ns_before;
-	expect_ns.tv_nsec += 250000000L;
-	if (expect_ns.tv_nsec >= 1000000000L) {
-		expect_ns.tv_nsec -= 1000000000L;
-		expect_ns.tv_sec += 1;
-	}
+	uint64_t exp_ns = vc_sleep_rel((uint64_t)ns_before.tv_sec * 1000000000ULL +
+	                               (uint64_t)ns_before.tv_nsec,
+	                               0, 250000000ULL);
+	expect_ns.tv_sec = (time_t)(exp_ns / 1000000000ULL);
+	expect_ns.tv_nsec = (long)(exp_ns % 1000000000ULL);
 	int ns_ok = ge(&ns_after, &expect_ns);
 
 	/* absolute clock_nanosleep(TIMER_ABSTIME) to now + 1.5s */
 	clock_gettime(CLOCK_MONOTONIC, &now);
 	struct timespec abs_dl = now;
-	abs_dl.tv_sec += 1;
-	abs_dl.tv_nsec += 500000000L;
-	if (abs_dl.tv_nsec >= 1000000000L) {
-		abs_dl.tv_nsec -= 1000000000L;
-		abs_dl.tv_sec += 1;
-	}
+	uint64_t adl = vc_sleep_abs((uint64_t)now.tv_sec * 1000000000ULL +
+	                            (uint64_t)now.tv_nsec,
+	                            vc_abs_deadline(1, 500000000ULL) +
+	                            (uint64_t)now.tv_sec * 1000000000ULL +
+	                            (uint64_t)now.tv_nsec);
+	abs_dl.tv_sec = (time_t)(adl / 1000000000ULL);
+	abs_dl.tv_nsec = (long)(adl % 1000000000ULL);
 	long ra = syscall(SYS_clock_nanosleep, CLOCK_MONOTONIC, TIMER_ABSTIME, &abs_dl, (void *)0);
 	if (ra != 0) bad++;
 	struct timespec after_abs;
