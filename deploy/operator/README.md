@@ -77,10 +77,24 @@ trace-hash=caf75629bbc2ef12 repeats=2`.
 ## Layout
 
 ```text
-api/v1alpha1/          DeterministicRun types + hand-written DeepCopy (no controller-gen in repo)
-internal/controller/   reconciler: ConfigMap -> Job -> status
-cmd/main.cpp            manager (client-go config from KUBECONFIG or in-cluster)
+main.cpp               the whole controller: KUBECONFIG / in-cluster config, HTTP/JSON client,
+                       reconciler (ConfigMap -> Job -> status), verdict parsing
 config/crd/bases/      the CRD (schema, status subresource, printer columns)
 config/rbac/role.yaml  ServiceAccount + ClusterRole + binding
 config/samples/        one DeterministicRun
 ```
+
+The controller is C++23 built by FTLC (the Go api/v1alpha1 types, controller-runtime reconciler
+and `cmd/main.go` were ported and removed). Plain-HTTP API servers are spoken to directly over
+a socket; HTTPS endpoints shell out to `curl` for the transport (the kubeconfig CA, client cert
+or token is written to a temp file for curl). There is no controller-gen in the repo; the CRD
+YAML is hand-kept.
+
+Port check (2027-01-01): the C++ operator was exercised against a mock Kubernetes API
+(`GET /apis/wb.dev/v1alpha1/deterministicruns`, GET/POST ConfigMap + Job, pods list, status
+PATCH) on egress-a: it created `demo-wb-chaos`, created `demo-wb`, patched
+`phase: Running`, then read the pod's termination message and patched
+`phase: Succeeded, planHash: planhash123, traceHash: tracehash456, match: true`. The live
+k3s on egress-a could not be used for that run (a stale v1.32 API server on :6443 whose
+credentials no longer match, and a fresh k3s cannot bind 6443/10250/10257); the earlier
+real-cluster table above is from the Go build of the same controller.

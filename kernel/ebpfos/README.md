@@ -96,3 +96,10 @@ Ubuntu packages + wrk). Their result JSONs are kept in `expected/`.
 - The eBPFOS CLI and kernel source: pinned revisions above, fetched by the scripts.
 - The staged Apache/wrk payload: rebuilt by `examples/apache-fastpath/stage.sh` (needs
   apt-get download and network).
+
+C++ port check (2027-01-01, egress-b, with `/home/boxd/ebpfos-kit` and KVM via sudo):
+`repro/run.cpp` built by FTLC replaces the Python guest driver and `verify.sh` reports
+`PASS: guest Oops copy_table+0x8f`, `PASS: publish rc 0, RESULT_JSON present`,
+`PASS: two boots normalized output identical` → `ALL PASS`. `repro/sched-wake.cpp` and
+`repro/redis-bench.cpp` compile with FTLC (`make port-check`); the eBPFOS `sched.component`
+workloads themselves were not re-timed after the port.

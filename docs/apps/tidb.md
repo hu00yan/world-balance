@@ -1,5 +1,15 @@
 # Real application pilot — TiDB v8.5.8 (distributed SQL)
 
+> C++ port check (2027-01-01, egress-b): the workload is a self-contained C++ MySQL
+> text-protocol client (`docs/apps/scripts/tidb-wbsql.cpp`, no go-sql-driver). Against the real
+> TiDB v8.5.8 cluster (pd + tikv + tidb from the resolved `tidb-lockstep/rootfs`) it prints the
+> pinned values: seed 7 twice → `SQL rows=56 sum=142407259995908931920 k0=38 hash=f374306a7193429b`,
+> seed 8 → `hash=d53af8a83f015af6`. The `/init` guest init and the clock coordinator are C++
+> too (`tidb-guestinit.cpp`, `tidb-clock-coord.cpp`); they need the 4-guest initrds built by
+> `tidb-build-initrd.sh` (which expects the TiDB binaries on that host) and were not re-run.
+> `tidb-clock-coord` HTTPS-free QMP/serial paths follow the same code as `raft_coord3`, which
+> is verified.
+
 Run 2027-01-01 on `egress-b` (x86_64, 8 vCPU, 31 GB, KVM). Installed with the
 standard TiUP distribution (`tiup` 1.17.2 + `tiup playground` components,
 v8.5.8):

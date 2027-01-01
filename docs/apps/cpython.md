@@ -6,6 +6,11 @@
 > `WB_DONE <sha256[:16]>`; the `ssl` part is gone with the Python runtime). Everything below
 > is the historical CPython-pilot write-up kept for the measurements; the `python3` commands
 > in it refer to CPython under test, not to repo tooling.
+>
+> Port check (2027-01-01, egress-a, FTLC 0.4.22): `py_stdlib_workload` native prints
+> `json c9b19d92…`, `hashlib cfec996f…`, `urandom …`, `socket a23907ba…`, `mp 5bf520cf…`,
+> `threads 3427c158…`, `WB_DONE 73e3de95c5573fdf`; `./wb run --seed 7 --sched -- ~/wbapps/py_stdlib_workload`
+> gives rep1 = rep2 (`events=83 hash=1560ec11d0887c75`) `RESULT: MATCH`.
 
 Run 2027-01-01 on `detsim-box` (Debian 13, Linux 6.18.60 x86_64, 4 vCPU), `wb` built with
 FTLC 0.4.22 from `main` `aa38077` (re-measured after the 2027-01-01 tracer refresh:

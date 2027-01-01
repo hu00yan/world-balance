@@ -1,5 +1,14 @@
 # Real application pilot — memcached 1.6.38
 
+> C++ port check (2027-01-01, egress-a, memcached 1.6.38 from apt): the client and driver are
+> now `docs/apps/scripts/mc_client.cpp` and `mc_driver.sh` (no Python). Native run:
+> `mc_client 11311` → `CLIENT_DONE 2689367b` (equals sha256("ok")[:8]). Under
+> `./wb run --seed 7 --trace-dir ~/runs/mc7 -- memcached -A -p 11311 -l 127.0.0.1 -U 0 -t 1 -m 64`
+> the client completes in both repetitions (`run= client rc=0 CLIENT_DONE 2689367b`) and the
+> run exits 0 with `RESULT: DIVERGED` on clone3/rseq interleaving, i.e. the documented SCH-3
+> thread gap — unchanged by the port. `--sched` still stalls in `epoll_wait` (the documented
+> serial-scheduler deadlock).
+
 Run 2027-01-01 on `detsim-box` (Debian 13, Linux 6.18.60 x86_64, 4 vCPU), `wb` built with
 FTLC 0.4.22 from `main` `8cf9925`, `memcached 1.6.38-1` from apt.
 
