@@ -67,6 +67,22 @@ Full analysis: [`../../docs/ebpfos-5level.md`](../../docs/ebpfos-5level.md).
 | apache-fastpath, patched 5-level kernel | native 22,621 → component 392,651 rps **(17.36×)**, p99 5.75 → 0.116 ms |
 | redis-get, `no5lvl` | publish ok (linked 2 / restored 2), first two GETs 2→0 redis calls, rollback restores |
 | minimal `select_task_rq_fair` | crash before; publish rc 0 with `no5lvl` or patched kernel |
+| sched_class replacement on patched 5-level kernel | component returning CPU 2: in-scope pipe-wakeups land on CPU 2 for **17/24** children vs **7/24** baseline and **5/24** after rollback; returning 0 gives CPU 0 for 14/24 vs 7/24 baseline (`expected/sched-wake-return2.json`, `expected/sched-wake-return0.json`) |
+| redis-get on patched 5-level kernel | publish ok (linked 2 / restored 2, errors 0), first two GETs 2→0 redis calls, peer 2, binary integrity true; pipelined client bench (selected vs peer server): 597–605k vs 516–556k req/s = 1.07–1.17× (`expected/redis-get-patched-5level.json`) |
+
+### Hashes for the patched-kernel runs
+
+- patched 5-level `bzImage`: `6a87402b1acc88cce962c0815825b4d0bb6605ba5c98bc2b1192975ed629cbff`
+  (`/home/boxd/kbuild-fix/arch/x86/boot/bzImage`, built from kernel @342807e + patch, `LLVM=-18`, rung 04-isolation + `CONFIG_X86_5LEVEL=y`, BTF)
+- `ptview-5level.patch`: `5eec62fa695c990d9559a9aa6f15acc2f024fb05375cc8c475fed945c395d7ca`
+- release bundle: `aot.bzImage` `cfc588469e4bbaa0a2e7fb76ade26b72fa90eb4a927adb1566a262aa1dc09b8d`,
+  `rootfs.tar.gz` `e4ff415aecf633b587b100eebc6925a3725c5f778ff9ad2a267cb6a6e5bacae7`,
+  `manifest.json` `d2a8fe249a0dd7dc7811c1c08b6c1af4d2d65eaa158d583de7da9c70ce3ebb34`
+- repo commit with this kit: see `git log -- kernel/ebpfos` (initial kit `e5552bf`)
+
+Extra repro scripts: `repro/sched-wake.py` (pipe-wakeup CPU placement probe),
+`repro/sched_cpu2.c` (returns CPU 2), `repro/redis-bench.py` (redis-get example plus a
+pipelined GET benchmark in the published child).
 
 The apache/redis examples are run from the eBPFOS checkout (`examples/redis-get`,
 `examples/apache-fastpath`; the apache payload is staged by the example's `stage.sh` from
