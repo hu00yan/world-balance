@@ -20,6 +20,7 @@
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <sys/ioctl.h>
+#include "../../../shared/kfault_bpf_core.h"
 
 typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t u64;
 typedef int16_t s16; typedef int32_t s32;
@@ -852,13 +853,7 @@ static int build_fault_prog(int mfault, int mseq, int mact, int mctr, u64 seed) 
     mov_reg(p, 7, 0);
     ldx_dw(p, 8, 7, 0);
     fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_END);
-    ldx_dw(p, 9, 7, 8);
-    ldx_dw(p, 8, 10, S_SEQ);
-    fbr(&f, BPF_JMP|BPF_JGT|BPF_X, 9, 8, 0, L_NEXT);
-    ldx_dw(p, 2, 7, 16);
-    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 2, 0, 0, L_WOK);
-    fbr(&f, BPF_JMP|BPF_JLE|BPF_X, 2, 8, 0, L_NEXT);
-    flab(&f, L_WOK);
+    KF_BPF_WINDOW(p, f, S_SEQ, 8, 16, L_NEXT, L_WOK);
     ldx_dw(p, 8, 7, 0);
     fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 1, L_LCK);
     fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 2, L_LNL);
@@ -934,17 +929,8 @@ static int build_fault_prog(int mfault, int mseq, int mact, int mctr, u64 seed) 
     flab(&f, L_LDK);
     ldx_dw(p, 8, 7, 24);
     fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_NEXT);
-    ldx_dw(p, 9, 7, 40);           /* count */
-    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, L_DK_COK);
-    ldx_dw(p, 8, 7, 48);           /* fired */
-    fbr(&f, BPF_JMP|BPF_JLE|BPF_X, 9, 8, 0, L_NEXT);
-    flab(&f, L_DK_COK);
-    ldx_dw(p, 8, 7, 56);           /* pct */
-    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_DK_POK);
-    emit_roll(p, seed);
-    ldx_dw(p, 9, 7, 56);
-    fbr(&f, BPF_JMP|BPF_JGE|BPF_X, 8, 9, 0, L_NEXT);
-    flab(&f, L_DK_POK);
+    KF_BPF_COUNT(p, f, 40, 48, L_NEXT, L_DK_COK);
+    KF_BPF_PCT(p, f, seed, 56, L_NEXT, L_DK_POK);
     ldx_dw(p, 8, 10, S_NR);
     fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 63, L_DK_B8);
     fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 67, L_DK_B8);
@@ -979,11 +965,7 @@ static int build_fault_prog(int mfault, int mseq, int mact, int mctr, u64 seed) 
     flab(&f, L_LPK);
     ldx_dw(p, 8, 7, 24);           /* actor */
     fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 8, 0, 0, L_NEXT);
-    ldx_dw(p, 9, 7, 32);           /* count */
-    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, L_PK_COK);
-    ldx_dw(p, 8, 7, 48);
-    fbr(&f, BPF_JMP|BPF_JLE|BPF_X, 9, 8, 0, L_NEXT);
-    flab(&f, L_PK_COK);
+    KF_BPF_COUNT(p, f, 32, 48, L_NEXT, L_PK_COK);
     ldx_dw(p, 1, 7, 40);           /* signal */
     fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 1, 0, 0, L_PK_HAS);
     mov_imm(p, 1, 9);
