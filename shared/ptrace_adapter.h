@@ -91,6 +91,16 @@ static inline int ds_ps_net_delay_apply(ds_plan_ev *evs, int n, unsigned long lo
   return i;
 }
 
+static inline int ds_ps_disk_errno_apply(ds_plan_ev *evs, int n, int nr, long fd,
+                                         const unsigned char *path_ok,
+                                         unsigned long long seq, unsigned long long seed) {
+  ps_plan pp;
+  ps_load_ds_plan(&pp, evs, n, seq, seed);
+  int i = ps_disk_errno_idx(&pp, nr, fd, path_ok);
+  ps_store_fired(&pp, evs, n);
+  return i;
+}
+
 static inline int ds_ps_proc_pause_idx(ds_plan_ev *evs, int n, unsigned long long actor,
                                        unsigned long long seq, unsigned long long seed) {
   ps_plan pp;

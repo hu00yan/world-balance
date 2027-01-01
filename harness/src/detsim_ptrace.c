@@ -922,31 +922,29 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             }
         }
         /* ---- seed plan: disk errno (first matching event wins; count 0 = unlimited) ---- */
-        for (int pi = 0; pi < S->plan_n; pi++) {
-            ds_plan_ev *pe = &S->plan[pi];
-            if (pe->kind != DS_PEV_DISK_ERRNO || pe->err == 0) continue;
-            if (!ds_window_active(pe, S->seq)) continue;
-            if (!fc_count_allows((unsigned long long)pe->fired, (unsigned long long)pe->count)) continue;
-            if (pe->pct > 0 && !fc_pct_fires((unsigned long long)pe->pct, S->cfg.seed, S->seq)) continue;
-            int is_stdio = (nr == DS_NR_read || nr == DS_NR_write || nr == DS_NR_pread64 ||
-                            nr == DS_NR_pwrite64 || nr == DS_NR_fsync || nr == DS_NR_fdatasync ||
-                            nr == DS_NR_fsync_range) && (long)a[0] >= 0 && (long)a[0] <= 2;
-            if (is_stdio || !disk_op_matches((int)pe->ops, nr)) continue;
-            if (pe->path[0]) {
+        {
+            unsigned char path_ok[DS_MAX_PLAN];
+            for (int pi = 0; pi < S->plan_n; pi++) {
+                ds_plan_ev *pe = &S->plan[pi];
+                path_ok[pi] = 1;
+                if (pe->kind != DS_PEV_DISK_ERRNO || !pe->path[0]) continue;
                 const char *fp = NULL;
                 if (nr == DS_NR_open || nr == DS_NR_openat) fp = ps->open_path;
                 else fp = ds_fdpath_get(S, ps->pid, (int)a[0]);
-                if (!fp || !ds_glob_match(pe->path, fp)) continue;
+                if (!fp || !ds_glob_match(pe->path, fp)) path_ok[pi] = 0;
             }
-            ps->act = ACT_SKIP;
-            ps->fake_ret = -(long long)pe->err;
-            strcpy(ps->fault, "disk_errno");
-            pe->fired++;
-            pe->fired_at = (long)S->seq;
-            if (pe->fired == 1)
-                tr_note(&S->tr, "seed-event disk.errno at=%ld errno=%ld ops=%ld seq=%llu",
-                        pe->at, pe->err, pe->ops, S->seq);
-            break;
+            int di = ds_ps_disk_errno_apply(S->plan, S->plan_n, (int)nr, (long)a[0],
+                                            path_ok, S->seq, S->cfg.seed);
+            if (di >= 0) {
+                ds_plan_ev *pe = &S->plan[di];
+                ps->act = ACT_SKIP;
+                ps->fake_ret = -(long long)pe->err;
+                strcpy(ps->fault, "disk_errno");
+                pe->fired_at = (long)S->seq;
+                if (pe->fired == 1)
+                    tr_note(&S->tr, "seed-event disk.errno at=%ld errno=%ld ops=%ld seq=%llu",
+                            pe->at, pe->err, pe->ops, S->seq);
+            }
         }
         /* ---- seed plan: proc.pause — no progress inside [at, until): the sequence skips the
          * window, so the paused tracee (and, with one tracee, the run) executes nothing until

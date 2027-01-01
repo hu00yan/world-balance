@@ -111,20 +111,27 @@ static inline unsigned long long ps_net_delay(ps_plan *p) {
   return p->ev[i].value;
 }
 
-/* First matching disk.errno event: returns its errno (0 = no fault). */
-static inline unsigned long long ps_disk_errno(ps_plan *p, int nr, long fd) {
+/* First matching disk.errno event; path_ok may prefilter by index. */
+static inline int ps_disk_errno_idx(ps_plan *p, int nr, long fd,
+                                    const unsigned char *path_ok) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
-    if (e->kind != PS_DISK_ERRNO) continue;
+    if (e->kind != PS_DISK_ERRNO || e->value == 0) continue;
     if (!ps_active(e, p->seq)) continue;
     if (!fc_count_allows(e->fired, e->count)) continue;
     if (e->pct > 0 && !fc_pct_fires(e->pct, p->seed, p->seq)) continue;
     if (td_is_stdio(nr, fd)) continue;
     if (!td_disk_op_matches(e->ops, nr)) continue;
+    if (path_ok && !path_ok[i]) continue;
     e->fired++;
-    return e->value;
+    return i;
   }
-  return 0;
+  return -1;
+}
+
+static inline unsigned long long ps_disk_errno(ps_plan *p, int nr, long fd) {
+  int i = ps_disk_errno_idx(p, nr, fd, NULL);
+  return i < 0 ? 0 : p->ev[i].value;
 }
 
 /* First active proc.pause at matching actor. */
