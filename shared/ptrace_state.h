@@ -153,6 +153,23 @@ static inline unsigned long long ps_disk_errno(ps_plan *p, int nr, long fd) {
   return i < 0 ? 0 : p->ev[i].value;
 }
 
+/* First active sched.pick / effect event. */
+static inline int ps_sched_pick_idx(ps_plan *p) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_SCHED_PICK && ps_active(e, p->seq)) return i;
+  }
+  return -1;
+}
+
+static inline int ps_effect_idx(ps_plan *p) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_EFFECT && ps_active(e, p->seq)) return i;
+  }
+  return -1;
+}
+
 /* First active proc.pause at matching actor. */
 static inline int ps_proc_pause_idx(ps_plan *p, unsigned long long actor) {
   for (int i = 0; i < p->n; i++) {

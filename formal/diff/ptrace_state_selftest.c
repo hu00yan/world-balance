@@ -40,8 +40,10 @@ int main(void) {
     if (pk2 >= 0) p.ev[pk2].fired++;
     unsigned long long mask = 0;
     for (int i = 0; i < n; i++) if (p.ev[i].fired) mask |= (1ULL << i);
-    printf("%d %d %llu %d %llu %d %llu %d %llu %d %llu %d %llu %llu\n",
-           ci, idx, cv, nli, np, ndi, nm, di, dv, ppi, pu, pki, sig, mask);
+    p = base; int spi = ps_sched_pick_idx(&p);
+    p = base; int efi = ps_effect_idx(&p);
+    printf("%d %d %llu %d %llu %d %llu %d %llu %d %llu %d %llu %llu %d %d\n",
+           ci, idx, cv, nli, np, ndi, nm, di, dv, ppi, pu, pki, sig, mask, spi, efi);
   }
   int globs = 0;
   if (scanf("%d", &globs) == 1) {

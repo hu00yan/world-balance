@@ -77,6 +77,12 @@ def select(ev, seq, seed, nr=1, fd=4):
         if e["actor"] != 0: continue
         chosen = i; break
     out["pk"] = (chosen, (ev[chosen]["signal"] or 9) if chosen >= 0 else 0)
+    def first(kind):
+        for i, e in enumerate(ev):
+            if e["kind"] == kind and active(e, seq): return i
+        return -1
+    out["sched"] = (first(7), 0)
+    out["effect"] = (first(8), 0)
     return out
 
 def glob_match(pat, s):
@@ -172,9 +178,9 @@ def main():
     for i, (seq, seed, ev0) in enumerate(cases):
         ev = [dict(e) for e in ev0]
         want = select(ev, seq, seed)
-        w = "%d %d %d %d %d %d %d %d %d %d %d %d %d %d" % (
+        w = "%d %d %d %d %d %d %d %d %d %d %d %d %d %d %d %d" % (
             i, *want["clock"], *want["nl"], *want["nd"], *want["disk"], *want["pp"], *want["pk"],
-            compose(ev0, seq, seed))
+            compose(ev0, seq, seed), want["sched"][0], want["effect"][0])
         if got[i] != w:
             print("MISMATCH", i)
             print("want", w)

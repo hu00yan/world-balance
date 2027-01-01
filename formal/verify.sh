@@ -22,6 +22,9 @@ echo "== oracle invariant witnesses"
 echo "== differential hash check: Lean vs Python"
 python3 diff_seed_hash.py
 
+echo "== generated seed parser differential: wb vs Python"
+python3 diff/seed_parse_diff.py
+
 echo "== empirical Cov table: Cov.lean literals vs covloop/README.md"
 python3 diff_cov_table.py
 
@@ -33,6 +36,8 @@ python3 diff/semantic_diff.py
 
 echo "== generated differential: shared/ptrace_state.h selectors"
 FTLC="${FTLC:-$(command -v ftlc 2>/dev/null || echo "$HOME/ftlc")}" python3 diff/ptrace_state_diff.py
+echo "== three-way composition diff: C ↔ Python ↔ Lean"
+FTLC="${FTLC:-$(command -v ftlc 2>/dev/null || echo "$HOME/ftlc")}" python3 diff/compose_diff.py
 
 echo "== FTLC selftest: shared/eff_core.h"
 FTLC="${FTLC:-$(command -v ftlc 2>/dev/null || echo "$HOME/ftlc")}"
