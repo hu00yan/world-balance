@@ -169,6 +169,12 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Per-task/fork RNG: `RngTask.lean` mirrors the kernel A3 key and fork
+derivation (`taskKey`, `forkKey`) and proves `fork_parent_key`,
+`fork_parent_ctr`, `fork_parent_seq`, `fork_child_key`, `fork_child_ctr_zero`,
+`fork_streams_independent`, `next_ctr`, `arm64_x86_same_fill`,
+`arm64_x86_fill_length`, `arm64_x86_contract`.
+
 Custom oracle invariants: `OracleCustom.lean` models the 16-entry registry,
 report counting and lightweight exact/forbid decisions; proves
 `custom_report_ok`, `custom_report_fail`, `custom_register_cap`,

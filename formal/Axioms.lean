@@ -12,6 +12,7 @@ import Lockstep
 import NodeModel
 import Fault
 import OracleCustom
+import RngTask
 import Cov
 
 #print axioms Detsim.runO_add
@@ -214,3 +215,14 @@ import Cov
 #print axioms DetsimOracleCustom.light_forbid_exit_hit
 #print axioms DetsimOracleCustom.light_empty_passes
 #print axioms DetsimOracleCustom.callback_observation_deterministic
+
+-- per-task/fork RNG and arm64/x86 equivalence (RngTask.lean)
+#print axioms DetsimTaskRng.fork_parent_key
+#print axioms DetsimTaskRng.fork_parent_seq
+#print axioms DetsimTaskRng.fork_child_key
+#print axioms DetsimTaskRng.fork_child_ctr_zero
+#print axioms DetsimTaskRng.fork_streams_independent
+#print axioms DetsimTaskRng.next_ctr
+#print axioms DetsimTaskRng.arm64_x86_same_fill
+#print axioms DetsimTaskRng.arm64_x86_fill_length
+#print axioms DetsimTaskRng.arm64_x86_contract
