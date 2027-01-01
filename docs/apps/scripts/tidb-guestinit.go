@@ -226,19 +226,25 @@ func main() {
 			"-advertise-address=" + ip, "-P", "4000", "-host=0.0.0.0", "-lease=0"}
 	case "client":
 		go func() {
-			time.Sleep(3 * time.Second)
-			for _, a := range []string{"10.0.0.1:2379", "10.0.0.2:20160", "10.0.0.3:4000", "10.0.0.2:2379", "10.0.0.1:4000"} {
-				c, err := net.DialTimeout("tcp", a, 1500*time.Millisecond)
-				if err != nil {
-					fmt.Printf("DIAG dial %s ERR %v\n", a, err)
+			for round := 0; round < 8; round++ {
+				if round == 0 {
+					time.Sleep(1 * time.Second)
 				} else {
-					c.Close()
-					fmt.Printf("DIAG dial %s OK\n", a)
+					time.Sleep(10 * time.Second)
+				}
+				for _, a := range []string{"10.0.0.1:2379", "10.0.0.2:20160", "10.0.0.3:4000"} {
+					c, err := net.DialTimeout("tcp", a, 500*time.Millisecond)
+					if err != nil {
+						fmt.Printf("DIAG round=%d dial %s ERR %v\n", round, a, err)
+					} else {
+						c.Close()
+						fmt.Printf("DIAG round=%d dial %s OK\n", round, a)
+					}
 				}
 			}
 		}()
 		bin = "/wbsql"
-		args = []string{"root@tcp(10.0.0.3:4000)/?timeout=10s&readTimeout=30s&writeTimeout=30s", "7"}
+		args = []string{"root@tcp(10.0.0.3:4000)/?timeout=2s&readTimeout=60s&writeTimeout=60s", "7"}
 	default:
 		fmt.Printf("UNKNOWN role %s\n", role)
 		for {
