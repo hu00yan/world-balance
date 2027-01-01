@@ -282,7 +282,6 @@ import Cov
 #print axioms DetsimOracleCustom.light_empty_passes
 #print axioms DetsimOracleCustom.callback_observation_deterministic
 
-<<<<<<< HEAD
 -- userspace sched.pick cursor round-robin + task_prio fold (SchedPick.lean, SCH-3/N-6)
 #print axioms DetsimSchedPick.taskPrio_deterministic
 #print axioms DetsimSchedPick.prioBucket_deterministic
@@ -309,7 +308,6 @@ import Cov
 #print axioms DetsimSchedPick.prioBucket_vec_prod_seed42
 #print axioms DetsimSchedPick.prioBucket_vec_workload_seed1
 #print axioms DetsimSchedPick.prioBucket_vec_workload_seed2
-=======
 -- per-task/fork RNG and arm64/x86 equivalence (RngTask.lean)
 #print axioms DetsimTaskRng.fork_parent_key
 #print axioms DetsimTaskRng.fork_parent_seq
@@ -329,4 +327,3 @@ import Cov
 #print axioms DetsimSnapshot.snapshot_fork_independent
 #print axioms DetsimSnapshot.io_fifo_order
 #print axioms DetsimSnapshot.io_complete_deterministic
->>>>>>> origin/main
