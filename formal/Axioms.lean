@@ -6,6 +6,7 @@ import OracleCore
 import Clock
 import Rand
 import Sched
+import SchedBucket
 import Ebpfos
 import EffectHandle
 import Lockstep
@@ -193,6 +194,30 @@ import Cov
 #print axioms DetsimCov.emp_guided_terminal_traj
 #print axioms DetsimCov.emp_behaviours_more
 
+-- seeded bucket round-robin + wait queue (SchedBucket.lean, SCH-2/SCH-3, N-6)
+#print axioms DetsimSchedBucket.serveAux_perm
+#print axioms DetsimSchedBucket.serveAux_total
+#print axioms DetsimSchedBucket.dispatch_progress
+#print axioms DetsimSchedBucket.dispatch_preserves
+#print axioms DetsimSchedBucket.runD_preserves
+#print axioms DetsimSchedBucket.dispatch_empty
+#print axioms DetsimSchedBucket.enqAll_qlen
+#print axioms DetsimSchedBucket.bucket_deterministic
+#print axioms DetsimSchedBucket.bucketOf_seed_deterministic
+#print axioms DetsimSchedBucket.seed_changes_buckets
+#print axioms DetsimSchedBucket.drain_zero
+#print axioms DetsimSchedBucket.bucket_no_starvation
+#print axioms DetsimSchedBucket.bucket_dispatches_all
+#print axioms DetsimSchedBucket.dispatch_head
+#print axioms DetsimSchedBucket.four_buckets_served_in_cycle
+#print axioms DetsimSchedBucket.seed_changes_order
+#print axioms DetsimSchedBucket.seed_same_same_order
+#print axioms DetsimSchedBucket.wake_prefix
+#print axioms DetsimSchedBucket.wake_deterministic
+#print axioms DetsimSchedBucket.wake_all_eq
+#print axioms DetsimSchedBucket.parkAll_waiters
+#print axioms DetsimSchedBucket.park_then_wake
+#print axioms DetsimSchedBucket.wake_partition
 #print axioms DetsimFault.lastActive_is_active
 #print axioms DetsimFault.diskChoice_active
 #print axioms DetsimFault.netLossChoice_active

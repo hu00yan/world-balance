@@ -324,3 +324,53 @@ function (`cov : Seed -> List Behav`), a state `{corpus, seen}` and the frontier
   mutation operator, the seed serialisation, or the rng draws of
   `src/wb/cmd_covloop.cpp`; those are covered by the existing COV-1..4 code and
   tests, not by this model.
+
+---
+
+# Seeded bucket scheduler and wait queue (Lean 4, SCH-2 / SCH-3 / N-6)
+
+`SchedBucket.lean` extends the FIFO proof in `Sched.lean` to the two scheduler
+pieces that were measured-only:
+
+**SCH-2 seeded bucket round-robin** (`kernel/arm64/src/detsched2.bpf.c` mode 2):
+tasks go to bucket `hash(seed, comm) & 3`, dispatch serves the next nonempty
+bucket from a rotating cursor. Model: `BState { buckets : List (Nat × List Task),
+dispatched }`, buckets ordered from the cursor; `dispatch` scans the list,
+skips empty buckets, pops the head of the first nonempty queue and rotates that
+bucket to the tail; `runD` = n dispatches; `bucketRun h seed ts` = enqueue `ts`
+then `ts.length` dispatches; `bucketOf h seed t = h seed t % 4`.
+
+| theorem | statement (informal) |
+|---|---|
+| `serveAux_perm` | a successful serve pops exactly one queued task; the remainder is a permutation of the queued tasks (plus the skipped buckets) |
+| `serveAux_total` | task-count accounting: popped + remaining = queued |
+| `dispatch_progress` | while a task is queued, a dispatch pops exactly one task and `qlen` drops by one |
+| `dispatch_preserves`, `runD_preserves` | no lost task: every queued/dispatched task stays queued or dispatched |
+| `dispatch_empty`, `runD_empty` | an empty queue is absorbing |
+| `enqAll_qlen`, `enqAll_mem`, `enqAll_preserve` | every arrival is queued in its seeded bucket and the queued count grows by the arrival count |
+| `bucket_deterministic`, `bucketOf_seed_deterministic` | **SCH-2 determinism**: the dispatch order and the bucket assignment are pure functions of `(seed, arrival sequence)` — no clock / CPU id enters |
+| `seed_changes_buckets`, `seed_changes_order` | the seed is a real input: on the model hash two seeds give a different bucket and a different dispatch order (`decide`) |
+| `drain_zero` | `qlen s` dispatches empty the queue (well-founded on `qlen`) |
+| `bucket_no_starvation`, `bucket_dispatches_all` | **no starvation**: after `ts.length` dispatches `qlen = 0` and every arrival is in the history |
+| `dispatch_head` | if the head bucket is nonempty, dispatch pops its head and rotates it to the tail (cursor = served bucket + 1, as `cfg[2] = (b+1) & 3`) |
+| `four_buckets_served_in_cycle` | with all four buckets nonempty, 4 dispatches serve the four buckets once each in cyclic order (`decide` on a concrete state) |
+
+**SCH-3 wait queue**: `WaitQueue { waiters }`, `park` appends at the tail,
+`wake n` returns the FIFO prefix. Proved: `wake_prefix` (woken list = `take n`,
+remaining = `drop n`), `wake_deterministic` (the wake sequence is a pure function
+of the queue and `n` — same seed ⇒ same wake-up sequence), `wake_all_eq` /
+`parkAll_waiters` / `park_then_wake` (parking N tasks then waking all returns
+them in arrival order), `wake_partition` (no waiter is lost by a partial wake:
+`woke++waiting = all`).
+
+**What is *not* proved (honest scope)**
+- The model is the DSQ bucket abstraction; the BPF program body
+  (`task_prio` FNV fold, `scx_bpf_dispatch`/`consume`) is not refined — the model
+  hash `seedHash` stands in for the kernel's `task_prio`.
+- The 4-vCPU SMP interplay / real preemption and the "100/100 digest" measurement
+  are not modelled: `select_cpu→0` and `SCX_SLICE_INF` make the scheduler serial,
+  and the model only covers the serial DSQ order.
+- `sched.pick` forcing (the userspace `wb run --sched` cursor in
+  `serial_pick`) is **not** modelled here; SCH-3's userspace round-robin
+  fairness remains open (a follow-up, not a claim of this file).
+- No claims about futex wake races (waiter parked concurrently with a wake).
