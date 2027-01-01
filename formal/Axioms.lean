@@ -7,6 +7,7 @@ import Clock
 import Rand
 import Sched
 import SchedBucket
+import SchedPick
 import Ebpfos
 import EffectHandle
 import Lockstep
@@ -17,6 +18,7 @@ import ChaosMesh
 import ChaosVectors
 import OracleCustom
 import RngTask
+import Snapshot
 import Cov
 
 #print axioms Detsim.runO_add
@@ -281,6 +283,32 @@ import Cov
 #print axioms DetsimOracleCustom.light_empty_passes
 #print axioms DetsimOracleCustom.callback_observation_deterministic
 
+-- userspace sched.pick cursor round-robin + task_prio fold (SchedPick.lean, SCH-3/N-6)
+#print axioms DetsimSchedPick.taskPrio_deterministic
+#print axioms DetsimSchedPick.prioBucket_deterministic
+#print axioms DetsimSchedPick.pickRR_none_iff_empty
+#print axioms DetsimSchedPick.pickRR_some_mem
+#print axioms DetsimSchedPick.pickRR_eq_rotation_head
+#print axioms DetsimSchedPick.rrRot_succ
+#print axioms DetsimSchedPick.rrRot_perm
+#print axioms DetsimSchedPick.rrRot_length
+#print axioms DetsimSchedPick.pickSeq_eq_take
+#print axioms DetsimSchedPick.rr_fair
+#print axioms DetsimSchedPick.rr_fair_covers
+#print axioms DetsimSchedPick.pickRR_deterministic
+#print axioms DetsimSchedPick.pickF_forced
+#print axioms DetsimSchedPick.pickF_falls_through
+#print axioms DetsimSchedPick.pickF_some_mem
+#print axioms DetsimSchedPick.rr_trace_example
+#print axioms DetsimSchedPick.rr_trace_wrap
+#print axioms DetsimSchedPick.taskPrio_vec_workload_seed1
+#print axioms DetsimSchedPick.taskPrio_vec_workload_seed2
+#print axioms DetsimSchedPick.taskPrio_vec_prod_seed42
+#print axioms DetsimSchedPick.taskPrio_vec_cons1_seed7
+#print axioms DetsimSchedPick.taskPrio_vec_m0_seed1
+#print axioms DetsimSchedPick.prioBucket_vec_prod_seed42
+#print axioms DetsimSchedPick.prioBucket_vec_workload_seed1
+#print axioms DetsimSchedPick.prioBucket_vec_workload_seed2
 -- per-task/fork RNG and arm64/x86 equivalence (RngTask.lean)
 #print axioms DetsimTaskRng.fork_parent_key
 #print axioms DetsimTaskRng.fork_parent_seq
@@ -291,6 +319,15 @@ import Cov
 #print axioms DetsimTaskRng.arm64_x86_same_fill
 #print axioms DetsimTaskRng.arm64_x86_fill_length
 #print axioms DetsimTaskRng.arm64_x86_contract
+
+-- snapshot tree / QEMU bridge / IO ordering (Snapshot.lean)
+#print axioms DetsimSnapshot.restore_capture
+#print axioms DetsimSnapshot.qemu_save_load_roundtrip
+#print axioms DetsimSnapshot.branch_replay
+#print axioms DetsimSnapshot.time_travel_snapshot
+#print axioms DetsimSnapshot.snapshot_fork_independent
+#print axioms DetsimSnapshot.io_fifo_order
+#print axioms DetsimSnapshot.io_complete_deterministic
 
 -- cross-architecture parity (N-3, ArchParity.lean)
 #print axioms DetsimArchParity.hook_nr_x86_ne_arm64
