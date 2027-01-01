@@ -1,6 +1,6 @@
 name = "detsim_form"
 version = "0.1.0"
-defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "Clock", "Rand", "Sched", "Ebpfos", "EffectHandle", "Lockstep", "NodeModel", "Fault", "ChaosMesh", "ChaosVectorCheck", "ChaosVectors", "chaos-verify", "seedhash", "oracle-verify", "contractsim"]
+defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "Clock", "Rand", "Sched", "SchedBucket", "Ebpfos", "EffectHandle", "Lockstep", "NodeModel", "Fault", "OracleCustom", "RngTask", "Cov", "ChaosMesh", "ChaosVectorCheck", "ChaosVectors", "chaos-verify", "seedhash", "oracle-verify", "contractsim"]
 
 [[lean_lib]]
 name = "Detsim"
@@ -35,6 +35,9 @@ name = "Rand"
 name = "Sched"
 
 [[lean_lib]]
+name = "SchedBucket"
+
+[[lean_lib]]
 name = "Ebpfos"
 
 [[lean_lib]]
@@ -48,6 +51,15 @@ name = "NodeModel"
 
 [[lean_lib]]
 name = "Fault"
+
+[[lean_lib]]
+name = "OracleCustom"
+
+[[lean_lib]]
+name = "RngTask"
+
+[[lean_lib]]
+name = "Cov"
 
 [[lean_exe]]
 name = "contractsim"
