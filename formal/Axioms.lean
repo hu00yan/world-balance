@@ -14,6 +14,7 @@ import NodeModel
 import Fault
 import OracleCustom
 import RngTask
+import Snapshot
 import Cov
 
 #print axioms Detsim.runO_add
@@ -251,3 +252,12 @@ import Cov
 #print axioms DetsimTaskRng.arm64_x86_same_fill
 #print axioms DetsimTaskRng.arm64_x86_fill_length
 #print axioms DetsimTaskRng.arm64_x86_contract
+
+-- snapshot tree / QEMU bridge / IO ordering (Snapshot.lean)
+#print axioms DetsimSnapshot.restore_capture
+#print axioms DetsimSnapshot.qemu_save_load_roundtrip
+#print axioms DetsimSnapshot.branch_replay
+#print axioms DetsimSnapshot.time_travel_snapshot
+#print axioms DetsimSnapshot.snapshot_fork_independent
+#print axioms DetsimSnapshot.io_fifo_order
+#print axioms DetsimSnapshot.io_complete_deterministic

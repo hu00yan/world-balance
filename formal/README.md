@@ -169,6 +169,11 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Snapshot tree / QEMU bridge / IO: `Snapshot.lean` models capture/restore,
+savevm/loadvm roundtrip, branch replay (`branch_replay`,
+`time_travel_snapshot`), snapshot fork independence and a FIFO IO queue
+(`io_fifo_order`, `io_complete_deterministic`).
+
 Per-task/fork RNG: `RngTask.lean` mirrors the kernel A3 key and fork
 derivation (`taskKey`, `forkKey`) and proves `fork_parent_key`,
 `fork_parent_ctr`, `fork_parent_seq`, `fork_child_key`, `fork_child_ctr_zero`,
