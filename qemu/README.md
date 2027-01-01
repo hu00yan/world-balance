@@ -45,7 +45,18 @@ Measured on QEMU 8.2.2, single-vCPU Alpine guest (`b2/README.md`):
   only checks `CF_NO_GOTO_TB`).
 - `shift=10` is the 20× slowdown trap (virtual 1 ms tick every ~1000 instructions).
 - `sleep=on` is **not** deterministic (guest TSC differs run to run); plain TCG without
-  icount is not deterministic; QEMU record/replay requires icount and refuses `smp>1`.
+  icount is not deterministic; QEMU record/replay requires icount and (upstream) refuses
+  `smp>1` — lane D lifts that block, see below.
+
+## SMP record/replay (lane D, patched QEMU 8.2.2)
+
+`qemu-8.2.2-detsim-d-smp-replay.patch` removes the `smp` replay blocker and adds a
+recorded `EVENT_SWITCH_CPU` event, so `-smp 2` record → replay reproduces the record
+hash exactly (`H_record == H_replay1..3`, identical vCPU-switch icounts). Measured on
+`-smp 2 -icount shift=8,sleep=off,align=off` with the Go probe, on the short run and on
+a 10× longer one; `-smp 1` record/replay still matches. No APIC pending-state
+serialisation is involved — the vAPIC state is rebuilt by deterministic re-execution.
+Patch, the three fixes it carries and the measurements: [`d/README.md`](d/README.md).
 
 Directories:
 
@@ -56,6 +67,8 @@ Directories:
   full write-up of the numbers above (`b2/README.md`).
 - `b3/` — lane B3: device determinism (`README.md`, `src/` guest init + drivers,
   `logs/` 31 raw serial logs, `b3-logs.tgz`); summary is `devices.md`.
+- `d/` — lane D: SMP record/replay (`qemu-8.2.2-detsim-d-smp-replay.patch`,
+  `README.md` with the three fixes and the hashes, `run_smp_replay.sh`, `smp_probe.go`).
 
 `b2` workloads are FTLC-built (`-O2 -mno-avx -mno-avx2` because the `qemu64` CPU model has
 no AVX). Run `b2/proto.sh speed|det|raw` or the `matrix*.py` scripts on a machine with QEMU.
