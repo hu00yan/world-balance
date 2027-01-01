@@ -158,6 +158,30 @@ are gone after `c578e21`; the JVM now diverges later on thread-start ordering (`
 `clock_getres` argument that looks like a low-32-bit pointer/uninitialised register value
 (reported unnormalised). Still no MATCH, so no fault-injection baseline.
 
+### 2.6 Post-fix re-measure on main `8d29ad3` — JVM `-version` MATCH
+
+```sh
+cd ~/wb-cur
+./wb run --seed 7 --sched -- $HOME/apps/jdk/bin/java -version
+#   rep1/rep2 exit=0 events=4274 hash=111546f24595a1cc
+#   RESULT: MATCH
+```
+
+Fixes in `8d29ad3`:
+- **`clock_getres` normalization:** the JVM passes an opaque low-32-bit value as the
+  clock id; the trace now records `clk=opaque res=ptr` (unknown ids) instead of the
+  per-run address (verified native `strace` shows the same `CLOCK_???` value).
+- **`sched_getaffinity` pid normalization:** the JVM passes the real Linux thread id
+  (`1c168`, `1c169`, ...); the detail now maps it to the tracee ordinal (`pid=2`, ...).
+- **`AT_RANDOM` virtualization:** exec-time auxv bytes are overwritten deterministically
+  from the seed/ordinal, closing the `getauxval(AT_RANDOM)` leak (a direct probe now
+  MATCHes).
+
+`--sched` remains required for multithreaded JVM startup: without it the follow-mode
+non-serial scheduler still races on the first `clone3`/`rseq` ordering (synthetic child
+id vs ordinal). The JVM workload is now stable enough to serve as a fault-injection
+baseline under `--sched`.
+
 ## 4. Upstream test suite
 
 Kafka's upstream suite is JUnit/Gradle (`./gradlew clients:test`, `core:test`,

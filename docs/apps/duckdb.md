@@ -195,6 +195,25 @@ serial scheduler) and rebuilding on egress-a:
 So gaps 1, 2 and the 2.0.1 timed-futex deadlock (gap 3) are closed on `origin/main`;
 `random()` seeding (gap 4) and the Python-runner thread-teardown flake (gap 6) remain.
 
+## 6. `random()` root cause (2027-01-01, main `8d29ad3`)
+
+The remaining DuckDB `SELECT random()` divergence is **not** a syscall entropy gap. It is
+libstdc++'s `std::random_device("default")` selecting the **RDRAND/RDSEED instruction**
+backend on this CPU (the libstdc++ `_M_init` code checks CPUID and sets a function pointer
+to an `rdrand`/`rdseed` helper), which ptrace cannot intercept.
+
+Witness: copying `/lib/x86_64-linux-gnu/libstdc++.so.6`, patching the three helper entries
+to return a fixed value, and running with `LD_LIBRARY_PATH` makes the query **MATCH**
+(331 events, hash `64b4088f0b3ae040`) while the unmodified system library still DIVERGES
+(319 events). `ARCH_SET_CPUID` CPUID faulting (`syscall(158, 0x1012, 0)`) returns `ENODEV`
+on this AMD EPYC host, so the tracer cannot mask the CPUID feature; a runtime code patch
+of libstdc++ text was also tried and tested, but is version-specific and not kept as a
+generic harness fix. Workarounds for deterministic SQL: use explicit `SELECT
+setseed(...)`, or run under a CPU model without RDRAND/RDSEED (`-cpu ...,-rdrand,-rdseed`).
+
+`AT_RANDOM` is now deterministic (`getauxval(AT_RANDOM)` direct probe MATCHes) after
+`8d29ad3`; DuckDB's remaining gap is solely the libstdc++ RDRAND/RDSEED backend.
+
 ## Minimal gaps to go further
 
 - A DuckDB test runner built with the official C++ `unittest` (blocked by FTLC-only rule).
