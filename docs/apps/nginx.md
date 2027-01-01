@@ -1,7 +1,7 @@
 # nginx under world-balance
 
 Measured 2027-01-01 on egress-b (Ubuntu 24.04.5, Linux 6.18.0-boxd6 x86_64, 8 vCPU),
-`nginx/1.24.0 (Ubuntu)`. World-balance `main` `99c1250` (includes the real-app tracer
+`nginx/1.24.0 (Ubuntu)`. World-balance `main` `105f9bc` (re-verified; originally `99c1250`) (includes the real-app tracer
 fixes from the sibling pilot, per-tracee `ps->seq`, the deterministic serial scheduler
 rewrite, `wait4`/`waitid` PID translation, `/proc/*/stat` normalization, and per-syscall
 argument-count digests). `egress-a` was reached for the generic `waitpid` and `unshare`
@@ -160,3 +160,17 @@ urandom fix; needs a re-run on `cf1818d`).
 12. **Generic syscall details hashed uninitialized argument registers** — fixed in
     `99c1250` with `ds_syscall_nargs()` per-syscall argument counts; e.g. `getpid`,
     `getppid` and `gettid` now record `args=none` and return virtual ordinals.
+
+## Round 2 re-verification (main `105f9bc`, 2027-01-01)
+
+Rebuilt `wb` on egress-b with FTLC 0.5.11 from `105f9bc` (the merge of the tracer fixes
+and docs; Mac FTLC is 0.6.1) — same tracer code path as `99c1250`. Re-run:
+
+| run | result | hash |
+|---|---|---|
+| `wb doctor` ptrace self-test | MATCH events=27 | `0590deaaa88ef387` |
+| `nginx -t` userns + `--sched`, `--expect-exit 1` | **MATCH** events=302 | `99dc966f1c41ea91` |
+| serving 4 GETs, `--seedfile nginx_sched.seed --fresh-cwd --sched` | **MATCH** events=335 | `eb95324e87eb5cbd` |
+
+Both serving reps exit 0; no scheduler deadlock, no teardown hang. Gaps unchanged
+(§5: multi-worker dynamic process tree, sched.pick static plan).

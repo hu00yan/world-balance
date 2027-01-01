@@ -178,3 +178,39 @@ patched clock give the same Envoy stat counters on every boot.
 ## Files
 
 - `docs/apps/scripts/envoy.yaml`, `envoy-upstream.cpp`, `envoy-client.cpp`, `envoy-run.sh`
+
+## Round 2 re-test on ptrace lane (main `105f9bc`, 2027-01-01, egress-b)
+
+`wb` rebuilt with FTLC 0.5.11 from `105f9bc`; same Envoy binary, YAML and helpers.
+
+### Plain `wb run` (threads followed by default now)
+
+`~/wbapps-p1/envoy/drive_r2.sh ~/wbapps-p1/envoy/r2-plain` issues 8 GETs + admin stats
+per rep:
+
+```text
+rep1   exit=0   events=2784  hash=4e33f214d26698a0
+rep2   exit=0   events=2754  hash=e76f6a755c012dca
+DIVERGE event index 442
+  A: 442|1|gettid|args=none|1
+  B: 442|1|mmap|a0=ptr len=1073741824 prot=0 flags=1048610|4294967296
+MISMATCH divergent_events=1876
+CLIENT ok=8/8 hash=63987023bed3b19b   (rep1)
+CLIENT ok=8/8 hash=8f7bb32265207dc1   (rep2, admin stats include rep1 state)
+```
+
+Threads are now traced (2784 vs 1583 events; `gettid` shows `args=none`), but the
+real OS scheduling interleaving between Envoy's 12 threads still reorders the trace
+(917→1876 differing events). Gap 1 is closed on coverage, not on ordering.
+
+### `--sched`
+
+No longer stalls at event 1692 and no `sched.deadlock`: the run advances (the parked
+epoll tracee is polled now). It is just very slow: 180 s produced 14,912 events
+(rep1.trace, virtual clock 1700000010.65 = 10.65 virtual seconds) and did not reach
+the end of the first serving rep. The shell driver timeout killed it, so there is
+still no serving hash from `--sched`. Gap 2 (no virtual timeout/readiness model for
+epoll/poll/timerfd, 50 ms parks per blocking syscall) is softened to a throughput
+limit rather than an immediate deadlock.
+
+Gaps 3-7 unchanged. Kernel-lane results above were not re-run in round 2.

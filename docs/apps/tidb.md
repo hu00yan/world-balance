@@ -190,3 +190,31 @@ correct but very slow on the Go test workload.
 
 - `docs/apps/scripts/tidb-wbsql.go`, `tidb-guestinit.go`,
   `tidb-clock-coord.py`, `tidb-build-initrd.sh`
+
+## Round 2 re-test of `pkg/parser` under wb (main `105f9bc`, 2027-01-01, egress-b)
+
+`wb` rebuilt from `105f9bc` (FTLC 0.5.11); same test binary and cwd:
+
+```sh
+~/wb-r2/wb run --seed 7 --repeat 2 --cwd ~/wbapps-p1/tidb-src/pkg/parser \
+  --trace-dir ~/wbapps-p1/r2-parser -- ~/wbapps-p1/parser.test -test.v
+```
+
+```text
+rep1   exit=0   events=18312  hash=4d22329b437af1c5   (139 PASS, 0 FAIL)
+rep2   exit=0   events=16960  hash=48fc7e9a56e6d569   (139 PASS, 0 FAIL)
+DIVERGE event index 39
+  A: 39|1|sched_getaffinity|a0=a229b a1=20 a2=16dba30|8
+  B: 39|1|sched_getaffinity|a0=a22da a1=20 a2=16dba30|8
+MISMATCH divergent_events=18083 events_A=18312 events_B=16960
+RESULT: DIVERGED
+```
+
+All 139 subtests pass in both reps (the suite is deterministic at the test level), but
+the trace still diverges: with threads followed by default the event count grew
+(3090→18k) and the first difference is still `sched_getaffinity` argument digest
+(a Go-heap mask pointer value, 0xa229b vs 0xa22da). Gap 2 (pointer-valued arguments
+hashed for generic syscalls) is therefore not closed for this syscall, and the Go
+runtime thread interleaving (gap 1) remains. `--sched` was not retried on this suite
+(previous attempt did 250k events in 100 s without finishing). The native 3-node
+cluster and lockstep results above were not re-run.
