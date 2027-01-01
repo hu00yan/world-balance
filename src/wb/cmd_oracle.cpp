@@ -69,6 +69,10 @@ int cmd_oracle(std::vector<std::string> args) {
     if (!seedfile.empty()) {
         sf = abspath(seedfile);
         seedobj = Seed::load(sf);
+        if (!seedobj.ok) {
+            fprintf(stderr, "world-balance: %s: %s\n", sf.c_str(), seedobj.error.c_str());
+            return 2;
+        }
     } else {
         sf = join_path(outdir, "seed.seed");
         seedobj.seed = seed_n;

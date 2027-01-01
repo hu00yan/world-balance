@@ -1,0 +1,15 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: network-delay-example
+  annotations:
+    wb.dev/at: "4"
+spec:
+  action: delay
+  mode: one
+  selector:
+    labelSelectors:
+      app: web-show
+  delay:
+    latency: "90ms"
+  duration: "30s"

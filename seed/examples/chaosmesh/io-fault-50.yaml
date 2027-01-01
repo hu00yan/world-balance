@@ -1,0 +1,16 @@
+# Refused example: percent 50 cannot be expressed in detsim-seed v1 (no probability field).
+# wb seed from-chaosmesh exits 2 instead of compiling it into a 100 % outage.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: io-fault-percent-example
+spec:
+  action: fault
+  mode: one
+  selector:
+    labelSelectors:
+      app: web-show
+  volumePath: /var/run/data
+  errno: 5
+  methods: [write, fsync]
+  percent: 50

@@ -176,5 +176,42 @@ else
   bad "8. sched2 binary missing"
 fi
 
+# 9. strict seed parsing: an unknown token or unknown event op is refused everywhere.
+#    A silently dropped token would turn "50 % of calls fail" into "every call fails".
+printf '# detsim-seed v1 seed=1\ndisk.errno at=10 errno=5 ops=15 count=0 pct=50\n' > "$TMP/strict_tok.seed"
+printf '# detsim-seed v1 seed=1\nproc.kill at=25 signal=SIGKILL\n' > "$TMP/strict_op.seed"
+printf '# detsim-seed v1 seed=1\nproc.kill at=25 signal=SIGTERM\n' > "$TMP/strict_op2.seed"
+py_tok=0; py_op=0; py_op2=0
+python3 src/detsim_seed.py hash "$TMP/strict_tok.seed" > /dev/null 2>&1 || py_tok=1
+python3 src/detsim_seed.py hash "$TMP/strict_op.seed" > /dev/null 2>&1 || py_op=1
+python3 src/detsim_seed.py hash "$TMP/strict_op2.seed" > /dev/null 2>&1 || py_op2=1
+timeout 20 $BIN/tracesample --trace "$TMP/st1.trace" --seedfile "$TMP/strict_tok.seed" --quiet -- $BIN/target transact "$TMP/st.bin" 2 > "$TMP/st1.out" 2>&1; rc_tok=$?
+timeout 20 $BIN/tracesample --trace "$TMP/st2.trace" --seedfile "$TMP/strict_op.seed" --quiet -- $BIN/target transact "$TMP/st.bin" 2 > "$TMP/st2.out" 2>&1; rc_op=$?
+timeout 20 $BIN/demo_laneA "$TMP/st3.trace" 7 10 "$TMP/strict_tok.seed" > "$TMP/st3.out" 2>&1; rc_la=$?
+if [ "$py_tok" = 1 ] && [ "$py_op" = 1 ] && [ "$py_op2" = 1 ] && [ "$rc_tok" != 0 ] && [ "$rc_op" != 0 ] && [ "$rc_la" != 0 ]; then
+  ok "9. strict seed: unknown token and unknown event op rejected (python twin, ptrace tracer, lane A)"
+else
+  bad "9. strict seed: not rejected everywhere (py=$py_tok/$py_op/$py_op2 tracer=$rc_tok/$rc_op laneA=$rc_la)"
+fi
+
+# 9b. wb CLI (`wb seed`): same seed hash as the Python twin, and the Chaos Mesh compiler
+WB="$HERE/../wb"
+if [ -x "$WB" ]; then
+  wb_tok=0; wb_op=0
+  "$WB" seed hash "$TMP/strict_tok.seed" > /dev/null 2>&1 || wb_tok=1
+  "$WB" seed hash "$TMP/strict_op.seed" > /dev/null 2>&1 || wb_op=1
+  "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/time-chaos.yaml -o "$TMP/cm.seed" > /dev/null 2>&1
+  cm_wb=$("$WB" seed hash "$TMP/cm.seed" 2>/dev/null)
+  cm_py=$(python3 src/detsim_seed.py hash "$TMP/cm.seed" 2>/dev/null)
+  "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/io-fault-50.yaml -o "$TMP/cm_bad.seed" > /dev/null 2>&1; rc_bad=$?
+  if [ "$wb_tok" = 1 ] && [ "$wb_op" = 1 ] && [ -n "$cm_wb" ] && [ "$cm_wb" = "$cm_py" ] && [ "$rc_bad" != 0 ]; then
+    ok "9b. wb seed: strict parse ($wb_tok/$wb_op), from-chaosmesh hash wb==python ($cm_wb), percent!=100 refused"
+  else
+    bad "9b. wb seed: strict=$wb_tok/$wb_op cm=$cm_wb/$cm_py rc_bad=$rc_bad"
+  fi
+else
+  echo "skip 9b: $WB not built"
+fi
+
 echo "== summary: $pass passed, $fail failed"
 [ $fail -eq 0 ] || exit 1

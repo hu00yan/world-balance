@@ -24,6 +24,14 @@ effect.rand at=4 value=deadbeef                      # lane-A effect table respo
 
 Seed number: the `seed=<n>` in the header comment (or a `seed <n>` line). Default `1`.
 
+**Strict parsing (fail-closed).** A line that names an unknown event op, a token the op does
+not take, or a value that is not an integer is a parse error, not a silently ignored token:
+`wb seed` exits 2 with the line number, `Seed::loads` returns `ok=false` with empty events,
+and both the ptrace tracer and the lane-A seed loader refuse the file. This matters for
+compilers that consume other tools' YAML — silently dropping `pct=50` would turn a 50 %
+flicker into a 100 % outage, and an unknown op would hash as `<op> at=<at> value=` (two
+different faults, one hash). `effect.*` ops keep their open `value` field.
+
 | event | fields | meaning |
 |---|---|---|
 | `clock.jump` | `at`, `ms` | jump the virtual clock by `ms` once at/after trace sequence `at` |
@@ -77,6 +85,7 @@ wb seed check fault.seed
 wb seed diff a.seed b.seed
 wb seed mutate a.seed --rng 3 --out b.seed
 wb seed frombytes HEX          # legacy 16-byte plan -> seed file
+wb seed from-chaosmesh CR.yaml -o fault.seed   # compile a Chaos Mesh experiment
 ```
 
 (Reference twin: `python3 seed/detsim_seed.py hash|show|diff|mutate|frombytes|json FILE`.)

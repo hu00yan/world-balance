@@ -3,6 +3,7 @@
 #include "util.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -138,11 +139,67 @@ std::vector<std::string> split_ws(const std::string& s) {
     return toks;
 }
 
+static bool seed_num_ok(const std::string& v) {
+    if (v.empty()) return false;
+    size_t i = (v[0] == '-' || v[0] == '+') ? 1 : 0;
+    if (i >= v.size()) return false;
+    for (; i < v.size(); i++)
+        if (v[i] < '0' || v[i] > '9') return false;
+    return true;
+}
+
+static bool seed_errno_ok(const std::string& v) {
+    return errn_map().count(v) || seed_num_ok(v);
+}
+
+static bool seed_ops_ok(const std::string& v) {
+    if (seed_num_ok(v)) return true;
+    std::string cur;
+    auto flush = [&](std::string part) -> bool {
+        return part.empty() || part == "write" || part == "fsync" || part == "open" ||
+               part == "read" || seed_num_ok(part);
+    };
+    for (char c : v) {
+        if (c == ',' || c == '+') {
+            if (!flush(cur)) return false;
+            cur.clear();
+        } else {
+            cur.push_back(c);
+        }
+    }
+    return flush(cur);
+}
+
+// Tokens each event op may carry. Anything else in a seed file is a parse error:
+// silently dropping a token turns "50% of calls fail" into "every call fails".
+static const std::vector<std::string>* seed_tokens_for(const std::string& op) {
+    static const std::map<std::string, std::vector<std::string>> m = {
+        {"clock.jump", {"at", "ms"}},
+        {"disk.errno", {"at", "errno", "ops", "count"}},
+        {"net.loss", {"at", "pct"}},
+        {"net.delay", {"at", "ms"}},
+        {"sched.pick", {"at", "actor"}},
+        {"effect.", {"at", "value"}},
+    };
+    if (starts_with(op, "effect.")) return &m.at("effect.");
+    auto it = m.find(op);
+    return it == m.end() ? nullptr : &it->second;
+}
+
 Seed Seed::loads(const std::string& text) {
     Seed s;
     s.seed = 0;
     bool seed_set = false;
+    int lineno = 0;
+    auto fail = [&](const std::string& msg) {
+        if (s.ok) {
+            s.ok = false;
+            s.error = "line " + std::to_string(lineno) + ": " + msg;
+        }
+        s.events.clear();
+    };
     for (const std::string& raw : split_lines(text)) {
+        lineno++;
         std::string line = trim(raw);
         if (line.empty()) continue;
         if (line[0] == '#') {
@@ -173,31 +230,70 @@ Seed Seed::loads(const std::string& text) {
         e.at = 1;
         e.ops = 15;
         bool has_at = false;
+        const std::vector<std::string>* allowed = seed_tokens_for(e.op);
+        if (!allowed) {
+            fail("unknown event op '" + e.op + "'");
+            continue;
+        }
         for (size_t i = 1; i < tok.size(); i++) {
             size_t eq = tok[i].find('=');
             if (eq == std::string::npos) {
                 if (starts_with(e.op, "effect.")) {
                     e.value = tok[i];
                     e.has_value = true;
+                } else {
+                    fail("token '" + tok[i] + "' is not key=value (event '" + e.op + "')");
                 }
                 continue;
             }
             std::string k = tok[i].substr(0, eq);
             std::string v = tok[i].substr(eq + 1);
+            if (std::find(allowed->begin(), allowed->end(), k) == allowed->end()) {
+                fail("unknown token '" + k + "' for event '" + e.op + "'");
+                continue;
+            }
             if (k == "at") {
+                if (!seed_num_ok(v)) {
+                    fail("bad value for at: '" + v + "'");
+                    continue;
+                }
                 e.at = seed_num(v);
                 has_at = true;
             } else if (k == "ms") {
+                if (!seed_num_ok(v)) {
+                    fail("bad value for ms: '" + v + "'");
+                    continue;
+                }
                 e.ms = seed_num(v);
             } else if (k == "pct") {
+                if (!seed_num_ok(v)) {
+                    fail("bad value for pct: '" + v + "'");
+                    continue;
+                }
                 e.pct = seed_num(v);
             } else if (k == "errno") {
+                if (!seed_errno_ok(v)) {
+                    fail("bad value for errno: '" + v + "'");
+                    continue;
+                }
                 e.errno_v = seed_errno(v);
             } else if (k == "ops") {
+                if (!seed_ops_ok(v)) {
+                    fail("bad value for ops: '" + v + "'");
+                    continue;
+                }
                 e.ops = seed_ops(v);
             } else if (k == "count") {
+                if (!seed_num_ok(v)) {
+                    fail("bad value for count: '" + v + "'");
+                    continue;
+                }
                 e.count = seed_num(v);
             } else if (k == "actor") {
+                if (!seed_num_ok(v)) {
+                    fail("bad value for actor: '" + v + "'");
+                    continue;
+                }
                 e.actor = seed_num(v);
             } else if (k == "value") {
                 e.value = v;
@@ -212,7 +308,12 @@ Seed Seed::loads(const std::string& text) {
 
 Seed Seed::load(const std::string& path) {
     std::string text;
-    if (!read_file(path, text)) return Seed{};
+    if (!read_file(path, text)) {
+        Seed s;
+        s.ok = false;
+        s.error = "cannot read " + path;
+        return s;
+    }
     return loads(text);
 }
 

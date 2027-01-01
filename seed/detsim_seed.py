@@ -72,6 +72,45 @@ def _ops(v):
         return m or 15
 
 
+class SeedError(ValueError):
+    """A seed file that names an unknown event or unknown token is rejected (fail-closed)."""
+
+
+# Tokens each event op may carry. Anything else is a parse error: silently dropping a
+# token would turn "50% of calls fail" into "every call fails".
+ALLOWED_TOKENS = {
+    "clock.jump": ("at", "ms"),
+    "disk.errno": ("at", "errno", "ops", "count"),
+    "net.loss": ("at", "pct"),
+    "net.delay": ("at", "ms"),
+    "sched.pick": ("at", "actor"),
+    "effect.": ("at", "value"),
+}
+
+
+def _strict_int(lineno, key, v):
+    try:
+        return int(v, 0)
+    except ValueError:
+        raise SeedError("line %d: bad value for %s: '%s'" % (lineno, key, v))
+
+
+def _strict_ops(lineno, v):
+    try:
+        return int(v, 0) or 15
+    except ValueError:
+        pass
+    m = 0
+    for part in v.replace("+", ",").split(","):
+        if not part:
+            continue
+        if part in OPS_BITS:
+            m |= OPS_BITS[part]
+        else:
+            m |= _strict_int(lineno, "ops", part)
+    return m or 15
+
+
 class Event(dict):
     """dict subclass: canonical text and hash depend only on normalized fields."""
 
@@ -134,7 +173,7 @@ class Seed:
         seed = 0
         seed_set = False
         events = []
-        for raw in text.splitlines():
+        for lineno, raw in enumerate(text.splitlines(), 1):
             line = raw.strip()
             if not line:
                 continue
@@ -149,34 +188,43 @@ class Seed:
                     seed = _num(tok[1])
                     seed_set = True
                 continue
-            e = Event(tok[0], at=1)
+            op = tok[0]
+            allowed = ALLOWED_TOKENS.get("effect." if op.startswith("effect.") else op)
+            if allowed is None:
+                raise SeedError("line %d: unknown event op '%s'" % (lineno, op))
+            e = Event(op, at=1)
             ops = 15
             has_at = False
             for t in tok[1:]:
                 if "=" not in t:
-                    if e.op.startswith("effect."):
+                    if op.startswith("effect."):
                         e["value"] = t
-                    continue
+                        continue
+                    raise SeedError("line %d: token '%s' is not key=value (event '%s')" % (lineno, t, op))
                 k, v = t.split("=", 1)
+                if k not in allowed:
+                    raise SeedError("line %d: unknown token '%s' for event '%s'" % (lineno, k, op))
                 if k == "at":
-                    e["at"] = _num(v)
+                    e["at"] = _strict_int(lineno, k, v)
                     has_at = True
                 elif k == "ms":
-                    e["ms"] = _num(v)
+                    e["ms"] = _strict_int(lineno, k, v)
                 elif k == "pct":
-                    e["pct"] = _num(v)
+                    e["pct"] = _strict_int(lineno, k, v)
                 elif k == "errno":
+                    if v not in ERRN:
+                        _strict_int(lineno, k, v)
                     e["errno"] = _errno(v)
                 elif k == "ops":
-                    ops = _ops(v)
+                    ops = _strict_ops(lineno, v)
                 elif k == "count":
-                    e["count"] = _num(v)
+                    e["count"] = _strict_int(lineno, k, v)
                 elif k == "actor":
-                    e["actor"] = _num(v)
+                    e["actor"] = _strict_int(lineno, k, v)
                 elif k == "value":
                     e["value"] = v
             e["ops"] = ops
-            if e.op.startswith("effect.") and not has_at:
+            if op.startswith("effect.") and not has_at:
                 e["at"] = 0
             events.append(e)
         return Seed(seed, events)
@@ -347,4 +395,8 @@ def main(argv):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except SeedError as e:
+        sys.stderr.write("world-balance: %s\n" % e)
+        sys.exit(2)

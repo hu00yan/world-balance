@@ -1,0 +1,11 @@
+apiVersion: v2
+name: wb-runner
+description: Run one deterministic world-balance run from a Chaos Mesh experiment as a Kubernetes Job
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+home: https://github.com/hu00yan/world-balance
+keywords:
+  - chaos-mesh
+  - determinism
+  - fault-injection

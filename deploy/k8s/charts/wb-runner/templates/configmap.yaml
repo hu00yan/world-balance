@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "wb-runner.fullname" . }}-chaos
+  labels:
+    {{- include "wb-runner.labels" . | nindent 4 }}
+data:
+  chaos.yaml: |
+{{ required "chaos: pass a Chaos Mesh experiment with --set-file chaos=examples/time-chaos.yaml" .Values.chaos | indent 4 }}

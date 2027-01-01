@@ -1,0 +1,19 @@
+# percent must be 100 today: detsim-seed v1 has no probability field, and a 50 % flicker
+# silently compiled to "every call fails" would be a lie.
+apiVersion: chaos-mesh.org/v1alpha1
+kind: IOChaos
+metadata:
+  name: io-fault-example
+  annotations:
+    wb.dev/at: "10"
+spec:
+  action: fault
+  mode: one
+  selector:
+    labelSelectors:
+      app: web-show
+  volumePath: /var/run/data
+  errno: 5
+  methods: [write, fsync]
+  percent: 100
+  duration: "30s"

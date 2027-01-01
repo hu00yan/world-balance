@@ -8,6 +8,7 @@ namespace wb {
 int cmd_doctor(std::vector<std::string> args);
 int cmd_build(std::vector<std::string> args);
 int cmd_seed(std::vector<std::string> args);
+int seed_from_chaosmesh(std::vector<std::string> args);
 int cmd_run(std::vector<std::string> args);
 int cmd_diff(std::vector<std::string> args);
 int cmd_oracle(std::vector<std::string> args);

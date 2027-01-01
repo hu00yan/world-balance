@@ -200,6 +200,10 @@ int cmd_covloop(std::vector<std::string> args) {
     Seed init;
     if (!init_seedfile.empty()) {
         init = Seed::load(abspath(init_seedfile));
+        if (!init.ok) {
+            fprintf(stderr, "world-balance: %s: %s\n", init_seedfile.c_str(), init.error.c_str());
+            return 2;
+        }
     } else {
         init.seed = 0x0101010101010101LL;
         init.events.clear();

@@ -1,0 +1,17 @@
+# Chaos Mesh TimeChaos -> detsim-seed: wb seed from-chaosmesh seed/examples/chaosmesh/time-chaos.yaml
+apiVersion: chaos-mesh.org/v1alpha1
+kind: TimeChaos
+metadata:
+  name: time-skew-example
+  namespace: default
+  annotations:
+    wb.dev/at: "12"          # syscall-sequence anchor (default 1); Chaos Mesh itself has no such field
+spec:
+  mode: one
+  selector:
+    labelSelectors:
+      app: web-show
+  timeOffset: "2h45m"
+  clockIds:
+    - CLOCK_REALTIME
+  duration: "30s"

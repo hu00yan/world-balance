@@ -1,0 +1,13 @@
+apiVersion: chaos-mesh.org/v1alpha1
+kind: NetworkChaos
+metadata:
+  name: network-loss-example
+spec:
+  action: loss
+  mode: one
+  selector:
+    labelSelectors:
+      app: web-show
+  loss:
+    loss: "25"
+  duration: "30s"
