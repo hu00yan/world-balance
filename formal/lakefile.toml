@@ -1,6 +1,6 @@
 name = "detsim_form"
 version = "0.1.0"
-defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "Clock", "Rand", "Sched", "Ebpfos", "EffectHandle", "Lockstep", "seedhash", "oracle-verify", "contractsim"]
+defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "SeedGrammar", "Clock", "Rand", "Sched", "SchedBucket", "SchedPick", "TimerQ", "OracleCallbacks", "OracleProducer", "VdsoRng", "Ebpfos", "EffectHandle", "Lockstep", "NodeModel", "Fault", "OracleCustom", "RngTask", "Cov", "Snapshot", "ArchParity", "ChaosMesh", "ChaosVectorCheck", "ChaosVectors", "chaos-verify", "seedhash", "oracle-verify", "contractsim", "EffCore"]
 
 [[lean_lib]]
 name = "Detsim"
@@ -10,6 +10,9 @@ name = "Seed"
 
 [[lean_lib]]
 name = "SeedCore"
+
+[[lean_lib]]
+name = "SeedGrammar"
 
 [[lean_lib]]
 name = "Oracle"
@@ -35,6 +38,24 @@ name = "Rand"
 name = "Sched"
 
 [[lean_lib]]
+name = "SchedBucket"
+
+[[lean_lib]]
+name = "SchedPick"
+
+[[lean_lib]]
+name = "TimerQ"
+
+[[lean_lib]]
+name = "OracleCallbacks"
+
+[[lean_lib]]
+name = "OracleProducer"
+
+[[lean_lib]]
+name = "VdsoRng"
+
+[[lean_lib]]
 name = "Ebpfos"
 
 [[lean_lib]]
@@ -43,6 +64,43 @@ name = "EffectHandle"
 [[lean_lib]]
 name = "Lockstep"
 
+[[lean_lib]]
+name = "NodeModel"
+
+[[lean_lib]]
+name = "Fault"
+
+[[lean_lib]]
+name = "OracleCustom"
+
+[[lean_lib]]
+name = "RngTask"
+
+[[lean_lib]]
+name = "Snapshot"
+
+[[lean_lib]]
+name = "Cov"
+
 [[lean_exe]]
 name = "contractsim"
 root = "ContractSim"
+
+[[lean_lib]]
+name = "ChaosMesh"
+
+[[lean_lib]]
+name = "ChaosVectorCheck"
+
+[[lean_lib]]
+name = "ChaosVectors"
+
+[[lean_exe]]
+name = "chaos-verify"
+root = "ChaosMain"
+
+[[lean_lib]]
+name = "ArchParity"
+
+[[lean_lib]]
+name = "EffCore"

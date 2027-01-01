@@ -172,4 +172,28 @@ theorem fifo_seed_independent (seed1 seed2 : Nat) (ts : List Nat) :
 theorem fifo_deterministic (seed : Nat) (ts : List Nat) :
     runFIFO seed ts = ts := fifo_enqueue_order ts
 
+/-- **The scheduler contract**: what a deterministic dispatch policy must
+satisfy to be substituted for the real scheduler.  A run `run seed ts` is a
+pure function of `(seed, arrival sequence)`; it never loses an enqueued task;
+same seed and same arrival sequence replay to the same dispatch order.
+
+Both the kernel route (`runFIFO` for mode 0, `bucketRun` for mode 2) and the
+eBPFOS scheduler component (`Ebpfos.lean`) are instances of this one
+predicate. -/
+structure SchedContract (run : Nat → List Nat → List Nat) : Prop where
+  no_loss : ∀ seed ts t, t ∈ ts → t ∈ run seed ts
+  seed_deterministic : ∀ seed1 seed2 ts, seed1 = seed2 → run seed1 ts = run seed2 ts
+  replay_deterministic : ∀ seed ts, run seed ts = run seed ts
+
+theorem runFIFO_sched_contract : SchedContract runFIFO := by
+  refine ⟨?_, ?_, ?_⟩
+  · intro seed ts t ht
+    rw [fifo_deterministic seed ts]
+    exact ht
+  · intro s1 s2 ts h
+    subst h
+    rfl
+  · intro _ _
+    rfl
+
 end DetsimSched

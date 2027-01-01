@@ -18,6 +18,7 @@
 #include <string.h>
 #include <unistd.h>
 #include "../../seed/seed_core.h"
+#include "../../shared/seed_grammar.h"
 #include "../../shared/effect_core.h"
 
 typedef struct {
@@ -128,27 +129,11 @@ static unsigned long long dt_seed_hash(const dt_seed *sd) {
 /* Tokens each event op may carry (same rule as ds_plan_load_file): an unknown token or
  * an unknown op rejects the whole seed instead of injecting the wrong thing. */
 static int dt_seed_token_ok(const char *op, const char *k) {
-    if (!strncmp(op, "effect.", 7)) return !strcmp(k, "at") || !strcmp(k, "value");
-    if (!strcmp(op, "clock.jump")) return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
-    if (!strcmp(op, "disk.errno")) return !strcmp(k, "at") || !strcmp(k, "errno") ||
-                                          !strcmp(k, "ops") || !strcmp(k, "count") ||
-                                          !strcmp(k, "pct") || !strcmp(k, "path") || !strcmp(k, "until");
-    if (!strcmp(op, "net.loss")) return !strcmp(k, "at") || !strcmp(k, "pct") || !strcmp(k, "until");
-    if (!strcmp(op, "net.delay")) return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
-    if (!strcmp(op, "sched.pick")) return !strcmp(k, "at") || !strcmp(k, "actor");
-    if (!strcmp(op, "proc.kill")) return !strcmp(k, "at") || !strcmp(k, "actor") ||
-                                        !strcmp(k, "count") || !strcmp(k, "signal") ||
-                                        !strcmp(k, "until");
-    if (!strcmp(op, "proc.pause")) return !strcmp(k, "at") || !strcmp(k, "actor") ||
-                                         !strcmp(k, "until");
-    return 0;
+    return sg_token_allowed(op, k);
 }
 
 static int dt_seed_op_known(const char *op) {
-    if (!strncmp(op, "effect.", 7)) return 1;
-    return !strcmp(op, "clock.jump") || !strcmp(op, "disk.errno") || !strcmp(op, "net.loss") ||
-           !strcmp(op, "net.delay") || !strcmp(op, "sched.pick") ||
-           !strcmp(op, "proc.kill") || !strcmp(op, "proc.pause");
+    return sg_op_known(op);
 }
 
 /* Parse a detsim-seed v1 file (same grammar as the tracer's ds_plan_load_file). */
