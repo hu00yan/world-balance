@@ -1570,8 +1570,8 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     for (int i = 0; i < DS_MAX_PROCS; i++) {
                         ds_proc *q = &S->procs[i];
                         if (!q->used || q->pid == p) continue;
-                        kill(q->pid, SIGKILL);
-                        ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
+                        if (getenv("WB_DBG")) fprintf(stderr, "[dbg] release ord=%d pid=%d kill=%d cont=%d\n", q->ord, (int)q->pid, kill(q->pid, SIGKILL), (int)ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL));
+                        else { kill(q->pid, SIGKILL); ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL); }
                     }
                 }
                 if (ps->act == ACT_SLEEP) {
