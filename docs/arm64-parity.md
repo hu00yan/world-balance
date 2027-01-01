@@ -205,3 +205,34 @@ cd /home/boxd/detsimA4 && bash src/build.sh
 bash run2.sh bzImage.rng 1 13 1 1 1         # A4 workload incl. gettimeofday
 seq 1 100 | xargs -P6 -I{} bash run2.sh bzImage.rng 1 13 1 1 1   # 100/100 ccaf76fe843c8580
 ```
+
+## Formal cross-arch parity (N-3, `formal/ArchParity.lean`)
+
+`formal/ArchParity.lean` models both architecture wrappers and proves their
+visible semantics coincide under the same contracts (`ClockContract`,
+`RandContract`):
+
+- clock: `clock_gettime` and `gettimeofday` return the same `timespec` /
+  `timeval` values on both routes; `cross_arch_clock_contract` proves both
+  wrappers satisfy `ClockContract` (`vclock_contract`);
+- sleep-skip: relative and absolute tick advances are identical
+  (`sleep_advance_x86_eq_arm64`), monotone, 100 ms → exactly 100 ticks;
+- RNG: both `getrandom` wrappers and per-task fills return identical bytes
+  and satisfy `RandContract` (`cross_arch_rng_contract`, `cross_arch_task_rng`);
+- scheduler: FIFO and seeded-bucket dispatch orders are identical on both
+  architectures (`fifo_order_both`, `sched_order_x86_eq_arm64`);
+- syscall numbers differ and that is unobservable
+  (`hook_nr_x86_ne_arm64`).
+
+**Claim layer.** Equality is at the visible-value layer (values written or
+returned to the workload, and dispatch order), not at instruction/register/
+pointer level (`pt_regs` offsets and vDSO mechanisms differ).
+
+**Claim scope.** Covered hooks: `clock_gettime` (228/113), `gettimeofday`
+(96/169), `getrandom` (318/278), `clock_nanosleep` (230/115), `nanosleep`
+(35/101), and the scheduler (FIFO and `detsched2` mode 2). Excluded:
+`time()`/`times()` (`__x64_sys_time` 201 vs `__arm64_sys_times` 153 — a
+different interface), plus any surface not hooked by both routes (timerfd/
+POSIX timers, compat/per-CPU paths, filesystem/stat/pid/ASLR outputs).
+Theorem `cross_arch_visible_equality` states the covered equality and
+`time_surface_not_covered` records the exclusion.

@@ -13,6 +13,7 @@ import EffectHandle
 import Lockstep
 import NodeModel
 import Fault
+import ArchParity
 import ChaosMesh
 import ChaosVectors
 import OracleCustom
@@ -327,3 +328,28 @@ import Cov
 #print axioms DetsimSnapshot.snapshot_fork_independent
 #print axioms DetsimSnapshot.io_fifo_order
 #print axioms DetsimSnapshot.io_complete_deterministic
+
+-- cross-architecture parity (N-3, ArchParity.lean)
+#print axioms DetsimArchParity.hook_nr_x86_ne_arm64
+#print axioms DetsimArchParity.time_surface_target_differs
+#print axioms DetsimArchParity.time_surface_not_covered
+#print axioms DetsimArchParity.clock_gettime_x86_eq_arm64
+#print axioms DetsimArchParity.gettimeofday_x86_eq_arm64
+#print axioms DetsimArchParity.timeval_of_vclock
+#print axioms DetsimArchParity.cross_arch_clock_contract
+#print axioms DetsimArchParity.cross_arch_clock_contract_transfer
+#print axioms DetsimArchParity.sleep_advance_x86_eq_arm64
+#print axioms DetsimArchParity.sleep_advance_mono
+#print axioms DetsimArchParity.sleep_100ms_both
+#print axioms DetsimArchParity.getrandom_x86_eq_arm64
+#print axioms DetsimArchParity.cross_arch_rng_contract
+#print axioms DetsimArchParity.cross_arch_task_rng
+#print axioms DetsimArchParity.cross_arch_rng_observer
+#print axioms DetsimArchParity.sched_order_x86_eq_arm64
+#print axioms DetsimArchParity.fifo_order_both
+#print axioms DetsimArchParity.bucket_order_same_seed_both
+#print axioms DetsimArchParity.sched_order_deterministic_both
+#print axioms DetsimArchParity.covered_hooks_equal
+#print axioms DetsimArchParity.cross_arch_visible_equality
+#print axioms DetsimArchParity.clock_values_seed1
+#print axioms DetsimArchParity.gtod_value_seed1
