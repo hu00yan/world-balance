@@ -1,0 +1,29 @@
+apiVersion: wb.dev/v1alpha1
+kind: DeterministicRun
+metadata:
+  name: io-fault
+  namespace: default
+spec:
+  chaos: |
+    apiVersion: chaos-mesh.org/v1alpha1
+    kind: IOChaos
+    metadata:
+      name: io-fault-example
+      annotations:
+        wb.dev/at: "10"
+    spec:
+      action: fault
+      mode: one
+      selector:
+        labelSelectors:
+          app: web-show
+      volumePath: /var/run/data
+      errno: 5
+      methods: [write, fsync]
+      percent: 50
+      duration: "30s"
+  workload:
+    image: wb-runner:dev
+    command: ["./harness/bin/target", "transact", "data.bin", "5"]
+  repeat: 2
+  ttlSecondsAfterFinished: 600

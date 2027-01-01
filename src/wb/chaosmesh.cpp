@@ -390,7 +390,11 @@ void compile_podchaos(const YNode& spec, long long at, Emit& e) {
         return;
     }
     if (action == "pod-failure") {
-        e.refuse("PodChaos pod-failure needs proc.pause, which the tracer does not enforce yet");
+        // proc.pause needs a closed window: the end comes from the annotation wb.dev/until
+        e.events.push_back("proc.pause at=" + std::to_string(at) + " actor=0");
+        if (spec.has("duration"))
+            e.note("dropped: duration=" + spec.str("duration") +
+                   " (the pause window end is the annotation wb.dev/until)");
         return;
     }
     e.refuse("PodChaos action '" + action + "' is not modelled");
@@ -476,6 +480,9 @@ int seed_from_chaosmesh(std::vector<std::string> args) {
     if (spec->has("mode") && spec->str("mode") != "one")
         e.note("dropped: selector mode=" + spec->str("mode") +
                " (one deterministic run = one workload; fan-out is the operator's job)");
+    if (kind == "PodChaos" && spec->str("action") == "pod-failure" && until <= 0)
+        e.refuse("PodChaos pod-failure is a pause window: set the annotation wb.dev/until=<seq> "
+                 "(the tracer needs the window end to resume)");
     if (!e.error.empty()) {
         for (const auto& n : e.notes) fprintf(stderr, "world-balance: note: %s\n", n.c_str());
         fprintf(stderr, "world-balance: %s/%s: refused: %s\n", kind.c_str(), name.c_str(),
