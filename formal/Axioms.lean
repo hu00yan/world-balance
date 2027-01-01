@@ -353,3 +353,20 @@ import Cov
 #print axioms DetsimArchParity.cross_arch_visible_equality
 #print axioms DetsimArchParity.clock_values_seed1
 #print axioms DetsimArchParity.gtod_value_seed1
+
+-- eBPFOS scheduler component contract + shared SchedContract (N-12)
+#print axioms DetsimSched.runFIFO_sched_contract
+#print axioms DetsimSchedBucket.bucketRun_sched_contract
+#print axioms DetsimEbpfos.sched_precondition_iff
+#print axioms DetsimEbpfos.sched_installed_uses_deterministic
+#print axioms DetsimEbpfos.sched_installed_yield_zero
+#print axioms DetsimEbpfos.sched_installed_yield_preserves_state
+#print axioms DetsimEbpfos.sched_installed_select_cpu_zero
+#print axioms DetsimEbpfos.sched_not_installed_native
+#print axioms DetsimEbpfos.sched_outside_scope_native
+#print axioms DetsimEbpfos.sched_rollback_eq_native
+#print axioms DetsimEbpfos.sched_rollback_after_install_eq_native
+#print axioms DetsimEbpfos.ebpfos_sched_contract
+#print axioms DetsimEbpfos.kernel_sched_contract
+#print axioms DetsimEbpfos.ebpfos_same_sched_contract_as_kernel
+#print axioms DetsimEbpfos.sched_installed_order_eq_kernel

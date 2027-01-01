@@ -102,6 +102,19 @@ the head (`scx_bpf_consume`), `SCX_SLICE_*` with no timer preemption.
 | every runnable task is scheduled | `fifo_no_starvation` (after `queue.length` ticks every queued task has been dispatched), `fifo_position_dispatched` (the task at index `k` runs at tick `k+1`) |
 | same seed, same order | `fifo_enqueue_order` (dispatch order = enqueue order), `fifo_seed_independent` (order does not depend on the seed), `fifo_deterministic` |
 
+**Shared scheduler contract** (`SchedContract` in `formal/Sched.lean`):
+`no_loss`, `seed_deterministic`, `replay_deterministic`. Both policies satisfy
+it — the kernel FIFO (`runFIFO_sched_contract`) and the seeded buckets
+(`bucketRun_sched_contract`) — and so does the eBPFOS scheduler/wait component
+(`DetsimEbpfos.ebpfos_sched_contract`). Its precondition is
+`st.active = true` (`inScope ∧ installed`); in scope the visible order is the
+same deterministic policy (`sched_installed_order_eq_kernel`), `sched_yield`
+returns 0 and `select_task_rq_fair` returns CPU 0; outside scope and after
+rollback the native order/return values are restored
+(`sched_outside_scope_native`, `sched_rollback_eq_native`).
+`ebpfos_same_sched_contract_as_kernel` proves the eBPFOS component and the
+kernel route are instances of the same `SchedContract` with equal order.
+
 ## 4. Differential semantics test — `formal/diff/`
 
 `formal/diff/probe.c` (FTLC-built) runs a fixed sequence of the real APIs:

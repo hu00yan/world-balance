@@ -232,6 +232,23 @@ contracts directly (`ebpfos_clock_contract`, `ebpfos_rng_contract`,
 `ebpfos_same_clock_and_rng_contracts`); sleep is the kernel `VOp.sleepRel`
 (`ebpfos_sleep_matches_kernel_op`).
 
+The scheduler/wait component has the same contract treatment (N-12
+remainder): `SchedContract` in `Sched.lean` is the shared predicate
+(`no_loss`, `seed_deterministic`, `replay_deterministic`) satisfied by the
+kernel FIFO policy (`runFIFO_sched_contract`) and the seeded-bucket policy
+(`bucketRun_sched_contract`). In `Ebpfos.lean` the component precondition is
+`SchedPrecondition st` (`active = inScope ∧ installed`,
+`sched_precondition_iff`); visible effects are the deterministic dispatch
+order (`sched_installed_uses_deterministic`, equals the kernel policy via
+`sched_installed_order_eq_kernel`), `sched_yield` returning 0
+(`sched_installed_yield_zero`) and `select_task_rq_fair` returning CPU 0
+(`sched_installed_select_cpu_zero`); outside the scope it is native
+(`sched_not_installed_native`, `sched_outside_scope_native`); rollback
+restores the native values and order (`sched_rollback_eq_native`,
+`sched_rollback_after_install_eq_native`). `ebpfos_sched_contract`,
+`kernel_sched_contract` and `ebpfos_same_sched_contract_as_kernel` prove both
+routes are instances of the *same* `SchedContract` with identical order.
+
 Clock/timer extension: `Clock.lean` adds `VOp` (tick, clock.jump, net.delay,
 relative/absolute sleep-skip), `dueStep` and `windowActive`.
 `VOp.apply_mono`/`runOps_mono`, `clockJump_advances`, `netDelay_advances`,
