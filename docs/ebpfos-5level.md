@@ -82,3 +82,25 @@ and the `no5lvl` publish rc 0. `verify.sh --with-patched-kernel` additionally fe
 `eunomia-bpf/ebpfos-linux` @ `342807e`, applies `kernel/ebpfos/ptview-5level.patch`, builds
 a 5-level kernel with `LLVM=-18` and checks that it publishes with `max_arch_pfn =
 0x10000000000`. Requirements and file map: `kernel/ebpfos/README.md`.
+
+## Patched-kernel arms: sched_class + apache + redis (hash-pinned)
+
+All below use the patched 5-level `bzImage` sha256
+`6a87402b1acc88cce962c0815825b4d0bb6605ba5c98bc2b1192975ed629cbff`
+(kernel @342807e + `ptview-5level.patch` sha256 `5eec62fa…c395d7ca`, `LLVM=-18`,
+rung 04-isolation + `CONFIG_X86_5LEVEL=y`, boots with `max_arch_pfn = 0x10000000000`)
+and the public v0.1.0 bundle (`aot.bzImage` `cfc58846…`, `rootfs.tar.gz` `e4ff415a…`).
+
+- **sched_class replacement** (`function:select_task_rq_fair`): publishes and rolls back
+  with rc 0. Pipe-wakeup placement probe (3 trials × 8 children woken by the in-scope
+  parent): replacement returning CPU 2 lands **17/24** wakes on CPU 2 vs **7/24** baseline
+  and **5/24** after rollback; returning 0 gives 14/24 on CPU 0 vs 7/24 baseline
+  (`kernel/ebpfos/expected/sched-wake-return{2,0}.json`). Deterministic placement works
+  on the patched kernel.
+- **apache-fastpath**: 22,621 → 392,651 serv/s (**17.36×**), p99 5.75 → 0.116 ms,
+  11,818,815 requests, fast_path_hits 11,818,837, byte-identical responses
+  (`kernel/ebpfos/expected/apache-patched-5level-result.json`).
+- **redis-get**: linked 2 / restored 2, errors 0; first two GETs 2→0 redis calls, peer 2,
+  binary integrity true; pipelined GET bench selected 597–605k vs peer 516–556k req/s
+  (1.07–1.17×, Python client bound — the functional kernel fastpath result, not the
+  author's 2.5× benchmark) (`kernel/ebpfos/expected/redis-get-patched-5level.json`).
