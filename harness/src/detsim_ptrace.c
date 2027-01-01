@@ -412,7 +412,7 @@ static int read_cstr(pid_t pid, unsigned long addr, char *out, size_t max) {
 }
 
 /* ---------- per-process state ---------- */
-typedef enum { ACT_NONE = 0, ACT_SKIP, ACT_CLOCK, ACT_GTOD, ACT_TIME, ACT_GETRANDOM, ACT_SLEEP } ds_act;
+typedef enum { ACT_NONE = 0, ACT_SKIP, ACT_CLOCK, ACT_GTOD, ACT_TIME, ACT_GETRANDOM, ACT_SLEEP, ACT_TIMES } ds_act;
 
 enum { PS_READY = 1, PS_RUNNING = 2, PS_PARKED = 3, PS_GONE = 4 };
 
@@ -1090,6 +1090,8 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                     ps->sleep_until = S->virt_ns + ps->sleep_ns;
                     ps->sleep_ns = 0; /* granted amount is recorded at wake */
                 }
+            } else if (!real_sleep && nr == 100 /*times*/) {
+                ps->act = ACT_TIMES;
             } else if (!real_sleep) {
                 int va = td_vclock_action(1, (int)nr);
                 if (va == TD_ACT_CLOCK) ps->act = ACT_CLOCK;
@@ -1208,6 +1210,18 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             r.rax = (unsigned long long)ret;
             need_setregs = 1;
             det_cat(ps->detail, sizeof ps->detail, " advance_ns=%llu", ps->sleep_ns);
+        } else if (ps->act == ACT_TIMES) {
+            long long ns = (long long)S->virt_ns;
+            S->virt_ns += (unsigned long long)cfg->virt_step_ns;
+            long long ticks = (ns - (long long)cfg->virt_epoch_sec * 1000000000LL) / 10000000LL;
+            ret = ticks;
+            r.rax = (unsigned long long)ret;
+            need_setregs = 1;
+            if (ps->args[0]) {
+                long tv[4] = { ticks, 0, 0, 0 };
+                write_mem(ps->pid, ps->args[0], tv, sizeof tv);
+            }
+            det_cat(ps->detail, sizeof ps->detail, " ticks=%lld", ticks);
         } else if (ps->act == ACT_CLOCK) {
             long long ns = (long long)S->virt_ns;
             S->virt_ns += (unsigned long long)cfg->virt_step_ns;
@@ -1468,21 +1482,6 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     if (earliest > S->virt_ns) ds_time_advance(S, earliest - S->virt_ns);
                     continue;
                 }
-                if (getenv("WB_DBG")) {
-                    static int dbgn = 0;
-                    if (dbgn++ < 40) {
-                        fprintf(stderr, "[dbg] no-ready virt=%llu kernel=%d sleeper=%d earliest=%llu\n",
-                                (unsigned long long)S->virt_ns, kernel_blocked, have_sleeper,
-                                (unsigned long long)earliest);
-                        for (int i = 0; i < DS_MAX_PROCS; i++) {
-                            ds_proc *q = &S->procs[i];
-                            if (!q->used) continue;
-                            fprintf(stderr, "[dbg]   ord=%d pid=%d state=%d reason=%d in_sys=%d nr=%ld seq=%llu\n",
-                                    q->ord, (int)q->pid, q->state, q->park_reason, q->in_sys,
-                                    q->nr, q->seq);
-                        }
-                    }
-                }
                 /* All tracees are parked on syscalls that the kernel owns (epoll_wait,
                  * connect, ...).  Wait for one of them to complete instead of declaring a
                  * scheduler deadlock: the kernel re-readies the tracee when its fd/timer
@@ -1504,7 +1503,6 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 ps->state = PS_RUNNING;
                 S->last_ord = ps->ord;
                 S->running_pid = nxt;
-                if (getenv("WB_DBG")) fprintf(stderr, "[dbg] pick ord=%d pid=%d virt=%llu\n", ps->ord, (int)nxt, (unsigned long long)S->virt_ns);
                 if (!ps->pending_stop)
                     ds_ptrace(DS_PTRACE_SYSCALL, nxt, NULL, NULL);
             }
@@ -1525,7 +1523,6 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
         }
         if (p == 0) {
             ds_proc *rp = proc_find(S, S->running_pid);
-            if (getenv("WB_DBG")) fprintf(stderr, "[dbg] wait-timeout ord=%d pid=%d nr=%ld in_sys=%d\n", rp?rp->ord:-1, (int)S->running_pid, rp?rp->nr:-1, rp?rp->in_sys:-1);
             if (rp) { rp->state = PS_PARKED; rp->park_reason = PARK_KERNEL; }
             S->running_pid = 0;
             continue;
