@@ -166,3 +166,94 @@ cd ~/wb-wbapps
 ./wb run --seedfile ~/kill_mc.seed --repeat 1 --expect-exit 137 --trace-dir ~/runs/mc-fault -- \
   memcached -A -p 11311 -l 127.0.0.1 -U 0 -t 1 -m 64
 ```
+
+---
+
+## Production-grade deployment (3-node sharded cluster)
+
+memcached has no cluster mode of its own; a production deployment is a set of independent
+instances with a sharding client. Three instances on detsim-box with production-like flags
+(`-t 4 -m 256 -o modern`, loopback only, UDP off):
+
+```sh
+for p in 11401 11402 11403; do
+  memcached -A -p $p -l 127.0.0.1 -U 0 -t 4 -m 256 -o modern -d -P /tmp/mc_$p.pid
+done
+python3 ~/wbapps/mc_cluster.py 11401 11402 11403
+# cluster keys=5000 gets_ok=5000 distribution={11401: 1678, 11402: 1701, 11403: 1621}
+for p in 11401 11402 11403; do kill $(cat /tmp/mc_$p.pid); done
+```
+
+(`docs/apps/scripts/mc_cluster.py`: crc32(key) % 3 sharding, 5000 sets + 5000 verified gets,
+per-node distribution printed.)
+
+## Upstream test suite — `prove t/*.t` (memcached 1.6.38 source)
+
+```sh
+cd ~/src && apt-get source memcached        # 1.6.38-1
+cd memcached-1.6.38
+ln -sf /usr/bin/memcached memcached-debug   # the suite expects the debug build path
+printf '#!/bin/sh\nshift\nexec "$@"\n' > timedrun && chmod +x timedrun
+sed -i 's/\$args .= " -o relaxed_privileges";/\$args .= "";/' t/lib/MemcachedTest.pm
+prove t/*.t
+```
+
+The distro binary does not support `-o relaxed_privileges` (the suite adds it to every
+server by default), so that one line of the test lib was removed — that is the only test
+edit. `timedrun` (upstream wrapper) is replaced by a 2-line `exec` shim because the source
+build was not possible with FTLC (see below).
+
+Result (112 files, 182654 subtests, 831 s):
+
+```text
+Files=112, Tests=182654, 831 wallclock secs ... Result: FAIL
+```
+
+**93 / 112 files pass, 14 files are skipped** (SASL/TLS disabled, "flaky" upstream
+skips, git-only test), and **5 files fail — all five are baseline/environment or test-lib
+issues, not world-balance findings**:
+
+| file | fail | cause |
+|---|---|---|
+| `t/issue_67.t` | startup, 2/24 ran | test calls its own `run_server` with `-o relaxed_privileges`, which the distro binary rejects (`Illegal suboption`); the same option the MemcachedTest.pm patch removed |
+| `t/expirations.t` | 5/41 | TTL expiry assertions (`sleep 1` then expect gone) fail on this box's clock granularity — `now expired` still returns the value |
+| `t/stats.t` | 1/113 | `after flush and a get, get_flushed is 1` — flushed-item get counter behaviour |
+| `t/proxyslotcache.t` | 3/8 subtests | proxy slot-accounting assertions (slot counts/memory drop) |
+| `t/slabs-mover.t` | killed after 6+ min | loops up to 500 polls waiting for `slab_reassign_busy_items` to rise by 500; on this box it stalls at 68 (`slab_reassign_busy_nomem 68`), so the test would wait ~21 min; killed to finish the suite |
+
+Why the source build with FTLC didn't happen: `./configure CC=~/ftlc` fails at
+`ftlc: error: -levent: FTLC does not link prebuilt libraries` (libevent must be built from
+source with FTLC too), so the suite runs against the distro binary at the expected path.
+
+## Upstream suite under world-balance (attempts, concrete gaps)
+
+1. **`prove` as the wb target** (test driver traced, memcached children untraced):
+
+   ```sh
+   wb run --seed 7 --repeat 2 --trace-dir /tmp/mc_wb_suite -- prove t/incrdecr.t
+   # rep1 exit=2 events=2001 hash=e0aa35b4d7432e76
+   # rep2 exit=2 events=2001 hash=32db9345d34a2269
+   # DIVERGE event index 1285 ... times|a0=ptr a1=ptr a2=ptr a3=5|1719993886 vs 1719993892
+   # MISMATCH divergent_events=1
+   ```
+
+   The single differing event is **`times(2)` returning real CPU times** (1000 Hz ticks);
+   the ptrace lane virtualises `clock_gettime`/`gettimeofday`/`time`/`getrandom`/sleep but
+   **not `times`** (CLK-3 lists `times` for the kernel lanes only). Perl's TAP harness calls
+   `times` on every test. (This run also shows wb's fresh cwd makes `prove` unable to find
+   `t/…`; adding `--cwd …` is the next gap.)
+
+2. **`prove` with `--cwd`** (the test actually executes and spawns memcached): **hangs** —
+   killed after 50 s with no result. The traced perl spawns the server and waits for it;
+   children of the tracee are followed by the tracer (`vfork`/`clone3` become tracees) and
+   the parent's wait on its own child fails/races (the same failure that makes `initdb`
+   `pclose() failed: No child processes` under wb, see `docs/apps/postgresql.md`).
+
+3. **Wrapping the server binary itself** (`memcached-debug` → `wb run …`) was not usable:
+   the suite kills the server by the pid it forked (`kill 15`/`kill 9`), which would be the
+   `wb`/`tracesample` wrapper pid; the traced memcached would be orphaned, so the harness
+   cannot drive it without a signal-forwarding wrapper.
+
+Minimal gaps to make the upstream suite runnable under world-balance: virtualise `times`;
+fix the traced parent's `wait4` on followed children; expose a way to trace one child
+process of an untraced harness (signal-transparent).

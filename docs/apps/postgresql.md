@@ -171,3 +171,110 @@ mkdir -p /tmp/pgfix/rep1/pgdata
 # then the per-run reset + wb run command from "The command shape (and why)" twice,
 # and `wb diff pg14a.trace pg14b.trace`.
 ```
+
+---
+
+## Production-grade deployment (Debian package, primary + streaming standby)
+
+Beyond the single-user pilot, the packaged PostgreSQL 17.12 service was used in its normal
+cluster form on detsim-box (`pg_lsclusters` → `17 main 5432 online postgres
+/var/lib/postgresql/17/main`, systemd-managed, `wal_level=replica`, `max_wal_senders=10`,
+`listen_addresses=localhost`).
+
+```sh
+sudo -u postgres psql -c "create role replicator with replication login password 'rep';" \
+  -c "create role app login password 'app';" -c "create database appdb owner app;"
+sudo -u postgres env PGPASSWORD=rep pg_basebackup -h 127.0.0.1 -U replicator \
+  -D /var/lib/postgresql/17/standby -R -X stream -P
+# base backup completed (standby.signal + primary_conninfo written by -R)
+sudo -u postgres pg_ctl -D /var/lib/postgresql/17/standby -o "-p 5433" -l /tmp/standby.log start
+# pg_stat_replication on the primary: state=streaming, walreceiver on 127.0.0.1:43798
+```
+
+Workload on the primary (`psql "host=127.0.0.1 port=5432 user=app dbname=appdb"`): `orders`
+table with 20000 rows, an index, an update of 2880 rows, a `create table ... as select`:
+
+```text
+CREATE INDEX / UPDATE 2880 / count=20000 sum=1002780.00 / SELECT 200
+```
+
+Read-only standby check:
+
+```sh
+psql -h 127.0.0.1 -p 5433 -U app -d appdb -Atc "select count(*), sum(amount) from orders;"
+# 20000|1002780.00
+```
+
+The multi-process postmaster/backend/replication shape is not exercised by the ptrace lane:
+its children are untraced and the tracer's `waitpid(-1)`/follow interaction already breaks
+`initdb` (below).
+
+## Upstream test suite — PostgreSQL core regression (`pg_regress`)
+
+Debian ships `pg_regress` (`/usr/lib/postgresql/17/lib/pgxs/src/test/regress/pg_regress`);
+the test SQL/expected files come from `apt-get source postgresql-17` (17.12).
+
+```sh
+cd ~/src/postgresql-17-17.12/src/test/regress
+/usr/lib/postgresql/17/lib/pgxs/src/test/regress/pg_regress \
+  --bindir=/usr/lib/postgresql/17/bin --inputdir=. --outputdir=/tmp/pgreg \
+  --dlpath=/usr/lib/postgresql/17/lib --max-concurrent-tests=20 \
+  --temp-instance=/tmp/pgreg/inst --no-locale --encoding=UTF8 --schedule=parallel_schedule
+```
+
+```text
+1..229
+# 21 of 229 tests failed.
+```
+
+**208 / 229 pass; 21 fail — every one of the 21 is the missing regression helper shared
+library `/usr/lib/postgresql/17/lib/regress.so`** (the `sql/` inputs run fine; the failures
+are `could not access file ".../regress.so": No such file or directory` and the functions
+it provides):
+
+| test | first error |
+|---|---|
+| test_setup | `could not access file ".../regress.so"` |
+| encoding, create_function_c, create_type, create_view, triggers, lock, alter_generic, misc, misc_functions, foreign_data, indirect_toast, conversion, attribute_version, compression_pglz | `could not access file ".../regress.so"` |
+| opr_sanity | `function binary_coercible(oid, oid) does not exist` |
+| select_views | `relation "iexit" does not exist` |
+| copy2 | `type "widget" does not exist` |
+| alter_table | `function ttdummy() does not exist` |
+| rowtypes | `function expanded_record_info(expanded_comp) does not exist` |
+| rowtypes_alter | `function expanded_record_field_text(rta_type, integer) does not exist` |
+
+Minimal gap: `src/test/regress/regress.c` has to be compiled to a shared library and put in
+the server's `lib` directory; Debian's binary packages do not ship it, and **FTLC cannot
+build shared libraries** (`ftlc: error: '-shared': FTLC does not support shared libraries`).
+This is an upstream-suite packaging/compiler gap, not a world-balance determinism finding.
+
+## Upstream suite under world-balance (attempts, concrete gaps)
+
+1. **`initdb` under `wb run` fails** (blocks any suite driver that initialises a cluster
+   inside the traced tree):
+
+   ```sh
+   ~/wb-wbapps/wb run --seed 7 --repeat 1 -- \
+     /usr/lib/postgresql/17/bin/initdb -D /tmp/idbt/data --no-locale --encoding=UTF8 -A trust
+   ```
+
+   ```text
+   rep1   exit=1   events=32478 hash=0bff037f858a63d3
+   2023-11-14 22:13:20.239 UTC [53] HINT:  Is another postgres (PID 42) running in data directory "/tmp/idbt/data"?
+   pclose() failed: No child processes
+   initdb: removing data directory "/tmp/idbt/data"
+   ```
+
+   Trace: `initdb` spawns `sh` (tracee 2) → `vfork` → `postgres --boot` (tracee 3), then
+   `wait4 a0=4 ...|-10` (ECHILD) — the parent's wait on its popen child fails. Gap: the
+   ptrace lane follows children (`vfork`/`clone3` become tracees) and the traced parent's
+   `wait4` on them returns `ECHILD`; no app-level test can run a forking helper under it.
+
+2. **`pg_regress` driven under `wb run`** (2-test schedule `boolean`, `int4`):
+   `wb run --seed 7 --repeat 2 -- pg_regress ... --schedule=/tmp/wb_schedule` →
+   `rep1 exit=2 events=52558 hash=fd83d5626ad1d0fa`, `rep2 exit=2 events=53327
+   hash=3aed16e41b5378a3`, `DIVERGE event index 207 ... newfstatat ... -2 vs 0`,
+   `MISMATCH divergent_events=48690`. pg_regress then bails with `# initdb failed`
+   (same `pclose() failed: No child processes` above). The trace also diverges massively
+   because the test driver's untraced children (initdb, postmaster, psql) run on the real
+   clock and their completion order leaks into the parent's syscalls.
