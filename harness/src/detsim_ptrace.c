@@ -1510,7 +1510,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             for (;;) {
                 p = waitpid(rp, &st, 1 /*WNOHANG*/ | DS_WALL);
                 if (p != 0) break;
-                if (++spins > 250) break;
+                if (++spins > 10) break;
                 usleep(200);
             }
         }
