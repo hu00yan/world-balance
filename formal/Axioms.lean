@@ -3,6 +3,7 @@ import Seed
 import SeedCore
 import Oracle
 import OracleCore
+import OracleCallbacks
 import Clock
 import Rand
 import Sched
@@ -444,3 +445,29 @@ import VdsoRng
 #print axioms DetsimVdsoRng.u32_advances_ctr
 #print axioms DetsimVdsoRng.x86Fill_state
 #print axioms DetsimVdsoRng.n7_arm64_patched_replays
+
+-- oracle callback bodies and observation differential (OracleCallbacks.lean, N-11)
+#print axioms DetsimOracleCallbacks.opBegin_deterministic
+#print axioms DetsimOracleCallbacks.opEnd_deterministic
+#print axioms DetsimOracleCallbacks.fsyncDone_deterministic
+#print axioms DetsimOracleCallbacks.recoverDone_deterministic
+#print axioms DetsimOracleCallbacks.idempotenceDone_deterministic
+#print axioms DetsimOracleCallbacks.opEnd_obs_only
+#print axioms DetsimOracleCallbacks.fsyncDone_obs_only
+#print axioms DetsimOracleCallbacks.recoverDone_obs_only
+#print axioms DetsimOracleCallbacks.idempotenceDone_obs_only
+#print axioms DetsimOracleCallbacks.opEnd_atomicity_eq
+#print axioms DetsimOracleCallbacks.opEnd_monotonicity_eq
+#print axioms DetsimOracleCallbacks.fsyncDone_eq
+#print axioms DetsimOracleCallbacks.recoverDone_eq
+#print axioms DetsimOracleCallbacks.idempotenceDone_eq
+#print axioms DetsimOracleCallbacks.unreadable_never_fires
+#print axioms DetsimOracleCallbacks.fsync_rc_neg_never_fires
+#print axioms DetsimOracleCallbacks.recover_rc_neg_never_fires
+#print axioms DetsimOracleCallbacks.monotonicity_flag_exempt
+#print axioms DetsimOracleCallbacks.monotonicity_shrink_fires
+#print axioms DetsimOracleCallbacks.atomicity_failed_op_fires
+#print axioms DetsimOracleCallbacks.idempotence_second_ok
+#print axioms DetsimOracleCallbacks.idempotence_unreadable_after_failure
+#print axioms DetsimOracleCallbacks.vector_check
+#print axioms DetsimOracleCallbacks.vector_check_sound
