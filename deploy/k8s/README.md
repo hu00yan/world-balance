@@ -62,6 +62,25 @@ cannot express — e.g. `IOChaos action: latency` or `NetworkChaos` partition/du
 It is refused instead of approximated: a field with no exact seed event would otherwise
 change what the run models.
 
+### Multi-node clusters
+
+The runner image is built locally and is not published to a registry, so with
+`imagePullPolicy: Never` it must be imported into **every node's** containerd (or
+loaded on a single node and pinned there). Pin the Job with the chart's
+`nodeSelector`:
+
+```bash
+helm install wb-run deploy/k8s/charts/wb-runner \
+  --set-file chaos=deploy/k8s/examples/io-fault.yaml \
+  --set image.repository=wb-runner --set image.tag=dev \
+  --set image.pullPolicy=Never \
+  --set nodeSelector."kubernetes\.io/hostname"=egress-a
+```
+
+With the operator, set `spec.nodeSelector` on the `DeterministicRun` (it is copied
+to the Job pod spec); without it, the scheduler can place the pod on a node whose
+containerd lacks the image and the pod will fail with `ErrImagePull`.
+
 ## 4. Security context — read this before the first `kubectl apply`
 
 | field | why | constraint |

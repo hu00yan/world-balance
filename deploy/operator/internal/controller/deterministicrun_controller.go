@@ -161,6 +161,7 @@ func (r *DeterministicRunReconciler) buildJob(run *wbv1a1.DeterministicRun, jobN
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					NodeSelector:  run.Spec.NodeSelector,
 					Containers: []corev1.Container{{
 						Name:            "wb",
 						Image:           run.Spec.Workload.Image,

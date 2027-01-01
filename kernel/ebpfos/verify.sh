@@ -100,6 +100,25 @@ else
   result=1
 fi
 
+echo "== 2b. second no5lvl boot: expect normalized output byte-identical =="
+boot no5lvl2 "" no5lvl
+out1=$(stdout_of no5lvl || true)
+out2=$(stdout_of no5lvl2 || true)
+if [ "$(cat "$WORK/no5lvl2.rc")" = 0 ] && [ -n "$out1" ] && [ -n "$out2" ]; then
+  gzip -dc "$out1" | sed -E 's/[0-9a-f]{32}/<id>/g' > "$WORK/norm-1"
+  gzip -dc "$out2" | sed -E 's/[0-9a-f]{32}/<id>/g' > "$WORK/norm-2"
+  if cmp -s "$WORK/norm-1" "$WORK/norm-2" && grep -q '^RESULT_JSON ' "$WORK/norm-1"; then
+    echo "PASS: two boots normalized output identical (sha256 $(sha256sum "$WORK/norm-1" | cut -d' ' -f1))"
+  else
+    echo "FAIL: two boots differ"
+    diff -u "$WORK/norm-1" "$WORK/norm-2" | head -20 || true
+    result=1
+  fi
+else
+  echo "FAIL: second boot rc=$(cat "$WORK/no5lvl2.rc")"
+  result=1
+fi
+
 if [ -n "$PATCHED_IMAGE" ]; then
   echo "== 3. patched kernel ($PATCHED_IMAGE): expect publish rc 0 in 5-level mode =="
   boot patched "$PATCHED_IMAGE" ""
