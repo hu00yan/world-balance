@@ -1400,6 +1400,29 @@ static long plan_pick_actor(ds_state_t *S, long pt) {
     return -1;
 }
 
+static int ds_is_blocking_syscall(long nr) {
+    switch (nr) {
+    case 0:   /* read */
+    case 7:   /* poll */
+    case 17:  /* pread64 */
+    case 19:  /* readv */
+    case 23:  /* select */
+    case 42:  /* connect */
+    case 43:  /* accept */
+    case 45:  /* recvfrom */
+    case 47:  /* recvmsg */
+    case 61:  /* wait4 */
+    case 232: /* epoll_wait */
+    case 247: /* waitid */
+    case 270: /* pselect6 */
+    case 271: /* ppoll */
+    case 281: /* epoll_pwait */
+    case 288: /* accept4 */
+        return 1;
+    }
+    return 0;
+}
+
 static int futex_would_block(ds_proc *ps, const unsigned long long *a) {
     if (ps->nr != DS_NR_futex) return 0;
     long op = (long)a[1] & 0x7f;
@@ -1615,6 +1638,15 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     continue;
                 }
                 ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+                /* A kernel syscall that can block on the external world: park it now
+                 * instead of racing the poll timeout, so the decision of whether a
+                 * sleeper wakes next never depends on wall-clock timing. */
+                if (ds_is_blocking_syscall(ps->nr)) {
+                    ps->state = PS_PARKED;
+                    ps->park_reason = PARK_KERNEL;
+                    S->running_pid = 0;
+                    continue;
+                }
             } else {
                 S->sched_pt++;
                 long actor = plan_pick_actor(S, S->sched_pt);
