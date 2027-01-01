@@ -76,18 +76,8 @@ class SeedError(ValueError):
     """A seed file that names an unknown event or unknown token is rejected (fail-closed)."""
 
 
-# Tokens each event op may carry. Anything else is a parse error: silently dropping a
-# token would turn "50% of calls fail" into "every call fails".
-ALLOWED_TOKENS = {
-    "clock.jump": ("at", "ms", "until"),
-    "disk.errno": ("at", "errno", "ops", "count", "pct", "path", "until"),
-    "net.loss": ("at", "pct", "until"),
-    "net.delay": ("at", "ms", "until"),
-    "sched.pick": ("at", "actor"),
-    "proc.kill": ("at", "actor", "count", "signal", "until"),
-    "proc.pause": ("at", "actor", "until"),
-    "effect.": ("at", "value"),
-}
+# Generated from seed/seed_grammar.table; never keep a second hand-written copy.
+from seed_grammar_gen import ALLOWED_TOKENS
 
 SIGNALS = {"SIGHUP": 1, "SIGINT": 2, "SIGQUIT": 3, "SIGABRT": 6, "SIGKILL": 9,
            "SIGUSR1": 10, "SIGSEGV": 11, "SIGUSR2": 12, "SIGPIPE": 13, "SIGTERM": 15}

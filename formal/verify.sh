@@ -16,6 +16,13 @@ if echo "$audit" | grep -q "sorryAx"; then
   exit 1
 fi
 
+echo "== seed grammar table: Lean equivalence"
+lake env lean SeedGrammarTable.lean
+
+echo "== seed grammar table: generated files up to date"
+python3 ../seed/gen_seed_grammar.py >/dev/null
+git diff --exit-code -- ../shared/seed_grammar.h ../seed/seed_grammar_gen.py SeedGrammarTable.lean cbmc/seed_grammar_refinement.cpp
+
 echo "== oracle invariant witnesses"
 ./.lake/build/bin/oracle-verify
 

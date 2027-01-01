@@ -1,6 +1,6 @@
 name = "detsim_form"
 version = "0.1.0"
-defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "SeedGrammar", "Clock", "Rand", "Sched", "SchedBucket", "SchedPick", "TimerQ", "OracleCallbacks", "OracleProducer", "VdsoRng", "Ebpfos", "EffectHandle", "Lockstep", "NodeModel", "Fault", "OracleCustom", "RngTask", "Cov", "Snapshot", "ArchParity", "ChaosMesh", "ChaosVectorCheck", "ChaosVectors", "chaos-verify", "seedhash", "oracle-verify", "contractsim", "EffCore"]
+defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "SeedGrammar", "SeedGrammarTable", "Clock", "Rand", "Sched", "SchedBucket", "SchedPick", "TimerQ", "OracleCallbacks", "OracleProducer", "VdsoRng", "Ebpfos", "EffectHandle", "Lockstep", "NodeModel", "Fault", "OracleCustom", "RngTask", "Cov", "Snapshot", "ArchParity", "ChaosMesh", "ChaosVectorCheck", "ChaosVectors", "chaos-verify", "seedhash", "oracle-verify", "contractsim", "EffCore"]
 
 [[lean_lib]]
 name = "Detsim"
