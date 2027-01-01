@@ -8,7 +8,7 @@ ORACLE_HDRS := oracle/src/inv.hpp oracle/src/inv.cpp
 MUTANTS := 0 1 2 3 4
 ORACLE_BINS := oracle/bin/logq $(addprefix oracle/bin/kvd2i_m,$(MUTANTS))
 
-.PHONY: all wb aux harness oracle covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel
+.PHONY: all wb aux harness oracle covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel cluster-raft-build cluster-raft-verify
 all: wb harness oracle covloop
 
 wb: $(WB_SRCS) $(WB_HDRS)
@@ -63,6 +63,14 @@ cluster-verify: cluster-build cluster-kernel
 # Cluster time travel: savevm at step 200, branch A to end, loadvm, replay branch B; both == straight run.
 cluster-time-travel: cluster-build cluster-kernel
 	cd cluster && WB_KERNEL="$(WB_KERNEL)" python3 scripts/verify.py --nodes 2 --seed 7 --end-ms 100 --kernel "$(WB_KERNEL)" --time-travel-step 200
+
+# Real Raft in two QEMU guests, default config, clock gated by the shared deadline.
+RAFT_RUNS ?= 4
+cluster-raft-build: cluster-build cluster-kernel
+	cd cluster/raft && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w' -o ../bin/raftkv . && $(GO) build -o ../bin/relay ./relay
+	sh cluster/raft/build_initrd.sh
+cluster-raft-verify: cluster-raft-build
+	cd cluster/raft && WB_KERNEL="$(WB_KERNEL)" python3 raft_clock_coord.py --runs $(RAFT_RUNS) --kernel "$(WB_KERNEL)"
 
 clean:
 	rm -f wb
