@@ -55,9 +55,9 @@ helm template wb-run deploy/k8s/charts/wb-runner \
 | report | writes `RESULT: … plan=… trace-hash=…` to `/dev/termination-log` | readable via `kubectl get pod … .status.containerStatuses[0].state.terminated.message` |
 
 `RESULT: REFUSED` (exit 2) means the Chaos Mesh experiment named something the seed
-cannot express — e.g. `percent: 50`, a `path:` filter, `IOChaos action: latency`, or
-`PodChaos`. It is refused instead of approximated: a 50 % flicker compiled to "every
-call fails" would be a lie.
+cannot express — e.g. `IOChaos action: latency` or `NetworkChaos` partition/duplicate.
+It is refused instead of approximated: a field with no exact seed event would otherwise
+change what the run models.
 
 ## 4. Security context — read this before the first `kubectl apply`
 
@@ -78,8 +78,9 @@ nothing, it only reads the ConfigMap mounted at `/chaos`.
 | `NetworkChaos action: delay` (`latency`) | `net.delay at=1 ms=90` | ✅ (`jitter`, `reorder` dropped with a note) |
 | `TimeChaos timeOffset` | `clock.jump at=12 ms=9900000` | ✅ (`duration` dropped with a note) |
 | `IOChaos action: fault`, `percent: 100` | `disk.errno at=10 errno=5 ops=write,fsync count=0` | ✅ |
-| `IOChaos` `percent` ≠ 100, `path`, `action: latency` | — | ❌ refused (needs seed v1.1: `pct=`, `path=`, `disk.delay`) |
-| `PodChaos` pod-kill / container-kill / pod-failure | — | ❌ refused (needs `proc.kill` / `proc.pause`) |
+| `IOChaos` `percent` ≠ 100, `path` | `disk.errno … pct=50` / `path=<glob>` | ✅ (seed v1.1 `pct=` / `path=`) |
+| `IOChaos action: latency` | — | ❌ refused (no disk.delay seed event) |
+| `PodChaos` pod-kill / container-kill | `proc.kill at= actor= count= signal=` | ✅ (pod-failure → `proc.pause`) |
 | `NetworkChaos` partition / duplicate / corrupt / bandwidth | — | ❌ refused |
 
 Fields that exist in Chaos Mesh but not in the seed are listed by the compiler as
