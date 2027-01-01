@@ -122,6 +122,60 @@ two files for this run.
    wraps `scxrun` in `taskset -c 1-3` when a second CPU exists (so `-smp 1` works
    with the new scheduler too).
 
+## Full-trace cross-arch parity (same source, x86 + arm64)
+
+`kernel/arm64/src/parity_workload.c` is one source file compiled with FTLC for
+x86_64 (egress-a, `~/ftlc`) and arm64 (`ftlc-a64-linux`), using only interfaces
+hooked identically on both kernel routes: `clock_gettime` (MONOTONIC + REALTIME,
+via libc/vDSO fallback), `gettimeofday` (libc + raw + `/t_gtod` consumer),
+`getrandom(8)`, relative `clock_nanosleep`/`nanosleep`, scheduler order, and a
+`/t_gtod` fork/exec consumer. It prints a full **event-output trace hash**
+(`hash`, over every field of all 96 records + post-loop sleep/clock + consumer),
+per-event-type hashes (`h_order`, `h_clock`, `h_gtod`, `h_rand`, `h_sleep`,
+`h_cons`) and PREC0.
+
+| trace / category | x86 A4 (`bzImage.rng2`, KVM) | arm64 (QEMU HVF, 6.12.99) | equal? |
+|---|---|---:|---|
+| full trace hash, seed=1 (10 runs each) | 10/10 `69e27bee710b00d1` | 10/10 `69e27bee710b00d1` | **=** |
+| full trace hash, seed=2 (3 runs each) | 3/3 `e64a1c6bb6130ce8` | 3/3 `e64a1c6bb6130ce8` | **=** |
+| `h_order` | `33dc25bc885c5983` | `33dc25bc885c5983` | = |
+| `h_clock` | `10aa64c5261b90be` | `10aa64c5261b90be` | = |
+| `h_gtod` | `ee4f3cb615682e96` | `ee4f3cb615682e96` | = |
+| `h_rand` | `51320b3f9618ed25` | `51320b3f9618ed25` | = |
+| `h_sleep` | `1240fc0637ce474d` | `1240fc0637ce474d` | = |
+| `h_cons` (`/t_gtod` consumer) | `ea6c518e0447cc89` | `ea6c518e0447cc89` | = |
+| PREC0 | `mono=1700001000.001 real=...002 gtod=...003 rnd=35f4387a6ddd8fbd` | same | = |
+
+So the cross-arch claim extends from the schedule-order hash to the complete
+event-output trace: **same hash on x86_64 and arm64** for this workload, same
+seed. Raw runs: `kernel/arm64/results/parity_{x86,arm64}_runs.txt`.
+
+### What differs mechanically but does not affect the trace
+
+- **Syscall numbers**: clock_gettime 228/113, gettimeofday 96/169, getrandom
+  318/278, clock_nanosleep 230/115, nanosleep 35/101. Each route hooks its own
+  numbers; the values written are identical (same `1700000000 + tick` clock,
+  same SplitMix64 RNG stream, same sleep advance).
+- **vDSO mechanism**: x86 `arch_vdso_clocksource_ok()→false` + `__vdso_time`
+  fallback; arm64 `VDSO_CLOCKMODE_NONE` + `vgetrandom` syscall fallback (arm64
+  vDSO reads CNTVCT_EL0 at EL0, not hookable). Both land on the hooked syscalls
+  with identical values.
+- **Scheduler**: x86 uses single-DSQ FIFO; arm64 uses `detsched2` mode 2 on
+  `-smp 1`; the resulting interleaving (`h_order`) is identical.
+- **Compiler**: x86 `~/ftlc`, arm64 `ftlc-a64-linux`; same source, same
+  emitted trace values.
+
+### Known difference surface (excluded from the parity workload)
+
+- **`time()` / `times()`**: x86 has the legacy `time` syscall and hooks it via
+  fmod_ret on `ktime_get_real_seconds` / `__x64_sys_time`; arm64 has no `time`
+  syscall, so it hooks `__arm64_sys_times` and a workload calling libc `time()`
+  directly (which on arm64 goes through glibc's own time/gettimeofday path)
+  can differ. The parity workload avoids this surface.
+- Any syscall not hooked by both routes (timerfd/POSIX timers, per-CPU/compat
+  paths, filesystem/stat/pid outputs, address-space layout) is outside the
+  cross-arch trace-equality claim.
+
 ## Not carried over (still missing on arm64)
 
 - QEMU TCG + `-icount` lane, patched-QEMU record/replay and `savevm/loadvm`
