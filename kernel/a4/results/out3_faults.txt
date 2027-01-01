@@ -1,0 +1,27 @@
+== baseline workload_faults no-fault x2
+FAULTW hash=b6053db33b4e8ae4 t0=1700001000.000000000 t1=1700001000.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=5 sp=0
+FAULTW hash=b6053db33b4e8ae4 t0=1700001000.000000000 t1=1700001000.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=5 sp=0
+== clockjump x2
+FAULTW hash=29daa0ebab6b4dde t0=1700001005.000000000 t1=1700001005.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=5 sp=0
+FAULTW hash=29daa0ebab6b4dde t0=1700001005.000000000 t1=1700001005.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=5 sp=0
+== diskerrno x2
+FAULTW hash=863a9f1fe5d17805 t0=1700001000.000000000 t1=1700001000.002000000 open=-1 write=-999 fsync=-999 read=-999 send=5 recv=5 sp=0
+FAULTW hash=863a9f1fe5d17805 t0=1700001000.000000000 t1=1700001000.002000000 open=-1 write=-999 fsync=-999 read=-999 send=5 recv=5 sp=0
+== netloss x2
+FAULTW hash=751859426a4d4ceb t0=1700001000.000000000 t1=1700001000.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=-1 sp=0
+FAULTW hash=751859426a4d4ceb t0=1700001000.000000000 t1=1700001000.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=-1 sp=0
+== pause x2
+FAULTW hash=b6053db33b4e8ae4 t0=1700001000.000000000 t1=1700001000.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=5 sp=0
+FAULTW hash=b6053db33b4e8ae4 t0=1700001000.000000000 t1=1700001000.002000000 open=3 write=10 fsync=0 read=10 send=5 recv=5 sp=0
+== all x2
+FAULTW hash=b3ac2543a5cda8b8 t0=1700001005.000000000 t1=1700001005.002000000 open=-1 write=-999 fsync=-999 read=-999 send=5 recv=-1 sp=0
+FAULTW hash=b3ac2543a5cda8b8 t0=1700001005.000000000 t1=1700001005.002000000 open=-1 write=-999 fsync=-999 read=-999 send=5 recv=-1 sp=0
+== kill x2
+EFF_DONE status=9
+EFF_DONE status=9
+== main workload no fault x2
+TRACE n=96 hash=ccaf76fe843c8580 date=1700001000
+TRACE n=96 hash=ccaf76fe843c8580 date=1700001000
+== ttl workload x2
+TTL ok=1 loops=595 bad=0 ns_ok=1 abs_ok=1 hash=162380f3d28e8884
+TTL ok=1 loops=595 bad=0 ns_ok=1 abs_ok=1 hash=162380f3d28e8884

@@ -62,6 +62,67 @@ TTL workload: `src/workload_ttl.c` (`ds.wl=workload_ttl`): relative clock_nanosl
 clock_nanosleep(TIMER_ABSTIME, now+1.5 s); prints
 `TTL ok=1 loops=595 bad=0 ns_ok=1 abs_ok=1 hash=...`.
 
+## Fault-event engine (v1.0 FLT-1/2/3/4/5/6 in the kernel lane, 2027-01-01)
+
+Seed plan file (subset of the shared grammar) is passed on the cmdline as
+`ds.fault=<name-in-initrd>` and to the loader as `detsim_eff <seed> <mask> [seedfile] -- cmd`.
+
+Hooks (all FTLC/hand-written BPF, no clang/libbpf):
+- **raw tracepoint `sys_enter` (`fault_enter` program)**: filters current comm
+  prefix `workload`, increments the per-run sequence counter (`mseq` map = ptrace
+  `S->seq`: one per syscall of the workload), reads syscall args from `pt_regs`,
+  then walks up to 32 event records in the `mfault` array map:
+  - `window = seq >= at && (until == 0 || seq < until)` (same as `fc_window_active`);
+  - `pct` draws use the exact `fault_core.h` rule: FNV-1a over
+    `seed_le64 || seq_le64` (basis `0xcbf29ce484222325`, prime `0x100000001b3`)
+    `% 100 < pct` (`fc_pct_fires`); `count` uses `fc_count_allows`;
+  - `clock.jump`: once when `seq >= at`, adds `ms` ticks to the shared virtual
+    clock map `mctr` (clock_gettime/gettimeofday shift; clock is ticks=1 ms);
+  - `net.delay`: on sockio (44/45/46/47), last active event wins, adds `ms` to
+    `mctr` once at the end of the entering syscall;
+  - `net.loss`: on sockio, pct draw; on loss sets per-tid decision `act=1`,
+    `ret = a2` for `sendto`, `0` for `sendmsg`, `-11` (EAGAIN) otherwise;
+  - `disk.errno`: first matching event: ops bitmask (write/pwrite=1,
+    fsync/fdatasync/fsync_range=2, open/openat=4, read/pread=8), count, pct,
+    stdio fd 0-2 skip, sets `ret = -errno`, increments fired;
+  - `proc.pause` (actor 0): `seq = until` in `mseq` (same sequence-gap semantics
+    as the ptrace tracer's deterministic pause);
+  - `proc.kill` (actor 0): `bpf_send_signal(signal)` (default SIGKILL=9), count;
+  - per-tid decision is written to the `mact` hash map as `{act, ret}` (0/0
+    cleared on every workload syscall).
+- **fmod_ret (`BPF_PROG_TYPE_TRACING`, MODIFY_RETURN) per syscall target** on
+  `__x64_sys_read/write/pread64/pwrite64/fsync/fdatasync/open/openat/sendto/recvfrom/sendmsg/recvmsg`:
+  looks up `mact`; `act==1` returns `ret` (the trampoline skips the original body
+  and the syscall returns that value — e.g. -EIO/-EAGAIN/fake sendto length);
+  `act==0` returns 0 so the real syscall runs.
+- kprobe + `bpf_override_return(0)` remains for the sleep effect only.
+
+Verification (`src/workload_faults.c`, `results/out3_faults.txt`, 3 boots/arm):
+| arm | hash (same all runs) | observable |
+|---|---|---|
+| no fault (`-`) | `b6053db33b4e8ae4` | unchanged baseline (also equals running without `ds.fault`) |
+| `clock.jump at=1 ms=5000` | `29daa0ebab6b4dde` | t0 shifted `1700001000 -> 1700001005` |
+| `disk.errno at=1 errno=EIO ops=15 count=0` | `863a9f1fe5d17805` | `open=-1` (EIO), no fd side effect |
+| `net.loss at=1 pct=100` | `751859426a4d4ceb` | sendto returns len 5 (dropped), recvfrom -1 (EAGAIN) |
+| `proc.pause at=2 actor=0 until=6` | `b6053db33b4e8ae4` | completes, seq gap applied |
+| `all.seed` (jump+disk+loss+pause) | `b3ac2543a5cda8b8` | t0 +5 s, open=-1, recv=-1 |
+| `proc.kill at=2 actor=0 count=1 signal=SIGKILL` | status 9 (SIGKILL) | workload killed at seq 2 |
+
+`fault_core.h` differential: pct sweep with `net.loss at=1 pct=<5..90>` on
+seed=1/seed=2 flips loss-on-recv at pct 10 (seed 1) and pct 50 (seed 2), matching
+`fc_roll(1,11)=7` and `fc_roll(2,11)=44` (the recvfrom hit is seq 11).
+Main workload (`ccaf76fe843c8580`) and TTL (`162380f3d28e8884`) hashes are
+unchanged when no fault file is given.
+
+Kernel-lane limits (honest gaps): `path=` glob filter is refused with a warning
+(event skipped); `fsync_range` is not on the kernel's error-injection list;
+`net.loss` on `sendmsg` cannot return 0 via fmod_ret (0 means run original), so
+that one case falls through; `clock.jump` shifts clock_gettime/gettimeofday
+(`mctr`) but not the separate `time()` counter (`mtime`), and negative jumps are
+not supported; `proc.kill`/`proc.pause` only target actor 0 (root, single comm
+"workload" domain); `proc.pause` is a sequence skip, not a real stop; engine
+covers ≤32 events; `sched.pick`/`effect.*` lines are skipped.
+
 ## Acceptance results (TMR-1 re-measure, egress-a 2027-01-01, bzImage.rng2)
 
 | arm | runs | distinct hashes | result |

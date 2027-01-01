@@ -1,0 +1,2 @@
+# fault engine test: net loss 100%
+net.loss at=1 pct=100

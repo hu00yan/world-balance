@@ -44,6 +44,11 @@ struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
 #define BPF_MUL 0x20
 #define BPF_DIV 0x30
 #define BPF_MOD 0x90
+#define BPF_AND 0x50
+#define BPF_JGE 0x30
+#define BPF_JGT 0x20
+#define BPF_B 0x10
+#define BPF_H 0x08
 #define BPF_XOR 0xa0
 #define BPF_MOV 0xb0
 #define BPF_JA 0x00
@@ -66,6 +71,9 @@ struct bpf_insn { u8 code; u8 dst_reg:4; u8 src_reg:4; s16 off; s32 imm; };
 #define ATYPE_MODIFY_RETURN 26
 #define CMD_RAW_TP_OPEN 17
 #define FN_map_lookup_elem 1
+#define FN_map_update_elem 2
+#define FN_get_current_pid_tgid 14
+#define FN_get_current_comm 16
 #define FN_probe_write_user 36
 #define FN_override_return 58
 #define FN_probe_read_user 112
@@ -159,7 +167,7 @@ static void alu(struct prog *p, int op, int d, int imm) { E(p, I(BPF_ALU64|op|BP
 static void alu_x(struct prog *p, int op, int d, int s) { E(p, I(BPF_ALU64|op|BPF_X, d, s, 0, 0)); }
 
 static int load_rawtp(struct prog *p, const char *tag) {
-    static char log[65536];
+    static char log[1 << 20];
     memset(log, 0, sizeof log);
     struct attr_prog_load2 a;
     memset(&a, 0, sizeof a);
@@ -511,6 +519,464 @@ static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_ra
  * argument is not written -- callers should use time(NULL) or clock_gettime
  * (which has its own raw-tracepoint rewrite); the old ktime hook filled *tloc
  * but cost every pwrite/pread. */
+
+/* ================= fault-event engine (seed plan, shared/fault_core.h) ================= */
+
+#define MAX_FAULTS 32
+struct fev {
+    u64 kind, at, until, a, b, c, fired, d;
+};
+/* kinds */
+#define FK_CLOCK_JUMP 1
+#define FK_NET_LOSS   2
+#define FK_NET_DELAY  3
+#define FK_DISK_ERRNO 4
+#define FK_PROC_KILL  5
+#define FK_PROC_PAUSE 6
+
+static int map_update_raw(int fd, void *key, void *val, u64 flags) {
+    struct attr_elem a;
+    memset(&a, 0, sizeof a);
+    a.map_fd = (u32)fd; a.key = (u64)(uintptr_t)key; a.value = (u64)(uintptr_t)val;
+    a.flags = flags;
+    return bpf_call(CMD_MAP_UPDATE_ELEM, &a, sizeof a);
+}
+
+static long long parse_num(const char *s) {
+    if (!s) return 0;
+    return strtoll(s, NULL, 0);
+}
+static int parse_errno_val(const char *s) {
+    static const struct { const char *n; int v; } tab[] = {
+        {"EPERM",1},{"ENOENT",2},{"EINTR",4},{"EIO",5},{"EBADF",9},{"EAGAIN",11},
+        {"ENOMEM",12},{"EACCES",13},{"EEXIST",17},{"ENODEV",19},{"EINVAL",22},
+        {"ENOSPC",28},{"EROFS",30},{"EPIPE",32},{"ENOTEMPTY",39},{"ECONNRESET",104},
+        {"ETIMEDOUT",110},{"EDQUOT",122},{NULL,0}
+    };
+    for (int i = 0; tab[i].n; i++) if (!strcmp(s, tab[i].n)) return tab[i].v;
+    return (int)parse_num(s);
+}
+static int parse_signal_val(const char *s) {
+    static const struct { const char *n; int v; } tab[] = {
+        {"SIGHUP",1},{"SIGINT",2},{"SIGQUIT",3},{"SIGABRT",6},{"SIGKILL",9},
+        {"SIGUSR1",10},{"SIGSEGV",11},{"SIGUSR2",12},{"SIGPIPE",13},{"SIGTERM",15},{NULL,0}
+    };
+    for (int i = 0; tab[i].n; i++) if (!strcmp(s, tab[i].n)) return tab[i].v;
+    return (int)parse_num(s);
+}
+static int parse_ops_val(const char *v) {
+    char buf[96];
+    snprintf(buf, sizeof buf, "%s", v);
+    long m = 0;
+    char *q = buf;
+    while (q && *q) {
+        char *c = strchr(q, ',');
+        if (c) *c = 0;
+        if (!strcmp(q, "write")) m |= 1;
+        else if (!strcmp(q, "fsync")) m |= 2;
+        else if (!strcmp(q, "open")) m |= 4;
+        else if (!strcmp(q, "read")) m |= 8;
+        else if (*q) m |= strtol(q, NULL, 0);
+        q = c ? c + 1 : NULL;
+    }
+    return (int)(m ? m : 15);
+}
+
+/* Parse detsim seed plan lines (subset supported by the kernel lane). Returns
+ * number of events; prints a warning for genuinely unsupported forms. */
+static int parse_seed_plan(const char *path, struct fev *out) {
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "fault seed %s: %s\n", path, strerror(errno)); return -1; }
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof line, f)) {
+        char *h = strchr(line, '#'); if (h) *h = 0;
+        char *save = NULL;
+        char *op = strtok_r(line, " \t\r\n", &save);
+        if (!op) continue;
+        struct fev e; memset(&e, 0, sizeof e);
+        e.at = 1; e.b = 15; /* default ops=15 */
+        if (!strcmp(op, "clock.jump")) e.kind = FK_CLOCK_JUMP;
+        else if (!strcmp(op, "net.loss")) e.kind = FK_NET_LOSS;
+        else if (!strcmp(op, "net.delay")) e.kind = FK_NET_DELAY;
+        else if (!strcmp(op, "disk.errno")) e.kind = FK_DISK_ERRNO;
+        else if (!strcmp(op, "proc.kill")) e.kind = FK_PROC_KILL;
+        else if (!strcmp(op, "proc.pause")) e.kind = FK_PROC_PAUSE;
+        else { fprintf(stderr, "fault seed: event '%s' not supported in kernel lane, skipped\n", op); continue; }
+        int skip = 0;
+        while (1) {
+            char *kv = strtok_r(NULL, " \t\r\n", &save);
+            if (!kv) break;
+            char *eq = strchr(kv, '=');
+            if (!eq) continue;
+            *eq = 0;
+            const char *k = kv, *v = eq + 1;
+            if (!strcmp(k, "at")) e.at = (u64)parse_num(v);
+            else if (!strcmp(k, "until")) e.until = (u64)parse_num(v);
+            else if (!strcmp(k, "ms")) e.a = (u64)parse_num(v);
+            else if (!strcmp(k, "pct")) { if (e.kind == FK_DISK_ERRNO) e.d = (u64)parse_num(v); else e.a = (u64)parse_num(v); }
+            else if (!strcmp(k, "errno")) e.a = (u64)parse_errno_val(v);
+            else if (!strcmp(k, "ops")) e.b = (u64)parse_ops_val(v);
+            else if (!strcmp(k, "count")) {
+                if (e.kind == FK_PROC_KILL) e.b = (u64)parse_num(v);
+                else e.c = (u64)parse_num(v);
+            }
+            else if (!strcmp(k, "signal")) e.c = (u64)parse_signal_val(v);
+            else if (!strcmp(k, "actor")) e.a = (u64)parse_num(v);
+            else if (!strcmp(k, "path")) {
+                fprintf(stderr, "fault seed: path= filter not supported in kernel lane (event skipped)\n");
+                skip = 1;
+            }
+        }
+        if (skip) continue;
+        if (n >= MAX_FAULTS) { fprintf(stderr, "fault seed: too many events\n"); break; }
+        out[n++] = e;
+    }
+    fclose(f);
+    return n;
+}
+
+struct jfx { int idx, lab; };
+static void fxadd(struct jfx *fx, int *n, int idx, int lab) { fx[*n].idx = idx; fx[*n].lab = lab; (*n)++; }
+static void ldx_b(struct prog *p, int dst, int src, int off) { E(p, I(BPF_LDX|BPF_B|BPF_MEM, dst, src, off, 0)); }
+
+static void emit_roll(struct prog *p, u64 seed) {
+    /* buffer: seed at fp-32, seq at fp-24; result h % 100 in r8 */
+    lddw(p, 8, seed);
+    E(p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 8, -32, 0));
+    ldx_dw(p, 8, 10, -40);
+    E(p, I(BPF_STX|BPF_DW|BPF_MEM, 10, 8, -24, 0));
+    lddw(p, 8, 0xcbf29ce484222325ULL);
+    lddw(p, 9, 0x100000001b3ULL);
+    for (int k = 0; k < 16; k++) {
+        ldx_b(p, 2, 10, -32 + k);
+        E(p, I(BPF_ALU64|BPF_XOR|BPF_X, 8, 2, 0, 0));
+        E(p, I(BPF_ALU64|BPF_MUL|BPF_X, 8, 9, 0, 0));
+    }
+    alu(p, BPF_MOD, 8, 100);
+}
+
+/* ---- clean fault program builders ---- */
+struct fprog { struct prog p; int lab[32]; int fx_i[1024], fx_l[1024], nfx; };
+static void flab(struct fprog *f, int id) { f->lab[id] = f->p.n; }
+static void fbr(struct fprog *f, int code, int dst, int src, int imm, int labid) {
+    int i = E(&f->p, I(code, dst, src, 0, imm));
+    f->fx_i[f->nfx] = i; f->fx_l[f->nfx] = labid; f->nfx++;
+}
+static void fja(struct fprog *f, int labid) { fbr(f, BPF_JMP|BPF_JA, 0, 0, 0, labid); }
+
+enum { L_LOOP=0, L_NEXT, L_LCK, L_LNL, L_LND, L_LDK, L_LPK, L_LPP, L_END,
+       L_SOCK_OK, L_ND_AFT, L_WOK, L_NL_OK, L_NL_44, L_NL_46, L_NL_LSET,
+       L_DK_COK, L_DK_POK, L_DK_B8, L_DK_B1, L_DK_B2, L_DK_B4, L_DK_OPS, L_DK_STDOK,
+       L_PK_COK, L_PK_HAS, L_END_ND, L_OUT, L_COUNT };
+
+#define S_KEY (-4)
+#define S_REGS (-16)
+#define S_COMM (-32)
+#define S_SEQ (-40)
+#define S_I (-48)
+#define S_A0 (-56)
+#define S_A1 (-64)
+#define S_A2 (-72)
+#define S_RET (-88)
+#define S_ACT (-96)
+#define S_DELAY (-104)
+#define S_NR (-112)
+
+static int load_kprobe_prog(struct prog *p, const char *tag);
+static void emit_lookup0(struct prog *p, int fd) {
+    E(p, I(BPF_ST|BPF_W|BPF_MEM, 10, 0, -4, 0));
+    mov_reg(p, 2, 10); alu(p, BPF_ADD, 2, -4);
+    ld_map(p, 1, fd);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+}
+static int build_fault_prog(int mfault, int mseq, int mact, int mctr, u64 seed) {
+    struct fprog f;
+    memset(&f, 0, sizeof f);
+    struct prog *p = &f.p;
+    for (int i = 0; i < 32; i++) f.lab[i] = -1;
+    (void)mact;
+    mov_reg(p, 6, 1);
+    /* comm == "workload" prefix */
+    mov_reg(p, 1, 10); alu(p, BPF_ADD, 1, S_COMM);
+    mov_imm(p, 2, 16);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, 16));
+    ldx_dw(p, 7, 10, S_COMM);
+    lddw(p, 8, 0x64616f6c6b726f77ULL);
+    fbr(&f, BPF_JMP|BPF_JNE|BPF_X, 7, 8, 0, L_OUT);
+    /* seq = ++mseq */
+    emit_lookup0(p, mseq);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, L_OUT);
+    ldx_dw(p, 7, 0, 0);
+    mov_reg(p, 8, 7); alu(p, BPF_ADD, 8, 1);
+    stx_dw(p, 0, 8, 0);
+    stx_dw(p, 10, 8, S_SEQ);
+    /* args */
+    ldx_dw(p, 7, 6, 0);
+    stx_dw(p, 10, 7, S_REGS);
+    mov_reg(p, 1, 10); alu(p, BPF_ADD, 1, S_A0); mov_imm(p, 2, 8);
+    mov_reg(p, 3, 7); alu(p, BPF_ADD, 3, 112);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+    fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 0, 0, 0, L_OUT);
+    mov_reg(p, 1, 10); alu(p, BPF_ADD, 1, S_A1); mov_imm(p, 2, 8);
+    mov_reg(p, 3, 7); alu(p, BPF_ADD, 3, 104);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+    mov_reg(p, 1, 10); alu(p, BPF_ADD, 1, S_A2); mov_imm(p, 2, 8);
+    mov_reg(p, 3, 7); alu(p, BPF_ADD, 3, 96);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+    ldx_dw(p, 7, 6, 8);
+    stx_dw(p, 10, 7, S_NR);
+    E(p, I(BPF_ST|BPF_DW|BPF_MEM, 10, 0, S_ACT, 0));
+    E(p, I(BPF_ST|BPF_DW|BPF_MEM, 10, 0, S_RET, 0));
+    E(p, I(BPF_ST|BPF_DW|BPF_MEM, 10, 0, S_DELAY, 0));
+    E(p, I(BPF_ST|BPF_DW|BPF_MEM, 10, 0, S_I, 0));
+
+    flab(&f, L_LOOP);
+    ldx_dw(p, 7, 10, S_I);
+    fbr(&f, BPF_JMP|BPF_JGE|BPF_K, 7, 0, MAX_FAULTS, L_END);
+    E(p, I(BPF_STX|BPF_W|BPF_MEM, 10, 7, S_KEY, 0));
+    mov_reg(p, 2, 10); alu(p, BPF_ADD, 2, S_KEY);
+    ld_map(p, 1, mfault);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, L_END);
+    mov_reg(p, 7, 0);
+    ldx_dw(p, 8, 7, 0);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_END);
+    ldx_dw(p, 9, 7, 8);
+    ldx_dw(p, 8, 10, S_SEQ);
+    fbr(&f, BPF_JMP|BPF_JGT|BPF_X, 9, 8, 0, L_NEXT);
+    ldx_dw(p, 2, 7, 16);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 2, 0, 0, L_WOK);
+    fbr(&f, BPF_JMP|BPF_JLE|BPF_X, 2, 8, 0, L_NEXT);
+    flab(&f, L_WOK);
+    ldx_dw(p, 8, 7, 0);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 1, L_LCK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 2, L_LNL);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 3, L_LND);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 4, L_LDK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 5, L_LPK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 6, L_LPP);
+    fja(&f, L_NEXT);
+
+    /* clock.jump */
+    flab(&f, L_LCK);
+    ldx_dw(p, 8, 7, 48);
+    fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 8, 0, 0, L_NEXT);
+    mov_imm(p, 8, 1);
+    stx_dw(p, 7, 8, 48);
+    ldx_dw(p, 9, 7, 24);
+    emit_lookup0(p, mctr);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, L_NEXT);
+    ldx_dw(p, 8, 0, 0);
+    alu_x(p, BPF_ADD, 8, 9);
+    stx_dw(p, 0, 8, 0);
+    fja(&f, L_NEXT);
+
+    /* net.delay */
+    flab(&f, L_LND);
+    ldx_dw(p, 8, 10, S_NR);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 44, L_SOCK_OK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 45, L_SOCK_OK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 46, L_SOCK_OK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 47, L_SOCK_OK);
+    fja(&f, L_NEXT);
+    flab(&f, L_SOCK_OK);
+    ldx_dw(p, 8, 7, 48);
+    fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 8, 0, 0, L_ND_AFT);
+    mov_imm(p, 8, 1);
+    stx_dw(p, 7, 8, 48);
+    flab(&f, L_ND_AFT);
+    ldx_dw(p, 9, 7, 24);
+    stx_dw(p, 10, 9, S_DELAY);
+    fja(&f, L_NEXT);
+
+    /* net.loss */
+    flab(&f, L_LNL);
+    ldx_dw(p, 8, 10, S_NR);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 44, L_NL_OK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 45, L_NL_OK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 46, L_NL_OK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 47, L_NL_OK);
+    fja(&f, L_NEXT);
+    flab(&f, L_NL_OK);
+    ldx_dw(p, 8, 7, 24);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_NEXT);
+    emit_roll(p, seed);
+    ldx_dw(p, 9, 7, 24);
+    fbr(&f, BPF_JMP|BPF_JGE|BPF_X, 8, 9, 0, L_NEXT);
+    ldx_dw(p, 8, 10, S_NR);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 44, L_NL_44);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 46, L_NL_46);
+    lddw(p, 8, (u64)-11LL);
+    fja(&f, L_NL_LSET);
+    flab(&f, L_NL_44);
+    ldx_dw(p, 8, 10, S_A2);
+    fja(&f, L_NL_LSET);
+    flab(&f, L_NL_46);
+    mov_imm(p, 8, 0);
+    flab(&f, L_NL_LSET);
+    mov_imm(p, 9, 1); stx_dw(p, 10, 9, S_ACT);
+    stx_dw(p, 10, 8, S_RET);
+    mov_imm(p, 9, 1); stx_dw(p, 7, 9, 48);
+    fja(&f, L_NEXT);
+
+    /* disk.errno */
+    flab(&f, L_LDK);
+    ldx_dw(p, 8, 7, 24);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_NEXT);
+    ldx_dw(p, 9, 7, 40);           /* count */
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, L_DK_COK);
+    ldx_dw(p, 8, 7, 48);           /* fired */
+    fbr(&f, BPF_JMP|BPF_JLE|BPF_X, 9, 8, 0, L_NEXT);
+    flab(&f, L_DK_COK);
+    ldx_dw(p, 8, 7, 56);           /* pct */
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_DK_POK);
+    emit_roll(p, seed);
+    ldx_dw(p, 9, 7, 56);
+    fbr(&f, BPF_JMP|BPF_JGE|BPF_X, 8, 9, 0, L_NEXT);
+    flab(&f, L_DK_POK);
+    ldx_dw(p, 8, 10, S_NR);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_DK_B8);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 17, L_DK_B8);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 1, L_DK_B1);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 18, L_DK_B1);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 74, L_DK_B2);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 75, L_DK_B2);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 277, L_DK_B2);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 2, L_DK_B4);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 257, L_DK_B4);
+    fja(&f, L_NEXT);
+    flab(&f, L_DK_B8); mov_imm(p, 9, 8); fja(&f, L_DK_OPS);
+    flab(&f, L_DK_B1); mov_imm(p, 9, 1); fja(&f, L_DK_OPS);
+    flab(&f, L_DK_B2); mov_imm(p, 9, 2); fja(&f, L_DK_OPS);
+    flab(&f, L_DK_B4); mov_imm(p, 9, 4);
+    flab(&f, L_DK_OPS);
+    ldx_dw(p, 8, 7, 32);           /* ops */
+    alu_x(p, BPF_AND, 8, 9);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 0, L_NEXT);
+    ldx_dw(p, 8, 10, S_NR);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 2, L_DK_STDOK);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 8, 0, 257, L_DK_STDOK);
+    ldx_dw(p, 8, 10, S_A0);
+    fbr(&f, BPF_JMP|BPF_JLE|BPF_K, 8, 0, 2, L_NEXT);
+    flab(&f, L_DK_STDOK);
+    ldx_dw(p, 8, 7, 24);           /* errno */
+    mov_imm(p, 9, 0);
+    alu_x(p, BPF_SUB, 9, 8);
+    mov_imm(p, 8, 1); stx_dw(p, 10, 8, S_ACT);
+    stx_dw(p, 10, 9, S_RET);
+    ldx_dw(p, 8, 7, 48); alu(p, BPF_ADD, 8, 1); stx_dw(p, 7, 8, 48);
+    fja(&f, L_NEXT);
+
+    /* proc.kill */
+    flab(&f, L_LPK);
+    ldx_dw(p, 8, 7, 24);           /* actor */
+    fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 8, 0, 0, L_NEXT);
+    ldx_dw(p, 9, 7, 32);           /* count */
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, L_PK_COK);
+    ldx_dw(p, 8, 7, 48);
+    fbr(&f, BPF_JMP|BPF_JLE|BPF_X, 9, 8, 0, L_NEXT);
+    flab(&f, L_PK_COK);
+    ldx_dw(p, 1, 7, 40);           /* signal */
+    fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 1, 0, 0, L_PK_HAS);
+    mov_imm(p, 1, 9);
+    flab(&f, L_PK_HAS);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, 109 /*send_signal*/));
+    ldx_dw(p, 8, 7, 48); alu(p, BPF_ADD, 8, 1); stx_dw(p, 7, 8, 48);
+    fja(&f, L_NEXT);
+
+    /* proc.pause */
+    flab(&f, L_LPP);
+    ldx_dw(p, 8, 7, 24);
+    fbr(&f, BPF_JMP|BPF_JNE|BPF_K, 8, 0, 0, L_NEXT);
+    ldx_dw(p, 9, 7, 16);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, L_NEXT);
+    emit_lookup0(p, mseq);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, L_NEXT);
+    ldx_dw(p, 9, 7, 16);
+    stx_dw(p, 0, 9, 0);
+    stx_dw(p, 10, 9, S_SEQ);
+    mov_imm(p, 8, 1); stx_dw(p, 7, 8, 48);
+    fja(&f, L_NEXT);
+
+    flab(&f, L_NEXT);
+    ldx_dw(p, 8, 10, S_I);
+    alu(p, BPF_ADD, 8, 1);
+    stx_dw(p, 10, 8, S_I);
+    fja(&f, L_LOOP);
+
+    flab(&f, L_END);
+    ldx_dw(p, 9, 10, S_DELAY);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 9, 0, 0, L_END_ND);
+    emit_lookup0(p, mctr);
+    fbr(&f, BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, L_END_ND);
+    ldx_dw(p, 8, 0, 0);
+    alu_x(p, BPF_ADD, 8, 9);
+    stx_dw(p, 0, 8, 0);
+    flab(&f, L_END_ND);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_get_current_pid_tgid));
+    E(p, I(BPF_STX|BPF_W|BPF_MEM, 10, 0, S_KEY, 0));
+    mov_reg(p, 2, 10); alu(p, BPF_ADD, 2, S_KEY);
+    mov_reg(p, 3, 10); alu(p, BPF_ADD, 3, S_ACT);
+    mov_imm(p, 4, 0);
+    ld_map(p, 1, mact);
+    E(p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_update_elem));
+    flab(&f, L_OUT);
+    mov_imm(p, 0, 0);
+    E(p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+
+    for (int i = 0; i < f.nfx; i++) {
+        int l = f.fx_l[i];
+        if (f.lab[l] < 0) continue;
+        p->ins[f.fx_i[i]].off = (s16)(f.lab[l] - f.fx_i[i] - 1);
+    }
+    return load_rawtp(&f.p, "fault_enter");
+}
+
+static int build_override_prog(int mact) {
+    struct prog p;
+    memset(&p, 0, sizeof p);
+    mov_reg(&p, 6, 1);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_get_current_pid_tgid));
+    E(&p, I(BPF_STX|BPF_W|BPF_MEM, 10, 0, -4, 0));
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+    ld_map(&p, 1, mact);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+    int j0 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 7, 0, 0);
+    int j1 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 0));
+    ldx_dw(&p, 8, 0, 8);
+    mov_reg(&p, 1, 6);
+    mov_reg(&p, 2, 8);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_override_return));
+    int out = p.n;
+    mov_imm(&p, 0, 0);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    p.ins[j0].off = (s16)(out - j0 - 1);
+    p.ins[j1].off = (s16)(out - j1 - 1);
+    return load_kprobe_prog(&p, "fault_override");
+}
+
+static int build_override_fmodret(int mact, const char *fn) {
+    struct prog p;
+    memset(&p, 0, sizeof p);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_get_current_pid_tgid));
+    E(&p, I(BPF_STX|BPF_W|BPF_MEM, 10, 0, -4, 0));
+    mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
+    ld_map(&p, 1, mact);
+    E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
+    int j0 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
+    ldx_dw(&p, 7, 0, 0);
+    int j1 = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 7, 0, 0, 0));
+    ldx_dw(&p, 0, 0, 8);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    int out = p.n;
+    mov_imm(&p, 0, 0);
+    E(&p, I(BPF_JMP|BPF_EXIT, 0, 0, 0, 0));
+    p.ins[j0].off = (s16)(out - j0 - 1);
+    p.ins[j1].off = (s16)(out - j1 - 1);
+    return attach_fmodret(&p, fn, fn);
+}
 static int build_ktime_prog(int mtime) {
     struct prog p;
     memset(&p, 0, sizeof p);
@@ -558,7 +1024,7 @@ static int kprobe_type_id(void) {
 }
 
 static int load_kprobe_prog(struct prog *p, const char *tag) {
-    static char log[65536];
+    static char log[1 << 20];
     memset(log, 0, sizeof log);
     struct attr_prog_load2 a;
     memset(&a, 0, sizeof a);
@@ -707,16 +1173,27 @@ int main(int argc, char **argv) {
     u64 seed = strtoull(argv[1], NULL, 0);
     u64 mask = strtoull(argv[2], NULL, 0);
     int ci = 3;
+    const char *faultfile = NULL;
+    if (ci < argc && strcmp(argv[ci], "--") != 0) { faultfile = argv[ci]; ci++; }
     if (ci < argc && strcmp(argv[ci], "--") == 0) ci++;
     if (ci >= argc) { fprintf(stderr, "no command\n"); return 2; }
 
     printf("EFF_ATTACH seed=%llu mask=%llu\n", (unsigned long long)seed, (unsigned long long)mask);
     fflush(stdout);
 
-    int mc = -1, mr = -1, mctr = -1, mrt = -1, mtime = -1;
-    int links[16]; int nl = 0;
+    struct fev plan[MAX_FAULTS];
+    int nf = 0;
+    if (faultfile) {
+        int r = parse_seed_plan(faultfile, plan);
+        if (r < 0) return 1;
+        nf = r;
+    }
+    if (faultfile) printf("EFF_FAULTS n=%d file=%s\n", nf, faultfile);
 
-    if (eff_need_tick_map(mask)) {
+    int mc = -1, mr = -1, mctr = -1, mrt = -1, mtime = -1;
+    int links[64]; int nl = 0;
+
+    if (eff_need_tick_map(mask) || nf > 0) {
         mctr = map_create(MAP_ARRAY, 4, 8, 1);
         if (mctr < 0) return 1;
         map_update(mctr, 0, seed * 1000000ULL);
@@ -766,6 +1243,35 @@ int main(int argc, char **argv) {
         int k2 = attach_kprobe("__x64_sys_nanosleep", p2, "nanosleep");
         if (k1 < 0 || k2 < 0) return 1;
         links[nl++] = k1; links[nl++] = k2;
+    }
+    if (nf > 0) {
+        int mfault = map_create(MAP_ARRAY, 4, 64, MAX_FAULTS);
+        int mseq = map_create(MAP_ARRAY, 4, 8, 1);
+        int mact = map_create(1 /*HASH*/, 4, 16, 128);
+        if (mfault < 0 || mseq < 0 || mact < 0) return 1;
+        for (int i = 0; i < nf; i++) {
+            u32 k = (u32)i;
+            if (map_update_raw(mfault, &k, &plan[i], 0) != 0) {
+                fprintf(stderr, "mfault update failed: %s\n", strerror(errno));
+                return 1;
+            }
+        }
+        int pf = build_fault_prog(mfault, mseq, mact, mctr, seed);
+        if (pf < 0) return 1;
+        int lf = raw_tp_open("sys_enter", pf);
+        if (lf < 0) { fprintf(stderr, "fault raw_tp_open: %s\n", strerror(errno)); return 1; }
+        static const char *fsys[] = {
+            "__x64_sys_read", "__x64_sys_write", "__x64_sys_pread64", "__x64_sys_pwrite64",
+            "__x64_sys_fsync", "__x64_sys_fdatasync",
+            "__x64_sys_open", "__x64_sys_openat",
+            "__x64_sys_sendto", "__x64_sys_recvfrom", "__x64_sys_sendmsg", "__x64_sys_recvmsg",
+            NULL
+        };
+        for (int i = 0; fsys[i]; i++) {
+            int fd = build_override_fmodret(mact, fsys[i]);
+            if (fd < 0) { fprintf(stderr, "WARN fault fmodret %s not attached (skipped)\n", fsys[i]); continue; }
+            links[nl++] = fd;
+        }
     }
     fflush(stdout);
 
