@@ -104,7 +104,7 @@ two files for this run.
 
    | arm | runs | distinct | result |
    |---|---:|---:|---|
-   | mode 2 (seeded buckets), seed 1 | 100 | 1 (`e26f6da95af64123` post-TMR-1, oh `37788dc3beda20f5`) | PASS |
+   | mode 2 (seeded buckets), seed 1 | 100 | 1 (`e26f6da95af64123` post-TMR-1, oh `37788dc3beda20f5`) | PASS; x86 TMR-1 rerun 5/5 identical (`e26f6da95af64123` / oh `37788dc3beda20f5`) |
    | mode 2, seed 2 / 3 / 4 | 8 each | 1 each | PASS, all differ |
    | mode 0 (plain FIFO) | 8 | 1 (`8c9411e08cd7d5e3`) | PASS |
    | CFS (`scx=0`) | 12 | 5 digests | nondeterministic |
@@ -121,6 +121,17 @@ two files for this run.
 4. Initramfs `init` picks `/workload` or `/workload_mt` from `ds.wl=`, and only
    wraps `scxrun` in `taskset -c 1-3` when a second CPU exists (so `-smp 1` works
    with the new scheduler too).
+
+## x86 MT after TMR-1 (2027-01-01)
+
+Re-ran the x86 A4 KVM MT lane (`bzImage.rng2`, `detsched2` mode 2, `-smp 4`,
+seed 1) with the current shared `workload_mt.c` (portable: arm64 uses
+`times(2)` via `__arm64_sys_times`, x86 uses `time(2)` with `SYS_time 201`).
+5/5 runs: `TRACE n=168 hash=e26f6da95af64123 oh=37788dc3beda20f5
+ord=ADAAAAAACAADBBABAAAADAAAABACADBA m=64 f=32 acc=577 rh=804094be386dd218`
+— identical to the arm64 post-TMR-1 100/100 result. The shared sources are in
+`kernel/a4/src/{detsched2.bpf.c,workload_mt.c}` and
+`kernel/arm64/src/{detsched2.bpf.c,workload_mt.c}`. Raw: `kernel/arm64/results/out2_mt_x86_tmr1.txt`.
 
 ## Full-trace cross-arch parity (same source, x86 + arm64)
 
