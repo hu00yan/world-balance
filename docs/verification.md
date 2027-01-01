@@ -158,3 +158,13 @@ $ ./wb install --into ~/myrepo2 --with-skill --with-ci
   (Syscall body is skipped, so a non-NULL `time_t *` is not written — documented.)
 - `qemu/kvm-deterministic-guest.sh` added as the KVM launch template (includes
   `mitigations=off pti=off nokaslr random.trust_cpu=off clocksource=tsc nowatchdog`).
+
+## FLT-3 fix: net.delay advances the virtual clock (2027-01-01)
+
+- `harness/src/detsim_ptrace.c`: removed the wall `usleep` for `net.delay`; each affected
+  socket call now does `S->virt_ns += ms*1e6` and annotates the syscall line with
+  `FAULT=net_delay advance_ns=<ns>`.
+- `harness/tests/sanity.sh` 3c now asserts virtual advance, no wall sleep (200 ms/call run
+  took 2 ms), and same-seed MATCH. Full harness sanity on egress-a: **17 passed, 0 failed**.
+- `wb run --seedfile <net.delay 10@1>`: rep1/rep2 `MATCH events=21 hash=4d9e869e53a59c2e`,
+  trace shows `9|sendto|... FAULT=net_delay advance_ns=10000000|5`.

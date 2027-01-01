@@ -924,11 +924,14 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                 logged_ret = 1000000LL + (++S->synth_seq);
             }
         }
+        /* FLT-3: net.delay advances the virtual clock deterministically; no wall sleep */
+        if (is_sockio(nr) && ps->net_delay_ms > 0) {
+            unsigned long long dns = (unsigned long long)ps->net_delay_ms * 1000000ULL;
+            S->virt_ns += dns;
+            det_cat(ps->detail, sizeof ps->detail, " FAULT=net_delay advance_ns=%llu", dns);
+        }
         tr_event(&S->tr, S->seq, ps->ord ? ps->ord : ps->pid, nm, ps->detail, logged_ret);
 
-        if (is_sockio(nr) && ps->net_delay_ms > 0) {
-            usleep((useconds_t)ps->net_delay_ms * 1000);
-        }
         if (need_setregs) set_regs(ps->pid, &r);
     }
 }

@@ -37,7 +37,7 @@ different faults, one hash). `effect.*` ops keep their open `value` field.
 | `clock.jump` | `at`, `ms` | jump the virtual clock by `ms` once at/after trace sequence `at` |
 | `disk.errno` | `at`, `errno`, `ops` (mask/names), `count` | inject `errno` on disk syscalls at/after `at`; `ops` picks which (write/pwrite 1, fsync/fdatasync 2, open/openat 4, read/pread 8, default 15); `count` = how many times, 0 = unlimited |
 | `net.loss` | `at`, `pct` | deterministic packet loss percentage on socket calls from `at` |
-| `net.delay` | `at`, `ms` | wall-clock delay per socket call from `at` |
+| `net.delay` | `at`, `ms` | from `at`, each socket call advances the virtual clock by `ms` (deterministic, no wall sleep); trace records `FAULT=net_delay advance_ns=<ns>` |
 | `sched.pick` | `at`, `actor` | serial scheduler: at decision point `at`, run tracee ordinal `actor` (implies follow/serial mode) |
 | `effect.*` | `at`, `value` | in-process (lane A) effect table response; parsed and hashed, ignored by the tracer |
 

@@ -129,9 +129,9 @@ Gate every fault with `--fault-at SEQ` (default 1 = from start). Disk faults nev
 # network loss (deterministic PRNG % seed; sends pretend success, recvs return -EAGAIN)
 ./bin/tracesample --trace /tmp/net.trace --net-loss 100 -- ./bin/target transact /tmp/d.bin 2
 #   -> recvfrom ... FAULT=net_loss|-11, target exit 4
-# network delay (wall sleep in tracer on each socket call)
+# network delay (advances the VIRTUAL clock by ms per socket call, no wall sleep)
 ./bin/tracesample --trace /tmp/delay.trace --net-delay 10 -- ./bin/target transact /tmp/d.bin 2
-#   -> wall ~43 ms for 2 ops (4 socket calls x 10 ms)
+#   -> 4 socket calls each record FAULT=net_delay advance_ns=10000000
 # clock jump (virtual clock jumps once at/after SEQ)
 ./bin/tracesample --trace /tmp/clk.trace --clock-jump 5000@1 -- ./bin/target transact /tmp/d.bin 2
 #   -> 7|clock_gettime|clk=0 ts=1700000005.000000000|0
