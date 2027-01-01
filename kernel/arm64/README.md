@@ -11,8 +11,11 @@ A4 workload (`workload.c`, includes `gettimeofday` since 2027-01-01):
 
 | arm | runs | distinct hashes | result |
 |---|---:|---:|---|
-| full integration, seed=1 (mask 13, scx 1, mode 0, vDSO patch, kernel RNG seed=1) | 100 | **1** (`7b723751aa86c9b5`) | PASS |
-| full integration, seed=2 | 20 | **1** (`8976574a764f24f8`) | seed changes result |
+| full integration, seed=1 (mask 13, scx 1, mode 0, vDSO patch, kernel RNG seed=1, TMR-1) | 100 | **1** (`ccaf76fe843c8580`) | PASS |
+| full integration, seed=2 | 20 | **1** (`7324d7c671fed1c5`) | seed changes result |
+| TTL workload, seed=1 (TMR-1) | 100 | **1** (`TTL ok=1 loops=595 ... hash=162380f3d28e8884`) | PASS |
+| TTL workload, seed=2 | 20 | **1** (`TTL ok=1 loops=595 ... hash=a10eb6fe43382b10`) | seed changes result |
+| TTL, skip WITHOUT advance (mask 21 test knob) | 1 | `TTL ok=0 loops=10000` | advance is load-bearing |
 | eBPF getrandom hook (mask 15, kernel RNG off) | 10 | **1** (`672fb197b9500d34`) | PASS |
 | drop vDSO patch (`Image.novdso`) | 6 | 6 | nondeterministic |
 | drop eBPF clock rewrite (mask 12) | 6 | 6 | nondeterministic |
@@ -54,7 +57,7 @@ gettimeofday consumer `/t_gtod`). arm64 adaptations:
 | virtual clock | raw tracepoint sys_enter+sys_exit, x86 syscall 228, hand-written BPF | raw tracepoint **sys_exit only**, arm64 syscalls 113 (`clock_gettime`, ptr x1) and 169 (`gettimeofday`, ptr from `orig_x0` at +272); syscallno at `pt_regs+280` | rewritten ABI (offsets/numbers); simpler (only sys_exit needed) |
 | kernel RNG | A3 `apply_rng_patch.py` on `drivers/char/random.c` etc. (6.12.99) | **same patch applies unchanged** (arch-independent), `detsim_rng.seed=<n>` cmdline | identical |
 | fmod_ret time | `fmod_ret` on `__x64_sys_time` | same kernel patch + `CONFIG_KPROBES=y` + `CONFIG_FUNCTION_ERROR_INJECTION=y`; fmod_ret on `__arm64_sys_times` (arm64 has no `time` syscall; syscall wrappers are ALLOW_ERROR_INJECTION); user calls `syscall(SYS_times)` | rewritten target syscall, same mechanism |
-| timer effect | fmod_ret on `__x64_sys_clock_nanosleep` / `__x64_sys_nanosleep` return 1 | fmod_ret on `__arm64_sys_clock_nanosleep` / `__arm64_sys_nanosleep` return 1 | identical except symbol names |
+| timer effect (TMR-1) | kprobe + `bpf_override_return(0)` on `__x64_sys_clock_nanosleep`/`__x64_sys_nanosleep`, advances shared virtual clock map (relative: `ceil(ns/1e6)` ticks; absolute: to deadline); `CONFIG_BPF_KPROBE_OVERRIDE=y` | same kprobe + `bpf_override_return(0)` + virtual-clock advance, arm64 kprobe ctx x0 (offset 0) = syscall pt_regs (x86 uses rdi +112); clock_nanosleep flags at regs[1] (+8), rqtp regs[2] (+16), nanosleep rqtp regs[0] (+0); mask bit 16 = skip without advance | same semantics, arch offsets re-derived; hashes identical to x86 (`ccaf76fe843c8580`, TTL `162380f3d28e8884`) |
 | sched_ext FIFO | A2 `detsched.bpf.c` via python/libbpf | same `detsched.bpf.c` compiled for arm64 with clang-18 against kernel-generated `vmlinux.h`; C libbpf loader (`scxrun`) | works on arm64 6.12 (no arch restriction), `-smp 1` only |
 | sched_ext SMP + seeded | ARM2 `detsched2.bpf.c` (handoff, x86 4 vCPU) | `detsched2.bpf.c` + `workload_mt.c`, verified 4 vCPU in this tree | same scheduler, same order hashes as x86 |
 
@@ -80,7 +83,8 @@ make ARCH=arm64 defconfig
   -e DEBUG_INFO -e DEBUG_INFO_BTF -e DEBUG_INFO_DWARF5 -e SCHED_CLASS_EXT \
   -e FTRACE_SYSCALLS -e FUNCTION_TRACER -e DYNAMIC_FTRACE -e FTRACE \
   -e BPF_STREAM_PARSER -e FPU -d DEBUG_INFO_NONE -d RANDOMIZE_BASE \
-  -d DEBUG_INFO_REDUCED -e KPROBES -e FUNCTION_ERROR_INJECTION
+  -d DEBUG_INFO_REDUCED -e KPROBES -e KPROBE_EVENTS -e PERF_EVENTS \
+  -e FUNCTION_ERROR_INJECTION -e BPF_KPROBE_OVERRIDE
 make ARCH=arm64 olddefconfig
 make -j7 ARCH=arm64 Image
 ```

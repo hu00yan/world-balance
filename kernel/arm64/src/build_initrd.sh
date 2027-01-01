@@ -9,7 +9,7 @@ rm -rf initrd && mkdir -p initrd/bin initrd/lib initrd/proc initrd/sys initrd/de
 cp /usr/bin/busybox initrd/bin/busybox
 ln -sf busybox initrd/bin/sh
 cp init initrd/init && chmod +x initrd/init
-cp detsim_eff workload workload_mt scxrun detsched.bpf.o t_clock t_gtod t_time initrd/
+cp detsim_eff workload workload_mt workload_ttl scxrun detsched.bpf.o t_clock t_gtod t_time initrd/
 cp /lib/ld-linux-aarch64.so.1 initrd/lib/
 for l in libc.so.6 libm.so.6 libz.so.1 libbpf.so.1 libelf.so.1 libzstd.so.1; do
   cp /lib/aarch64-linux-gnu/$l initrd/lib/
