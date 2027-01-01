@@ -169,6 +169,14 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Custom oracle invariants: `OracleCustom.lean` models the 16-entry registry,
+report counting and lightweight exact/forbid decisions; proves
+`custom_report_ok`, `custom_report_fail`, `custom_register_cap`,
+`custom_register_add`, `custom_register_full`, `custom_report_member`,
+`custom_run_once`, `light_deterministic`, `light_expect_exit_mismatch`,
+`light_forbid_exit_hit`, `light_empty_passes`,
+`callback_observation_deterministic`.
+
 Fault semantics: `Fault.lean` models half-open windows (`inWindow`), seeded
 percentage rolls (`pctFires`), count lifetimes (`countAllows`), first/last
 active event selection (`firstActive`, `lastActive`) and proves

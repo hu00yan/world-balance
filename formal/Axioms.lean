@@ -11,6 +11,7 @@ import EffectHandle
 import Lockstep
 import NodeModel
 import Fault
+import OracleCustom
 import Cov
 
 #print axioms Detsim.runO_add
@@ -199,3 +200,17 @@ import Cov
 #print axioms DetsimFault.count_fires_once
 #print axioms DetsimFault.countAfter_step
 #print axioms DetsimFault.countAfter_stops
+
+-- custom oracle invariants and lightweight assertions (OracleCustom.lean)
+#print axioms DetsimOracleCustom.custom_report_ok
+#print axioms DetsimOracleCustom.custom_report_fail
+#print axioms DetsimOracleCustom.custom_register_cap
+#print axioms DetsimOracleCustom.custom_register_add
+#print axioms DetsimOracleCustom.custom_register_full
+#print axioms DetsimOracleCustom.custom_report_member
+#print axioms DetsimOracleCustom.custom_run_once
+#print axioms DetsimOracleCustom.light_deterministic
+#print axioms DetsimOracleCustom.light_expect_exit_mismatch
+#print axioms DetsimOracleCustom.light_forbid_exit_hit
+#print axioms DetsimOracleCustom.light_empty_passes
+#print axioms DetsimOracleCustom.callback_observation_deterministic
