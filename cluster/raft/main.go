@@ -48,6 +48,8 @@ func ev(tag string, format string, args ...any) {
 	fmt.Printf("TRACE vt=%d id=%s event=%s %s\n", clockNow(), tag, format, fmt.Sprintf("", args...))
 }
 
+var faultDecision = make(chan bool, 1)
+
 type FSM struct {
 	mu       sync.Mutex
 	store    map[string]string
@@ -221,8 +223,16 @@ func governor(id int) {
 		var c struct {
 			Cmd    string `json:"cmd"`
 			Target int64  `json:"target"`
+			Crash  *bool  `json:"crash"`
 		}
 		if json.Unmarshal([]byte(line), &c) != nil {
+			continue
+		}
+		if c.Cmd == "fault" && c.Crash != nil {
+			select {
+			case faultDecision <- *c.Crash:
+			default:
+			}
 			continue
 		}
 		if c.Cmd == "sync" {
@@ -264,6 +274,7 @@ func main() {
 	if s := cl["fault_k"]; s != "" {
 		faultK, _ = strconv.Atoi(s)
 	}
+	branch := cl["branch"] == "1"
 	port := "9000"
 	if p := cl["port"]; p != "" {
 		port = p
@@ -347,6 +358,13 @@ func main() {
 				if faultK > 0 && !faultPrinted && id == 0 && s2 >= faultK {
 					faultPrinted = true
 					fmt.Printf("FAULT_READY id=%d setCount=%d vt=%d\n", id, s2, clockNow())
+					if branch {
+						crash := <-faultDecision
+						if !crash {
+							fmt.Printf("FAULT_SKIP id=%d\n", id)
+							continue
+						}
+					}
 					_ = r.Shutdown().Error()
 					fmt.Printf("FAULT_SHUTDOWN id=%d\n", id)
 					select {}
