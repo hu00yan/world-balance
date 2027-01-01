@@ -530,6 +530,48 @@ each architecture, per-category `h_order`/`h_clock`/`h_gtod`/`h_rand`/
 
 ---
 
+# Virtual timer queue and independent clock objects (Lean 4, TMR-2 / CLK-1; N-4 remainder)
+
+`TimerQ.lean` models the two N-4 leftovers: the timer surface (`timerfd`/POSIX
+interval timers) and per-object clocks.
+
+**Timer queue** (`TQ { entries : List Entry, clock, nextSeq }`; `Entry { id,
+deadline, seq, interval }`; order `keyLe a b := a.deadline < b.deadline ∨
+(a.deadline = b.deadline ∧ a.seq ≤ b.seq)`):
+
+| theorem | statement (informal) |
+|---|---|
+| `insertE_perm`, `insertE_sorted`, `filter_pairwise` | sorted-insert keeps the queue sorted; filtering a sorted queue stays sorted |
+| `arm_sorted`, `cancel_sorted`, `due_sorted` | every operation preserves the `(deadline, seq)` order |
+| `due_mem` | `e ∈ due ↔ e ∈ entries ∧ e.deadline ≤ clock` |
+| `due_head_min` | the head of the due list is the minimum-due entry under `(deadline, seq)` |
+| `expire_fires_head`, `expire_none_iff` | `expireStep` fires exactly the minimum-due timer, `none` iff nothing is due |
+| `expire_oneshot_removed` | a one-shot timer is removed after firing |
+| `expire_interval_rearms` | a periodic timer re-enters at `deadline + interval` with `seq = nextSeq`, `nextSeq` +1 |
+| `cancel_removes`, `arm_sets`, `arm_unique` | cancel removes every entry with that id; arm inserts the requested deadline and is unique per id |
+| `expiry_order_key` | due list is ordered by `(deadline, insertion)` |
+| `events_deterministic`, `expiry_sequence_unique` | **same state (seed) ⇒ same expiry sequence**: the event list is a pure function of the queue |
+| `tie_break_example`, `tie_break_example_second`, `earlier_deadline_first`, `cancel_example`, `interval_rearm_example`, `interval_next_period` | concrete `decide` traces: equal deadlines in insertion order, earlier deadline first, cancelled timer never fires, periodic re-arm at +interval |
+
+**Independent clock objects** (`ClockObjs { ctr : Nat → Nat }`, one read counter per
+object = per process / per timerfd; `value seed c o = DetsimClock.vclock seed
+(c.ctr o)`): `read_self` (+1 on the read object), `read_other`, `read_does_not_move_other`,
+`read_advances_self`, `two_reads_strict`, `value_valid`, `read_commute_other`,
+`read_commute_counter` (reads of two different objects commute; each reading is
+the already-proved `vclock`).
+
+**C refinement**: `shared/timerq_core.h` is the fixed-capacity C twin (`TQ_MAX = 4`,
+sorted array, arm/cancel/due/step); `formal/cbmc/timerq_refinement.cpp` proves the
+same properties with CBMC — **21 assertions, `VERIFICATION SUCCESSFUL`** (run
+locally with CBMC 6.11.0; wired into `cbmc/run.sh` as `timerq_core.h ... 21 --unwind 12`).
+Note: on macOS the unrelated `inv_refinement.cpp` / `seed_core_refinement.cpp` do
+not parse against the macOS SDK headers with CBMC 6.11; `timer_refinement.cpp`,
+`fault_refinement.cpp` and `timerq_refinement.cpp` do verify there.
+
+**Not proved:** the timer queue is not yet wired into `detsim_ptrace.c`'s global
+`virt_ns` (the C twin is a library with its own CBMC proof, not called by the
+tracer); the timer expiry is not yet an effect point in a recorded trace
+(CLK/TMR replay link); ordering under concurrent real interrupts is not modelled.
 # A4 eBPF effect core: decision logic extracted and refined against `VOp` (N-15 remainder)
 
 Added 2027-01-01. `shared/eff_core.h` extracts the pure decision logic of
@@ -561,10 +603,126 @@ minimal-ceiling property and no-backwards), and the bit-16 no-advance rule;
 `formal/cbmc/eff_selftest.c` is an FTLC-built concrete test over the same
 obligations and runs from `formal/verify.sh` (`eff_selftest: all checks passed`).
 
-**Scope / limitation (honest).** The Lean side (`lake build EffCore`) and the
-FTLC concrete selftest are measured locally. The CBMC binary is not installed on
-this macOS work machine and the Docker image pull failed, so the 22 CBMC
-assertions are written and registered but were **not** machine-checked in this
-run; `formal/verify.sh` reports the existing `[cbmc] NOT MEASURED` line. The
-claim is limited to the extracted pure decision logic: the BPF bytecode bodies
-themselves and the `kernel/a4` loader's raw `bpf()` calls are not refined.
+**Measured.** `lake build EffCore`, the FTLC concrete selftest, and CBMC all pass
+locally: `cbmc --cpp11 --unwind 8 --function main formal/cbmc/eff_refinement.cpp`
+reports `VERIFICATION SUCCESSFUL` with 22/22 `main.assertion.*: SUCCESS`
+(`bash formal/verify.sh` runs the registered proof). The claim is limited to
+the extracted pure decision logic: the BPF bytecode bodies themselves and the
+`kernel/a4` loader's raw `bpf()` calls are not refined.
+
+---
+
+# arm64 vDSO dispatch, 4096-byte cap, kernel RNG patch body (Lean 4, N-7 / RNG-1)
+
+`VdsoRng.lean` makes the three N-7 residuals explicit on top of `RngTask.lean`:
+
+**1. arm64 vDSO `vgetrandom` dispatch** (`arch/arm64/kernel/vdso/vgetrandom.c`,
+`apply_arm64_vdso_patch.py`). `vdispatch hasFpsimd opaqueAllOnes noArgs`:
+`ARM64_HAS_FPSIMD` → `cvdso` (opaque vDSO state, bypasses the seeded syscall
+table); else the `opaque_len == ~0UL && !buffer && !len && !flags` probe → `-ENOSYS`;
+else `syscall`. `vdispatchPatched` always `syscall`.
+
+| theorem | statement (informal) |
+|---|---|
+| `patched_always_syscall` | the patched dispatcher always takes the syscall path |
+| `unpatched_cap_takes_cvdso`, `unpatched_cap_takes_cvdso_any` | with the FP/SIMD cap the unpatched vDSO takes the opaque generator (the N-7 bypass witness) |
+| `unpatched_no_cap_syscall`, `unpatched_enosys_guard` | without the cap: syscall, or `-ENOSYS` on the probe |
+| `patched_arm64_eq_x86`, `patched_length` | **patched arm64 = x86 fill** (same seeded bytes, exact length) |
+| `unpatched_returns_opaque` | unpatched-with-cap returns the opaque bytes whatever the seed |
+| `opaque_zero_differs_from_seeded` | concrete witness (`decide`): zero opaque block ≠ seeded x86 stream for task (seed 7, pid 1, tgid 1) |
+| `enosys_delivers_nothing` | the `-ENOSYS` probe returns no bytes |
+| `x86Fill_state`, `n7_arm64_patched_replays` | same `(key, ctr)` ⇒ identical patched-arm64 bytes (replay / seed sensitivity) |
+
+**2. eBPFOS getrandom cap** `rngCap = 4096`: `ebpfosGetrandom s len` serves
+`len ≤ 4096` from the seeded stream and returns `-EINVAL` above.
+
+`cap_is_4096`, `cap_exact_4096`, `cap_below_ok_len`, `cap_above_einval`,
+`cap_boundary_refuses_4097`, `cap_replay`, `cap_divergence` (above the cap the
+unbounded fill would still produce `len` bytes — the cap is the one bounded
+exception to `RandContract.length`).
+
+**3. Kernel RNG patch body** (`detsim_rng_next64`, `detsim_rng_fill`,
+`detsim_rng_on()` gate, `get_random_u64` fast path):
+`kernel_next64_matches_body`, `kernel_next64_ctr`, `kernel_fill_length`,
+`kernel_fill_ctr_strict`, `kernel_fill_first_chunk`, `gate_active_uses_seeded`,
+`gate_inactive_ignores_seed`, `gate_inactive_nondeterministic`,
+`u64_matches_next64`, `u32_deterministic`, `u32_advances_ctr`.
+
+**Not covered here:** the kernel patch body is not refined by CBMC (there is no
+shared C twin of `detsim_rng_fill`); the arm64 vDSO path is a model witness, not
+a trace differential (the arm64 differential probe is a separate N-7 item); the
+4096 cap is modelled on the eBPFOS component, not wired to a live run.
+
+# Oracle callback bodies and the observation differential (Lean 4, N-11 / ORC-1..3)
+
+`OracleCallbacks.lean` models the callback *bodies* of `oracle/src/inv.cpp` on
+top of the `OracleCore.lean` predicates (the C predicates themselves are the
+CBMC-proved image of `inv_core.hpp`, `formal/cbmc/inv_refinement.cpp`, and
+`OracleCore.lean` links them to `Oracle.lean`):
+
+- `inv_op_begin` → `opBegin sig size` captures the `Snap` (before picture).
+- `inv_op_end` → `opEnd snap sigAfter sizeAfter rc compact recover` returns
+  `(atomicity fires, monotonicity fires)`; atomicity is evaluated only when
+  `rc < 0` (the same gate as `checks[INV_ATOMICITY]++`), monotonicity always
+  with the compact/recover flags.
+- `inv_fsync_done` → `fsyncDone rc disk mem`: fires iff `rc ≥ 0`, the durable
+  source is readable (`disk ≠ 0xdeadbeef`) and `disk ≠ mem`.
+- `inv_recover_done` → `recoverDone rc disk mem` (same shape) and
+  `idempotenceDone s1 s2 r2 avail`: with a successful second recovery the
+  signature must be unchanged; with a failed second recovery the durable source
+  readability decides.
+
+| theorem | statement (informal) |
+|---|---|
+| `opBegin_deterministic`, `opEnd_deterministic`, `fsyncDone_deterministic`, `recoverDone_deterministic`, `idempotenceDone_deterministic` | **determinism**: the same input yields the same judgement (definitional `rfl`) |
+| `opEnd_obs_only`, `fsyncDone_obs_only`, `recoverDone_obs_only`, `idempotenceDone_obs_only` | **observation differential**: equal observation tuples ⇒ equal decision (the verdict depends on the observations alone, not on workload state) |
+| `opEnd_atomicity_eq`, `opEnd_monotonicity_eq`, `fsyncDone_eq`, `recoverDone_eq`, `idempotenceDone_eq` | each body's verdict equals the `OracleCore`/`inv_core.hpp` predicate on the same observations (`cFireAtomicity`/`cFireDurability`/`cFireRecovery`/`cFireMonotonicity`/`cFireIdempotence`) |
+| `unreadable_never_fires`, `fsync_rc_neg_never_fires`, `recover_rc_neg_never_fires` | `INV_UNREADABLE` (0xdeadbeef) and `rc < 0` never fire durability/recovery |
+| `monotonicity_flag_exempt`, `monotonicity_shrink_fires` | compact/recover flags exempt a shrink; a shrink with no flag and `rc ≥ 0` fires monotonicity |
+| `atomicity_failed_op_fires` | a failed op that changed the signature fires atomicity |
+| `idempotence_second_ok`, `idempotence_unreadable_after_failure` | idempotence after a successful/failed second recovery |
+| `vector_check`, `vector_check_sound` | 5 generated observations (`vClean`, `vAtomicity`, `vShrink`, `vCompact`, `vShrinkFailed`) decide to the expected verdicts, by `decide` |
+
+**Not covered here:** the observation *producer* (what `sig`, `durable_sig`,
+`size` and `recover` return for a concrete workload, on disk and under fault)
+is not part of this file; the vectors are generated observations, not replayed
+traces from a live run.
+
+# Oracle observation producer: seed events → observations → verdicts (Lean 4, N-11 / ORC-4)
+
+`OracleProducer.lean` closes the ORC loop: it produces the observation tuple
+that `OracleCallbacks.lean` judges from a seed file and the fault-event
+semantics of `Fault.lean`.
+
+- **Model workload** (`kvd2i`-shaped): 16-key table, in-memory journal, durable
+  journal copy; `put`/`del` append records, `fsync` makes the journal durable,
+  `compact` shrinks with the compact flag, `recover` replays the durable journal
+  with the `inv_recover_done` second recovery (idempotence observation).
+  `stateSig`/`replay` mirror `state_sig`/`sig_from_journal` in `UInt32`.
+- **Fault**: `diskFaultAt plan seq` = first active `disk.errno` event from
+  `Fault.diskChoice` gated by the seeded `Fault.pctFires` roll.
+- **Spec**: `SeedSpec { seed, cfg, ops, events }`; `obsOfSpec buggy sp : List
+  Step`, `verdictsOfSpec buggy sp = (obsOfSpec …).map judge`, where `judge`
+  applies `opBegin`/`opEnd`/`fsyncDone`/`recoverDone`/`idempotenceDone`.
+
+| theorem | statement (informal) |
+|---|---|
+| `step_deterministic`, `diskFaultAt_deterministic`, `obsOf_deterministic` | the producer is a pure function (`rfl`) |
+| `same_seed_same_observations`, `same_seed_same_verdicts`, `same_seed_fields` | **same seed ⇒ same observation sequence and same verdicts** |
+| `diskFaultAt_filter` (+ `find?_filter_of_imp`) | only `disk.errno` events reach the producer; net.loss / net.delay / other kinds do not |
+| `judge_obs_only`, `verdict_from_observation` | the verdict is computed by `OracleCallbacks` from the observations alone |
+| `clean_run_clean` (`decide`) | clean seed (put, fsync, del, recover, no events) → no verdict fires |
+| `buggy_put_fault_atomicity`, `good_put_fault_no_atomicity` (`decide`) | a `disk.errno` write fault at seq 0 fires atomicity on the buggy workload (table written before journal) and not on the corrected one |
+| `fault_outside_window_inert`, `net_loss_irrelevant` (`decide`) | an out-of-window fault and net.loss events do not change the observations |
+| `observations_seed_sensitive` (`decide`) | different op bytes give different observation sequences |
+| `compact_shrink_exempt`, `produced_shrink_flagged` (`decide`) | a produced shrink is always flagged (compact/recover) and does not fire monotonicity |
+| `recover_observation_idempotent` (`decide`) | recover step produces `s1 = s2`, `r2 = 0` |
+| `pct_roll_seed_dependent` (`decide`) | the pct roll depends on the seed |
+
+**Not covered:** the workload is a Lean model of `kvd2i.cpp`, not the compiled
+binary; the event `ops` mask, `path` glob and `count` counter are not applied
+(the fault is a per-`seq` disk kill selected by kind and window); the config
+byte "fsync every put" and the capacity-triggered `'C'` compaction branch are
+not modelled; durability/recovery/idempotence violations are not exercised on
+the good workload (they are not produced by this model), so their firing is
+covered only at the `OracleCallbacks` vector level.

@@ -3,6 +3,8 @@ import Seed
 import SeedCore
 import Oracle
 import OracleCore
+import OracleCallbacks
+import OracleProducer
 import Clock
 import Rand
 import Sched
@@ -21,6 +23,8 @@ import OracleCustom
 import RngTask
 import Snapshot
 import Cov
+import TimerQ
+import VdsoRng
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -355,6 +359,38 @@ import Cov
 #print axioms DetsimArchParity.clock_values_seed1
 #print axioms DetsimArchParity.gtod_value_seed1
 
+-- virtual timer queue + independent clock objects (TimerQ.lean, TMR-2 / N-4)
+#print axioms DetsimTimer.insertE_perm
+#print axioms DetsimTimer.insertE_sorted
+#print axioms DetsimTimer.filter_pairwise
+#print axioms DetsimTimer.arm_sorted
+#print axioms DetsimTimer.cancel_sorted
+#print axioms DetsimTimer.due_sorted
+#print axioms DetsimTimer.due_mem
+#print axioms DetsimTimer.due_head_min
+#print axioms DetsimTimer.expire_fires_head
+#print axioms DetsimTimer.expire_none_iff
+#print axioms DetsimTimer.expire_oneshot_removed
+#print axioms DetsimTimer.expire_interval_rearms
+#print axioms DetsimTimer.cancel_removes
+#print axioms DetsimTimer.arm_sets
+#print axioms DetsimTimer.arm_unique
+#print axioms DetsimTimer.events_deterministic
+#print axioms DetsimTimer.expiry_sequence_unique
+#print axioms DetsimTimer.tie_break_example
+#print axioms DetsimTimer.tie_break_example_second
+#print axioms DetsimTimer.earlier_deadline_first
+#print axioms DetsimTimer.cancel_example
+#print axioms DetsimTimer.interval_rearm_example
+#print axioms DetsimTimer.interval_next_period
+#print axioms DetsimTimer.read_self
+#print axioms DetsimTimer.read_other
+#print axioms DetsimTimer.read_does_not_move_other
+#print axioms DetsimTimer.read_advances_self
+#print axioms DetsimTimer.two_reads_strict
+#print axioms DetsimTimer.value_valid
+#print axioms DetsimTimer.read_commute_other
+#print axioms DetsimTimer.read_commute_counter
 -- eBPFOS scheduler component contract + shared SchedContract (N-12)
 #print axioms DetsimSched.runFIFO_sched_contract
 #print axioms DetsimSchedBucket.bucketRun_sched_contract
@@ -380,3 +416,80 @@ import Cov
 #print axioms DetsimEffCore.eff_sleep_skip_no_advance
 #print axioms DetsimEffCore.eff_sleep_rel_eq_vop
 #print axioms DetsimEffCore.eff_sleep_abs_eq_vop
+
+-- arm64 vDSO dispatch, 4096 cap, kernel RNG patch body (VdsoRng.lean, N-7)
+#print axioms DetsimVdsoRng.patched_always_syscall
+#print axioms DetsimVdsoRng.unpatched_cap_takes_cvdso
+#print axioms DetsimVdsoRng.unpatched_no_cap_syscall
+#print axioms DetsimVdsoRng.unpatched_enosys_guard
+#print axioms DetsimVdsoRng.patched_arm64_eq_x86
+#print axioms DetsimVdsoRng.patched_length
+#print axioms DetsimVdsoRng.unpatched_returns_opaque
+#print axioms DetsimVdsoRng.opaque_zero_differs_from_seeded
+#print axioms DetsimVdsoRng.enosys_delivers_nothing
+#print axioms DetsimVdsoRng.cap_is_4096
+#print axioms DetsimVdsoRng.cap_exact_4096
+#print axioms DetsimVdsoRng.cap_above_einval
+#print axioms DetsimVdsoRng.cap_boundary_refuses_4097
+#print axioms DetsimVdsoRng.cap_below_ok_len
+#print axioms DetsimVdsoRng.cap_replay
+#print axioms DetsimVdsoRng.cap_divergence
+#print axioms DetsimVdsoRng.kernel_next64_matches_body
+#print axioms DetsimVdsoRng.kernel_next64_ctr
+#print axioms DetsimVdsoRng.kernel_fill_length
+#print axioms DetsimVdsoRng.kernel_fill_ctr_strict
+#print axioms DetsimVdsoRng.kernel_fill_first_chunk
+#print axioms DetsimVdsoRng.gate_active_uses_seeded
+#print axioms DetsimVdsoRng.gate_inactive_ignores_seed
+#print axioms DetsimVdsoRng.gate_inactive_nondeterministic
+#print axioms DetsimVdsoRng.u64_matches_next64
+#print axioms DetsimVdsoRng.u32_advances_ctr
+#print axioms DetsimVdsoRng.x86Fill_state
+#print axioms DetsimVdsoRng.n7_arm64_patched_replays
+
+-- oracle callback bodies and observation differential (OracleCallbacks.lean, N-11)
+#print axioms DetsimOracleCallbacks.opBegin_deterministic
+#print axioms DetsimOracleCallbacks.opEnd_deterministic
+#print axioms DetsimOracleCallbacks.fsyncDone_deterministic
+#print axioms DetsimOracleCallbacks.recoverDone_deterministic
+#print axioms DetsimOracleCallbacks.idempotenceDone_deterministic
+#print axioms DetsimOracleCallbacks.opEnd_obs_only
+#print axioms DetsimOracleCallbacks.fsyncDone_obs_only
+#print axioms DetsimOracleCallbacks.recoverDone_obs_only
+#print axioms DetsimOracleCallbacks.idempotenceDone_obs_only
+#print axioms DetsimOracleCallbacks.opEnd_atomicity_eq
+#print axioms DetsimOracleCallbacks.opEnd_monotonicity_eq
+#print axioms DetsimOracleCallbacks.fsyncDone_eq
+#print axioms DetsimOracleCallbacks.recoverDone_eq
+#print axioms DetsimOracleCallbacks.idempotenceDone_eq
+#print axioms DetsimOracleCallbacks.unreadable_never_fires
+#print axioms DetsimOracleCallbacks.fsync_rc_neg_never_fires
+#print axioms DetsimOracleCallbacks.recover_rc_neg_never_fires
+#print axioms DetsimOracleCallbacks.monotonicity_flag_exempt
+#print axioms DetsimOracleCallbacks.monotonicity_shrink_fires
+#print axioms DetsimOracleCallbacks.atomicity_failed_op_fires
+#print axioms DetsimOracleCallbacks.idempotence_second_ok
+#print axioms DetsimOracleCallbacks.idempotence_unreadable_after_failure
+#print axioms DetsimOracleCallbacks.vector_check
+#print axioms DetsimOracleCallbacks.vector_check_sound
+
+-- oracle observation producer: seed events -> observations -> verdicts (OracleProducer.lean, ORC-4)
+#print axioms DetsimOracleProducer.step_deterministic
+#print axioms DetsimOracleProducer.diskFaultAt_deterministic
+#print axioms DetsimOracleProducer.obsOf_deterministic
+#print axioms DetsimOracleProducer.same_seed_same_observations
+#print axioms DetsimOracleProducer.same_seed_same_verdicts
+#print axioms DetsimOracleProducer.same_seed_fields
+#print axioms DetsimOracleProducer.diskFaultAt_filter
+#print axioms DetsimOracleProducer.judge_obs_only
+#print axioms DetsimOracleProducer.verdict_from_observation
+#print axioms DetsimOracleProducer.clean_run_clean
+#print axioms DetsimOracleProducer.buggy_put_fault_atomicity
+#print axioms DetsimOracleProducer.good_put_fault_no_atomicity
+#print axioms DetsimOracleProducer.fault_outside_window_inert
+#print axioms DetsimOracleProducer.net_loss_irrelevant
+#print axioms DetsimOracleProducer.observations_seed_sensitive
+#print axioms DetsimOracleProducer.compact_shrink_exempt
+#print axioms DetsimOracleProducer.produced_shrink_flagged
+#print axioms DetsimOracleProducer.recover_observation_idempotent
+#print axioms DetsimOracleProducer.pct_roll_seed_dependent
