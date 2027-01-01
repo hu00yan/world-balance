@@ -100,13 +100,16 @@ Hooks (all FTLC/hand-written BPF, no clang/libbpf):
 Verification (`src/workload_faults.c`, `results/out3_faults.txt`, 3 boots/arm):
 | arm | hash (same all runs) | observable |
 |---|---|---|
-| no fault (`-`) | `1ff080d307db2d5c` | unchanged baseline (also equals running without `ds.fault`) |
-| `clock.jump at=1 ms=5000` | `0ed263fcd7f4bd5e` | t0 shifted `1700001000 -> 1700001005` |
-| `disk.errno at=1 errno=EIO ops=15 count=0` | `f79b4dd74467f35d` | `open=-1` (EIO), no fd side effect |
-| `net.loss at=1 pct=100` | `3b022c10b087886b` | sendto returns len 5 (dropped), recvfrom -1 (EAGAIN) |
-| `proc.pause at=2 actor=0 until=6` | `1ff080d307db2d5c` | completes, seq gap applied |
-| `all.seed` (jump+disk+loss+pause) | `b290ffd70b49b128` | t0 +5 s, open=-1, recv=-1 |
+| no fault (`-`) | `79ea808ed2624e03` | unchanged baseline (also equals running without `ds.fault`) |
+| `clock.jump at=1 ms=5000` | `2bbdc94df3bbb079` | t0 shifted `1700001000 -> 1700001005` |
+| `disk.errno at=1 errno=EIO ops=15 count=0` | `1a87f8e9233be092` | `open=-1` (EIO), no fd side effect |
+| `net.loss at=1 pct=100` | `dd67ba34c4fed3dc` | sendto returns len 5 (dropped), recvfrom -1 (EAGAIN) |
+| `proc.pause at=2 actor=0 until=6` | `79ea808ed2624e03` | completes, seq gap applied |
+| `all.seed` (jump+disk+loss+pause) | `8b7188ca203f3a57` | t0 +5 s, open=-1, recv=-1 |
 | `proc.kill at=2 actor=0 count=1 signal=SIGKILL` | status 9 (SIGKILL) | workload killed at seq 2 |
+
+
+These fault-arm hashes are from the current egress-a toolchain/kernel build; rebuilds can change them. The no-fault baseline hashes `ccaf76fe843c8580` and TTL `162380f3d28e8884` stay pinned separately.
 
 `fault_core.h` differential: pct sweep with `net.loss at=1 pct=<5..90>` on
 seed=1/seed=2 flips loss-on-recv at pct 10 (seed 1) and pct 50 (seed 2), matching
