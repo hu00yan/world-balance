@@ -236,3 +236,72 @@ Mapping to source: `kernel/a4/src/detsim_eff.c` (clock/time hook),
 `kernel/a3/src/apply_rng_patch.py` (SplitMix64 per-task stream),
 `kernel/a2/src/detsched.bpf.c` + `kernel/laneA/src/fifo.bpf.c` (FIFO). Full
 contract tables and gaps: [`docs/interface-contracts.md`](../docs/interface-contracts.md).
+
+---
+
+# Coverage-guided exploration vs blind exploration (Lean 4, COV-1..4 / N-10)
+
+`Cov.lean` models the `wb covloop` loop (`src/wb/cmd_covloop.cpp`): a finite
+deterministic mutation graph over seeds (`child : Seed -> List Seed`), a coverage
+function (`cov : Seed -> List Behav`), a state `{corpus, seen}` and the frontier
+`Behav \ seen`.
+
+| object | formal model |
+|---|---|
+| probe | `probe w c = w.cov c` — a function of the seed only (no corpus, no history) |
+| guided probe gate | `tryAccept w c st`: candidate joins the corpus iff `novelB w st.seen c` |
+| one sweep (guided budget unit) | `sweep w st`: probe every child of every corpus seed |
+| guided loop | `sweeps w d st` = `d` sweeps; `probeCount` counts the individual probes |
+| blind loop | `blindSeen w probe k`: `cov init` plus `cov` of `k` draws from `child init` |
+| depth | `Reach w d s` (d mutations from `init`), `Corpo w d s` = reachable within `d` |
+
+## Proved
+
+| theorem | statement (informal) |
+|---|---|
+| `blind_confined` | whatever probe stream blind uses (all draws from `child init`), every behaviour it ever sees lies in `blindCover w = cov init ++ (child init).flatMap cov` |
+| `blind_never_reaches` | **a target outside `blindCover` is not reached by blind at any budget `k`** (it needs an unbounded budget) |
+| `Reach_corpus` | after `d` sweeps every corpus seed is reachable from `init` in ≤ `d` mutations |
+| `seen_corpus_bound` | after `d` sweeps every seen behaviour is covered by a seed reachable in ≤ `d+1` mutations |
+| `unique_novel_visible` | a behaviour covered by exactly one seed `c`: after `j` sweeps either `c` is in the corpus or its behaviour is still unseen (invariant behind acceptance) |
+| `step_enters_corpus` | that seed enters the corpus on the sweep where it first appears as a child of the corpus |
+| `guided_chain_reaches` | **separation (guided side)**: a chain `ch 0 = init`, `ch (i+1) ∈ child (ch i)` with, for each step `i ≥ 1`, a witness behaviour `bh i ∈ cov (ch i)` covered by no other seed, is in the corpus after `d` sweeps |
+| `guided_reaches_target` | the chain target `bh d` is in `seen` after `d` sweeps |
+| `guided_probe_budget` | `d+1` sweeps cost exactly `|children (sweeps d)| + probeCount d` probes |
+| `witness_*` | a concrete depth-2 world: guided sees `103` in 5 probes (2+3), `103 ∉ blindCover`, so blind never sees it at any budget (**the separation is not vacuous**) |
+| `cov_probe_deterministic` | **COV-1**: `probe w c = w.cov c` — the outcome does not depend on corpus or feedback |
+| `accept_feedback_pure` | **COV-1**: same `seen` ⇒ same accept decision and same updated `seen`, independent of the corpus |
+| `seen_from_probes` | `(sweep w st).seen = st.seen ++ (children st).flatMap cov` — the bookkeeping is a fold over probe outcomes only |
+| `emp_guided_terminal_wins` | measured data (§7): `covbh` 38 > blind 33 coverage ids in all 5 reps |
+| `emp_blind_leads_shallow` | honest caveat: at iteration 10 blind is ahead (29.4 vs 26.4) |
+| `emp_blind_leads_at_100` | blind still ahead at 100 (33.0 vs 32.2) |
+| `emp_guided_not_below_late` | from iteration 200 onward guided ≥ blind at every recorded mark |
+| `emp_guided_terminal_traj` | at 2000 iterations guided 37.0 vs blind 33.0 |
+| `emp_behaviours_more` | distinct behaviours: `covbh` 12+11+14+13+15 = 65 vs blind 5×2.0 (≥ 6×) |
+
+`diff_cov_table.py` re-parses `covloop/README.md` §6–7 and fails if the literals in
+`Cov.lean` drift from the recorded measurements.
+
+## What is *not* proved (honest scope)
+
+- **Blind's "≥ B probes" is qualitative, not a numeric lower bound.** The theorem
+  says: for a target outside `blindCover`, blind needs *every* budget (never
+  reaches). There is no probabilistic bound of the form "blind hits with
+  probability ≤ …" — that would need a measure over the rng stream and is not
+  formalised.
+- **"Guided reaches within k steps" is a sweep bound, not a random-draw bound.**
+  The guided loop is modelled in sweep normal form (each sweep probes every child
+  of the current corpus). The real loop draws one random corpus seed and one
+  random mutation per probe, so the theorem applies only under the explicit
+  hypothesis that the probe stream is fair/exhaustive. Empirical sampling noise is
+  not modelled.
+- **The chain hypotheses are strong and explicit**: every step must carry a
+  witness behaviour covered by *no other seed*. A target whose depth-`d` path
+  shares behaviours with shallower seeds is not covered by the theorem (and the
+  measured shallow-depth advantage of blind is exactly that case).
+- **Finiteness / termination** of the loop (frontier shrinking to a fixed point)
+  is not proved; `sweep_*_mono` only gives monotonicity of corpus and seen.
+- The model is the mutation graph abstraction: it does not model the actual
+  mutation operator, the seed serialisation, or the rng draws of
+  `src/wb/cmd_covloop.cpp`; those are covered by the existing COV-1..4 code and
+  tests, not by this model.

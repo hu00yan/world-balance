@@ -11,6 +11,7 @@ import EffectHandle
 import Lockstep
 import NodeModel
 import Fault
+import Cov
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -165,3 +166,27 @@ import Fault
 #print axioms DetsimFault.countAllows_mono
 #print axioms DetsimFault.firstActive_is_active
 #print axioms DetsimFault.fault_decisions_deterministic
+
+-- coverage-guided exploration vs blind (Cov.lean, COV-1..4 / N-10)
+#print axioms DetsimCov.blind_confined
+#print axioms DetsimCov.blind_never_reaches
+#print axioms DetsimCov.Reach_corpus
+#print axioms DetsimCov.seen_corpus_bound
+#print axioms DetsimCov.unique_novel_visible
+#print axioms DetsimCov.step_enters_corpus
+#print axioms DetsimCov.guided_chain_reaches
+#print axioms DetsimCov.guided_reaches_target
+#print axioms DetsimCov.cov_probe_deterministic
+#print axioms DetsimCov.accept_feedback_pure
+#print axioms DetsimCov.seen_from_probes
+#print axioms DetsimCov.witness_blind_cannot
+#print axioms DetsimCov.witness_guided_reaches
+#print axioms DetsimCov.witness_blind_needs_any_budget
+#print axioms DetsimCov.witness_separation
+#print axioms DetsimCov.witness_budget
+#print axioms DetsimCov.emp_guided_terminal_wins
+#print axioms DetsimCov.emp_blind_leads_shallow
+#print axioms DetsimCov.emp_blind_leads_at_100
+#print axioms DetsimCov.emp_guided_not_below_late
+#print axioms DetsimCov.emp_guided_terminal_traj
+#print axioms DetsimCov.emp_behaviours_more
