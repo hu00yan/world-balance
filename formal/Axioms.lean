@@ -10,6 +10,7 @@ import Ebpfos
 import EffectHandle
 import Lockstep
 import NodeModel
+import Fault
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -153,3 +154,14 @@ import NodeModel
 #print axioms DetsimLockstep.node_vector_timer_wire
 #print axioms DetsimLockstep.node_vector_msg_state
 #print axioms DetsimLockstep.node_vector_msg_wire
+
+-- fault event semantics (Fault.lean)
+#print axioms DetsimFault.inWindow_iff
+#print axioms DetsimFault.inWindow_excludes_closed
+#print axioms DetsimFault.pctFires_zero
+#print axioms DetsimFault.pctFires_100
+#print axioms DetsimFault.countAllows_unlimited
+#print axioms DetsimFault.countAllows_exhausted
+#print axioms DetsimFault.countAllows_mono
+#print axioms DetsimFault.firstActive_is_active
+#print axioms DetsimFault.fault_decisions_deterministic
