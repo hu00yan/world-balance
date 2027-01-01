@@ -1,0 +1,39 @@
+arm64 (OrbStack Ubuntu aarch64, ftlc-a64-linux 0.5.9) v1.1 feature audit — 2027-01-01
+
+$ wb seed show seed/examples/v11.seed
+seed=1
+net.loss at=1 pct=25 until=30
+proc.pause at=3 actor=0 until=9
+disk.errno at=10 count=0 errno=5 ops=3 path=/var/run/data/test pct=50 until=40
+clock.jump at=12 ms=9900000 until=20
+proc.kill at=25 actor=0 count=1 signal=9
+$ wb seed hash seed/examples/v11.seed
+241e3193ba64bec4
+$ wb seed check seed/examples/v11.seed
+OK   seed/examples/v11.seed  hash=241e3193ba64bec4 events=5
+
+$ wb multi --arm sim --nodes 2 --seed 1 --end-ms 2000
+SIM seed=1 nodes=2 end_ns=2000000000 steps=8876 sent=6548 delivered=5228 dropped=1319 wall_ms=32.692
+NODE_HASH arm=sim node=0 events=16933 fnv1a=2810bab018689fd7
+NODE_HASH arm=sim node=1 events=16979 fnv1a=f81db6aaf030fe58
+
+$ wb multi --arm socket --nodes 2 --seed 1 --end-ms 2000
+COORD seed=1 nodes=2 end_ns=2000000000 steps=8876 sent=6548 delivered=5228 dropped=1319 wall_ms=534.946
+NODE_HASH arm=lockstep node=0 events=16933 fnv1a=2810bab018689fd7
+NODE_HASH arm=lockstep node=1 events=16979 fnv1a=f81db6aaf030fe58
+# sim == socket lockstep (same per-node hashes, same steps/sent/delivered/dropped)
+
+$ wb multi --arm verify --nodes 2 --seed 1 --end-ms 2000
+FAIL: needs x86_64 QEMU (/opt/homebrew/bin/qemu-system-x86_64) + amd64 vmlinuz-virt (x86-only arm)
+
+$ make FTLC=~/arm/ftlc-a64-linux oracle && oracle/bin/logq seeds/lq.seed
+INVSTAT checks atomicity=0 durability=2 recovery_consistency=3 monotonicity=11 idempotence=3 fires atomicity=0 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+$ oracle/bin/kvd2i_m1 seeds/ops.seed
+INVARIANT durability op=fsync type=3 disk=c1b82605 mem=7e955ba8
+INVSTAT ... fires atomicity=0 durability=1 recovery_consistency=0 monotonicity=0 idempotence=0
+$ oracle/bin/kvd2i_m0 seeds/ops.seed
+INVSTAT ... fires atomicity=0 durability=0 recovery_consistency=0 monotonicity=0 idempotence=0
+
+$ wb doctor
+[FAIL] platform Linux/aarch64 (ptrace tracer is Linux x86_64 only; seed tooling works here; arm64 determinism runs through the kernel route)
+[OK  ] kernel caps btf=yes tracefs=yes sched_ext=no kcov=no

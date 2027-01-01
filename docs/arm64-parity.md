@@ -228,6 +228,26 @@ stays missing by design and is excluded from arm64 claims.
 hash `37788dc3beda20f5` (unchanged); full-trace parity 10/10
 `69e27bee710b00d1` (seed 1).
 
+## v1.1 feature parity audit on arm64 (2027-01-01)
+
+Ran each recent v1.1 feature on arm64 (OrbStack Ubuntu aarch64, `wb` built
+with `ftlc-a64-linux`; full log `kernel/arm64/results/v11_audit_arm64.txt`):
+
+| feature | arm64 result | where it runs |
+|---|---|---|
+| seed v1.1 `pct=` / `path=` / `until=` / `proc.kill` / `proc.pause` | **works** — `wb seed show/hash/check` parses all of them (`v11.seed`: hash `241e3193ba64bec4`, 5 events; `show` lists pct/path/until/proc.kill/proc.pause) | userspace `wb seed` (arch-independent, arm64 build OK) |
+| oracle invariants | **works** — oracle workloads built with FTLC on arm64: clean `logq`/`kvd2i_m0` fire 0 invariants, mutant `kvd2i_m1` fires `durability` (1) | userspace oracle library (arch-independent) |
+| `wb multi` lockstep (sim) | **works** — 2 nodes, steps=8876 sent=6548 delivered=5228 dropped=1319; per-node fnv1a `2810bab018689fd7` / `f81db6aaf030fe58` | Go `cluster/bin/multid` (built on arm64 with Go 1.24.2) |
+| `wb multi` lockstep (socket) | **works** — identical per-node hashes `2810bab018689fd7` / `f81db6aaf030fe58` and counters to sim | userspace socket lockstep |
+| `wb multi --arm verify` (QEMU single-process vs socket) | **not on arm64** — needs x86_64 QEMU + amd64 `vmlinuz-virt` (x86-only arm) | x86_64 QEMU |
+| `clock.jump` / `net.delay` virtual advance, `disk.errno`/`net.loss` `pct`/`path`/`until`, `proc.kill`/`proc.pause` **effects in the kernel lane** | **not implemented in either kernel lane** — the effect table lives in the x86_64-only ptrace tracer (`harness/src/detsim_trace.h`, `detsim_ptrace.c`); `kernel/a4/src/detsim_eff.c` and `kernel/arm64/src/detsim_eff_arm64.c` have no fault-event handling | gap on x86 A4 and arm64 alike (kernel-lane fault engine is future work; arm64 parity with x86 A4 holds) |
+| `wb doctor` on arm64 | platform FAIL by design (ptrace tracer Linux x86_64 only); kernel caps btf/tracefs OK | expected |
+
+Summary: all arm64-applicable v1.1 user-space features run on arm64; the two
+items that do not are arch-exclusive by design (`wb multi --arm verify` is
+x86 QEMU) or not yet present in the kernel lane on *either* architecture
+(fault-effect engine), so arm64 ↔ x86 A4 parity is preserved.
+
 ## Not carried over (still missing on arm64)
 
 - QEMU TCG + `-icount` lane, patched-QEMU record/replay and `savevm/loadvm`
