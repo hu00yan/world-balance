@@ -1,12 +1,11 @@
 # nginx under world-balance
 
 Measured 2027-01-01 on egress-b (Ubuntu 24.04.5, Linux 6.18.0-boxd6 x86_64, 8 vCPU),
-`nginx/1.24.0 (Ubuntu)`. World-balance `main` `cf1818d` (includes the real-app tracer
-fixes from the other pilot thread: AF_UNIX sockaddr NUL digest, `/dev/urandom` seeding,
-PID return virtualization, epoll serialization) + this thread's per-tracee sequence
-number fix (below). `egress-a` could not be used: every `boxd machine exec egress-a`
-timed out for the whole session (even `echo hi`), so the kernel/a4 and QEMU/cluster lanes
-were not exercised.
+`nginx/1.24.0 (Ubuntu)`. World-balance `main` `99c1250` (includes the real-app tracer
+fixes from the sibling pilot, per-tracee `ps->seq`, the deterministic serial scheduler
+rewrite, `wait4`/`waitid` PID translation, `/proc/*/stat` normalization, and per-syscall
+argument-count digests). `egress-a` was reached for the generic `waitpid` and `unshare`
+checks; the nginx and Redis serving pilots ran on egress-b.
 
 ## 1. Install, build, doctor
 
@@ -56,7 +55,7 @@ under `unshare -rpf --mount-proc` to pin the PID (pid 2).
 
 Build: `~/ftlc-x64-linux -std=gnu++23 -O2 -o nginx_driver nginx_driver.c`.
 
-### 3.1 Commands and results (current main + seq fix)
+### 3.1 Commands and results (current main `99c1250`)
 
 ```sh
 cd ~/wb-apps/world-balance
@@ -66,28 +65,38 @@ cd ~/wb-apps/world-balance
 #   rep1/rep2 exit=1 events=305 hash=345addc9546800f8  RESULT: MATCH
 
 # serving workload, no namespace wrapper
-./wb run --seedfile ~/nginx_sched.seed --fresh-cwd --sched -- ~/wb-apps/nginx_driver 18772
-#   rep1 exit=0 events=335 hash=8588f0791d430135
-#   rep2 exit=0 events=335 hash=919a1ee848729f4c
-#   DIVERGED at index 239: A 239|2|close|fd=9  B 240|1|close|fd=4
-#   RESULT: DIVERGED
+./wb run --seedfile ~/wb-apps/nginx_sched.seed --fresh-cwd --sched -- ~/wb-apps/nginx_driver 18775
+#   rep1 exit=0 events=335 hash=2ed4e24069c48cb9
+#   rep2 exit=0 events=335 hash=2ed4e24069c48cb9
+#   RESULT: MATCH
 ```
 
-`sched seed` used (`~/nginx_sched.seed`): `sched.pick at=27..40 actor=2` (the nginx child).
+`nginx_driver` output now shows the four requests served with the virtual PID and virtual
+clock (`[warn] 2#2`, `2023/11/14 22:13:20`), and `GET / bytes=383`,
+`GET /static.txt bytes=281`, `GET /missing bytes=321`.
+
+`sched seed` used (`~/wb-apps/nginx_sched.seed`): `sched.pick at=27..45 actor=2`
+(the nginx child).
 
 | run | result | hash |
 |---|---|---|
 | `nginx -t` (config check), userns + `--sched`, `--expect-exit 1` | **MATCH** events=305 | `345addc9546800f8` |
-| serving 4 GETs, driver without namespace wrapper, `--seedfile nginx_sched.seed` | DIVERGED (event order race) | `8588f0791d430135` vs `919a1ee848729f4c` |
+| serving 4 GETs, driver without namespace wrapper, `--seedfile nginx_sched.seed` | **MATCH** events=335 | `2ed4e24069c48cb9` |
+| serving 4 GETs, previous scheduler (ordering race) | DIVERGED | `8588f0791d430135` vs `919a1ee848729f4c` |
 | serving 4 GETs, earlier main `8cf9925` + sockaddr fix, userns route | DIVERGED | `a0dbfcc94ad50307` vs `ab42b97c68a0696b` (480 ev), `059c669cba88658f` vs `06fa3d0ed805e9db` (608 ev) |
 | serving 4 GETs with `unshare` on `cf1818d` | MATCH `91992d66d994d3f0` 3362 ev but **nginx never started** (`unshare: waitpid failed: No child processes`) — not a serving run | — |
 | fault run (`disk.errno at=1 errno=EIO ops=1 count=2 path=access.log`, `8cf9925`) | DIVERGED | `f0ccdef862257c3a` vs `7285e73c714862e4` (481 ev) |
 
-The HTTP workload itself runs end-to-end (access log shows the four requests with
-statuses 200/200/404/200; response bytes match across reps). What is not yet stable is
-the trace: two active tracees (`nginx_driver` client and `nginx`) still show an event
-order/sequence race around `accept4` / `writev` / `close` even after the per-tracee seq
-fix (`8588f079…` vs `919a1ee8…`).
+The trace is now fully deterministic for the two-process serving workload; the prior
+`accept4`/`writev`/`close` ordering race, teardown hang and PID/clock leakage are fixed by
+`99c1250`. Generic scheduling sanity after the same commit:
+
+```sh
+cd ~/wb-latest2
+./wb run --seed 7 --sched -- /tmp/wait_test        # MATCH events=6 hash=de3471509ad7fd3c
+./wb run --seed 7 --sched -- /usr/bin/unshare -rpf --mount-proc /bin/true
+#   MATCH events=155 hash=bb9210027fd46d55  exit=0
+```
 
 ## 4. Upstream test suite (nginx-tests)
 
@@ -128,21 +137,26 @@ urandom fix; needs a re-run on `cf1818d`).
 4. **Filesystem timestamps are real wall time** — `Last-Modified`/`ETag` in nginx's
    response come from the file's mtime, which differs per run; the driver pins mtime with
    `utimensat(1700000000)`.
-5. **Serial scheduler (`--sched`) still has an ordering race between two active tracees** —
-   after the seq fix, nginx serving diverges at `239|2|close` vs `240|1|close`; earlier
-   runs diverged at `accept4`/`openat`. Blocker for a same-seed MATCH on a serving
-   workload.
-6. **Serial scheduler hangs at teardown when the server exits after SIGTERM** — often
-   rep1/reps never close; or the deadlock path kills the root (`exit=137`, needs
-   `--expect-exit`).
-7. **Every tracee parked in epoll_wait -> `sched.deadlock`** — improved by `cf1818d`
-   (serialize parked epoll/socket tracees), still slow: each parking costs a 50 ms
-   watchdog, which is why multi-process runs take seconds-to-minutes for ~300 events.
-8. **`unshare` inside the trace breaks on PID virtualization** — `cf1818d` makes
-   `getpid()` return the tracee ordinal; `unshare(1)` then calls `waitpid(<ordinal>)` and
-   fails with `No child processes` (exit 1) before it runs its child. Workaround: don't
-   use `unshare` as the traced root; run the driver directly.
+5. **Serial scheduler (`--sched`) ordering race between two active tracees** — fixed in
+   `99c1250`. The serial loop now waits only on the selected tracee's pid (so stops from
+   a parked sibling cannot steal the scheduler turn), polls parked tracees in ordinal
+   order, and consumes a new child's initial stop before resuming it. nginx serving now
+   matches at 335 events.
+6. **Serial scheduler teardown hang after SIGTERM** — fixed by the same rewrite: both
+   tracees exit cleanly (`exit=0`) and the run completes in seconds.
+7. **Every tracee parked in epoll_wait -> `sched.deadlock`** — fixed by the deterministic
+   parked-stop poll (`serial_parked_stop`) in `99c1250`; the serving run completes in
+   ~3 s and no longer needs a watchdog or `sched.deadlock` fallback.
+8. **`unshare` inside the trace breaks on PID virtualization** — fixed in `99c1250` by
+   translating `wait4`/`waitid` pid arguments/returns through the ordinal map. Verified:
+   `unshare -rpf --mount-proc /bin/true` matches 155 events (`bb9210027fd46d55`) and a
+   `fork` + `waitpid` child exits with the expected status (`de3471509ad7fd3c`).
 9. **`/dev/urandom` reads** were unseeded (nginx-tests Perl harness) — `cf1818d` seeds
    them; re-run of the suite under wb still pending.
 10. **No dynamic process-tree scheduling** — the distro multi-worker config
     (`worker_processes auto`) cannot be planned with static `sched.pick` events.
+11. **`/proc/*/stat` reads leak real PIDs/start times** — fixed in `99c1250` by
+    normalizing `/proc/.../stat` reads the same way as `/proc/meminfo` (`data=proc`).
+12. **Generic syscall details hashed uninitialized argument registers** — fixed in
+    `99c1250` with `ds_syscall_nargs()` per-syscall argument counts; e.g. `getpid`,
+    `getppid` and `gettid` now record `args=none` and return virtual ordinals.

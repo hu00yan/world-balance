@@ -2,10 +2,11 @@
 
 Measured 2027-01-01 on egress-b (Ubuntu 24.04.5, Linux 6.18.0-boxd6 x86_64, 8 vCPU),
 `redis-server 7.0.15`, `redis-cli 7.0.15`, `redis-check-rdb`, `redis-check-aof` (apt).
-World-balance `main` `cf1818d` (real-app tracer fixes from the sibling pilot) + this
-thread's per-tracee `ps->seq` fix (see `docs/apps/nginx.md` §5.3). `egress-a` was
-unreachable (`boxd machine exec egress-a` timed out for every command), so the
-kernel/a4 and QEMU/cluster routes were not run.
+World-balance `main` `99c1250` (real-app tracer fixes from the sibling pilot + the
+deterministic serial scheduler rewrite, `wait4`/`waitid` PID translation,
+`/proc/*/stat` normalization and per-syscall argument-count digests; see
+`docs/apps/nginx.md` §5). `egress-a` was reached for the generic `waitpid` and `unshare`
+checks; the Redis tools and serving runs ran on egress-b.
 
 ## 1. Install and workload driver
 
@@ -61,27 +62,36 @@ cd ~/wb-apps/world-balance
 (Both used to diverge on a 4096-byte `/dev/urandom` read — fixed by the urandom seeding
 in `cf1818d`.)
 
-### 2.2 Serving workload (writes, RDB, AOF)
+### 2.2 Serving workload (writes, RDB, AOF) — MATCH
 
 ```sh
-# driver direct as traced root (no namespace wrapper)
-./wb run --seed 7 --fresh-cwd --sched -- ~/wb-apps/redis_driver 16388
+# two-actor scheduler seed: actor 2 for ticks 1..500, then alternating 1/2 through 2000
+# (the driver stays ready in its connect-retry loop; actor 1 is the driver, actor 2 the
+# forked redis-server)
+./wb run --seedfile ~/wb-apps/redis_sched_v2.seed --fresh-cwd --sched -- \
+  ~/wb-apps/redis_driver 16393
+#   rep1 exit=0 events=756 hash=56b94292656ae1cd
+#   rep2 exit=0 events=756 hash=56b94292656ae1cd
+#   RESULT: MATCH
 ```
 
-Result: the run **does the work** (trace reaches `write fd=10 cnt=166` = AOF, `fsync`,
-`epoll_wait`; `data/appendonlydir/*` and `dump.rdb` are created in the rep cwd) but rep1
-had not finished after 90 s / 9231 events and was still running; no same-seed hash was
-obtained in this session. The slowness is the serial scheduler's 50 ms parking watchdog
-every time redis (or the client) blocks.
+The driver output is complete: `CMD 0..8` replies (`+OK/+OK/+OK/:1/:2/:3/+OK/+OK/$3`) and
+`redis_replies=9 exit=0`; RDB/AOF files are created in each rep cwd. The two-process
+serving workload used to time out at ~9k events because the driver burned all 300
+connect retries while redis was starved; the deterministic two-actor plan plus the serial
+scheduler rewrite makes it finish in ~7 s. A separate divergence at event 427
+(`read fd=9` on `/proc/self/stat`) was fixed by normalizing `/proc/*/stat` reads.
 
 The `unshare -rpf` wrapper variant gave `RESULT: MATCH 276bc14b2fe0a768` (1345 events,
-exit 1) on `cf1818d`, but the output shows `unshare: waitpid failed: No child processes`
-and `CONNECT_FAIL` — redis never started, so that is not a serving result.
+exit 1) on `cf1818d`, but the output showed `unshare: waitpid failed: No child processes`
+and `CONNECT_FAIL` — redis never started. That path is now fixed generally by
+`wait4`/`waitid` PID translation in `99c1250` (`unshare -rpf --mount-proc /bin/true`
+MATCHes 155 events); the serving run above is still the direct driver route.
 
 ### 2.3 Fault-injection attempt
 
-Not completed for the same reason (the serving run does not terminate). The seed grammar
-itself is covered by `harness/tests/sanity.sh` (25/25 passing) and the nginx fault run.
+Not completed for this workload. The seed grammar itself is covered by
+`harness/tests/sanity.sh` (25/25 passing) and the nginx fault run.
 
 ## 3. Upstream test suite (redis 7.0.15 `runtest`)
 
@@ -118,12 +128,14 @@ which the current serial scheduler cannot drive.
 2. **`/dev/urandom` seeding** — was unseeded, broke `redis-check-rdb` /
    `redis-check-aof`; fixed in `cf1818d`.
 3. **Per-tracee seq numbering** — needed the `ps->seq` fix (this thread).
-4. **Two-process serving workload under `--sched` doesn't finish** — the serial scheduler
-   parks on every blocking read/epoll wait with a 50 ms watchdog; a Redis SET/SAVE/AOF run
-   reaches ~9k events and drains minutes without rep2 completing.
-5. **`unshare` inside the trace breaks on PID virtualization** (`waitpid` on an ordinal
-   fails) — see nginx §5.8; don't wrap the workload in `unshare` as the traced root.
-6. **Temp file names with PIDs** (`temp-<pid>.rdb` during `BGSAVE`, not exercised) would
-   rely on PID virtualization now.
-7. **Teardown via `SHUTDOWN NOSAVE`** — the client+server exit is not closed cleanly in
-   serial mode (same as nginx §5.6).
+4. **Two-process serving workload under `--sched` didn't finish** — fixed in `99c1250`:
+   deterministic two-actor scheduler plan, wait only on the selected pid, and
+   parked-stop polling; full SET/SAVE/AOF/SHUTDOWN run matches in 756 events.
+5. **`unshare` inside the trace breaks on PID virtualization** — fixed by `wait4`/`waitid`
+   PID translation in `99c1250` (see nginx §5.8).
+6. **Temp file names with PIDs** (`temp-<pid>.rdb` during `BGSAVE`, not exercised) rely
+   on PID virtualization; the observed `temp-appendonly.aof.manifest` path is static.
+7. **Teardown via `SHUTDOWN NOSAVE`** — fixed by the serial scheduler rewrite; both driver
+   and server now exit `0` and the trace closes cleanly.
+8. **`/proc/self/stat` reads leak real PID/start-time digits** — fixed in `99c1250`
+   (`data=proc` for `/proc/*/stat`).
