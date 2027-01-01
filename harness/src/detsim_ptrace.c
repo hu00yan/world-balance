@@ -1564,15 +1564,20 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 break;
             }
             if (!was_in) {
-                /* exit_group: release every other tracee held in a ptrace stop so the
-                 * group exit can complete (serial lane parks threads at syscall entry). */
+                /* exit_group is the process end for a multithreaded serial trace: the
+                 * other threads are parked in ptrace stops, so releasing them and letting
+                 * the group exit drain is unreliable. Record the exit status and stop. */
                 if (ps->nr == 231 /*exit_group*/) {
                     for (int i = 0; i < DS_MAX_PROCS; i++) {
                         ds_proc *q = &S->procs[i];
                         if (!q->used || q->pid == p) continue;
-                        if (getenv("WB_DBG")) fprintf(stderr, "[dbg] release ord=%d pid=%d kill=%d cont=%d\n", q->ord, (int)q->pid, kill(q->pid, SIGKILL), (int)ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL));
-                        else { kill(q->pid, SIGKILL); ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL); }
+                        kill(q->pid, SIGKILL);
+                        ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
                     }
+                    S->root_exited = 1;
+                    S->root_status = (int)(ps->args[0] & 0xff);
+                    *alive = 0;
+                    break;
                 }
                 if (ps->act == ACT_SLEEP) {
                     ps->state = PS_PARKED;
