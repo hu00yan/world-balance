@@ -24,6 +24,9 @@ type DeterministicRunSpec struct {
 	TTLSecondsAfterFinished int32 `json:"ttlSecondsAfterFinished,omitempty"`
 	// ImagePullPolicy for the workload container.
 	ImagePullPolicy string `json:"imagePullPolicy,omitempty"`
+	// NodeSelector pins the Job pod to matching nodes (for multi-node clusters where the
+	// runner image is imported node-locally or the run must land on a specific host).
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 	// AddSysPtrace adds CAP_SYS_PTRACE to the workload container (the ptrace tracer needs it).
 	AddSysPtrace *bool `json:"addSysPtrace,omitempty"`
 }

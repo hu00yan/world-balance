@@ -42,7 +42,9 @@ What it does:
    `RIP: 0010:copy_table+0x8f/0xe0` (`PGD ... P4D 0`) — expected, arm passes on that match.
    Hosts without `la57` skip this arm (it cannot reproduce there).
 4. Boots again with `EBPFOS_KERNEL_ARGS=no5lvl`: publish rc 0, rollback rc 0.
-5. With `--with-patched-kernel`: builds the patched kernel, boots it with the default `-cpu
+5. Boots `no5lvl` a second time and compares the normalized stdout (publication id masked):
+   both boots must print the same `RESULT_JSON` observations and the same bytes.
+6. With `--with-patched-kernel`: builds the patched kernel, boots it with the default `-cpu
    host` (no `no5lvl`), expects publish rc 0 and `max_arch_pfn = 0x10000000000` (5-level
    mode confirmed).
 

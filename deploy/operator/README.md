@@ -19,6 +19,7 @@ spec:
     image: wb-runner:dev
     command: ["/opt/wb/harness/bin/target", "transact", "data.bin", "5"]
   repeat: 2
+  nodeSelector: {kubernetes.io/hostname: egress-a}
 status:
   phase: Succeeded
   planHash: e651df868b6fbd44        # FNV-1a of the compiled detsim-seed
@@ -39,6 +40,10 @@ status:
 4. `addSysPtrace` (default true) adds `CAP_SYS_PTRACE` to the runner container; set it to false
    in a namespace that enforces the Pod Security `baseline`/`restricted` profile only if you do
    not need the ptrace lane.
+5. `nodeSelector` pins the Job pod to matching nodes. Use it on multi-node clusters where a
+   locally built `wb-runner` image is imported node-by-node (e.g. `kubernetes.io/hostname:
+   egress-a`) or the run must land on a specific host. The image must exist on the selected
+   node; `imagePullPolicy: Never` makes a missing import fail fast.
 
 ## Run it (out-of-cluster, no image build)
 

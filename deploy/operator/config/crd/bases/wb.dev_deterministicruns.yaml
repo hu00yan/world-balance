@@ -61,6 +61,10 @@ spec:
                 imagePullPolicy:
                   type: string
                   enum: [Always, IfNotPresent, Never]
+                nodeSelector:
+                  type: object
+                  additionalProperties:
+                    type: string
                 addSysPtrace:
                   type: boolean
                   default: true

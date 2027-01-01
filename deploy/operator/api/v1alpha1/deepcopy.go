@@ -24,6 +24,12 @@ func (in *DeterministicRunSpec) DeepCopyInto(out *DeterministicRunSpec) {
 		v := *in.AddSysPtrace
 		out.AddSysPtrace = &v
 	}
+	if in.NodeSelector != nil {
+		out.NodeSelector = make(map[string]string, len(in.NodeSelector))
+		for k, v := range in.NodeSelector {
+			out.NodeSelector[k] = v
+		}
+	}
 }
 
 func (in *DeterministicRun) DeepCopy() *DeterministicRun {
