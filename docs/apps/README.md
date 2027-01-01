@@ -1,6 +1,6 @@
 # Application pilots — index
 
-Ten app pilots on real upstream binaries, all measured 2027-01-01 (x86_64 Linux, KVM,
+Fourteen app pilots on real upstream binaries, all measured 2027-01-01 (x86_64 Linux, KVM,
 FTLC 0.4.22–0.6.1; per-app details and repro commands in the linked docs). Status is the
 latest recorded run in each doc; "DIVERGED" names the first divergent event.
 
@@ -18,6 +18,8 @@ latest recorded run in each doc; "DIVERGED" names the first divergent event.
 | [DuckDB](duckdb.md) | CLI v1.1.3 + v2.0.1 over 110 MB NYC taxi parquet; in-memory analytic, file-backed create+checkpoint, EIO/clock faults | **MATCH** with `--sched`: query, file-backed, EIO@1100, clock jump, 2.0.1 query; `SELECT random()` **DIVERGED** (libstdc++ RDRAND/RDSEED) | ported SQL test runner sample (22 files): **10 MATCH / 12 DIVERGED** (thread teardown at ev ~1315) | query `01197b1c1deaa498`; file `2ac3ca43841cea47`; EIO `677e5357fe7dc8e9`; clock `9895ccd5bc6bb71f`; 2.0.1 `5dd7e7db53bd254c` | `random()` source is libstdc++ RDRAND/RDSEED (MATCHes only with deterministic libstdc++, `64b4088f0b3ae040`); Python runner multithread teardown flake |
 | [CPython 3.13](cpython.md) | Debian python3.13 stdlib workload (json/hashlib/urandom/socket/ssl/threading) + `python -m test` slice | **MATCH** under `--sched` for 6/7 parts and the combined non-mp run (1592 ev); `multiprocessing` part FAILS (default exit 1, `--sched` hangs); suite runs but DIVERGED | native `python -m test test_json test_hashlib test_threading`: **3/3 OK** (475 run, 18 skipped); under wb: 3-test run hangs, single `test_json` exits 0 but traces DIVERGE (worker execve; real `load avg` in stdout under `--sched`) | combined `37689a6be644732f`; per-part hashes in doc | `wait4` on forked child → `ECHILD` (-10) breaks `Process.exitcode`; `--sched` poll/wait4 spin; `clone3` TID; `/proc/loadavg` leak; seeded temp-dir collision |
 | [Node.js v22.23](nodejs.md) | Node 22.23.5 HTTP server+client on loopback (`http`/`zlib`/`crypto`/`url`) + `tools/test.py` slice of `test/parallel` | **DIVERGED** (exit 0 both reps, first diff event 288 futex/thread interleave); under `--sched` exit 0 but DIVERGED at event 362 (`/proc/self/maps` read) | native 12/12 pass (2.7 s); under wb 4-test slice exit 0/DIVERGED, 12-test slice stalls (d6a0321: 10/12 pass, 2 timeout); individual tests exit 0 but all DIVERGE | workload rep1 `432daddd32c9f381` / rep2 `4d2710e3b79d1b5d`; suite slice `9284d0e3379c1cd6` / `bc00fa2865729c4e` | libuv threadpool interleave; `clone3` TID `2` vs `1000001`; `/proc/self/maps` unmasked; `child_process` wait → ECHILD; followed-child runner stall |
+| [etcd](etcd.md) | etcd v3.5.21 single node (official binaries), C driver over v3 HTTP gateway: put/get + streaming watch | **DIVERGED** at event 1450 (`epoll_pwait` readiness vs virtual timeout; full 15–16k-event run, all ops ok, exit 0; one rerun matched at 15620 ev) | client/v3 6 pkgs ok; server `mvcc`/`mvcc/backend`/`api/v3rpc` ok | normal `24fed0767d9a8e88` vs `ec045e866c74e135`; rerun match `7d519ef81b9df03f` | Go runtime threads (`GOMAXPROCS=1 --sched` needed); netlink dump leak (fixed); `/proc/stat` read length (fixed); epoll readiness model; path-scoped `disk.errno` miss on write |
+| [CoreDNS](coredns.md) | CoreDNS 1.12.1 official binary, Corefile with `file` plugin, 6 UDP A/AAAA/NXDOMAIN queries from a C client | **MATCH** 1329 ev exit 0 with `GOMAXPROCS=1 --sched`; zone-read EIO fault **MATCH** 857 ev exit 137 (`sched.deadlock`) | v1.12.1 `plugin/{hosts,file,cache,errors,log}` + `core/dnsserver` all ok | `aeed0dcdd8192f15`; fault `941140eee9515865` | Go runtime threads need `GOMAXPROCS=1` + `--sched`; `/proc/stat` read length (fixed); Go server teardown deadlock after SIGTERM; blocking connect not woken after early server exit |
 
 Per-app docs (same links, with repro commands and evidence):
 
@@ -33,5 +35,7 @@ Per-app docs (same links, with repro commands and evidence):
 - [duckdb.md](duckdb.md) — analytic parquet query, file DB, RNG root cause.
 - [cpython.md](cpython.md) — stdlib workload, multiprocessing/fork gap, `python -m test` slice.
 - [nodejs.md](nodejs.md) — HTTP server+client workload, `test/parallel` slice, libuv thread gap.
+- [etcd.md](etcd.md) — single-node etcd put/get/watch, WAL EIO fault, `client/v3` + `mvcc` suites.
+- [coredns.md](coredns.md) — CoreDNS zone serving, 6 UDP queries, zone-read EIO fault, plugin suites.
 
 Supporting scripts for the pilots live in [`scripts/`](scripts/).
