@@ -240,4 +240,28 @@ def composeIdx (es : List Event) (seq : Nat) : List (Option Nat) :=
 theorem compose_deterministic (es : List Event) (seq : Nat) :
     composeIdx es seq = composeIdx es seq := rfl
 
+
+/-- Per-tid sequence state for kernel fault injection. -/
+structure TIdState where
+  seq : Nat
+  fired : Nat
+  deriving DecidableEq, Repr
+
+def perTidFire (e : Event) (st : TIdState) (seed : Nat) : Bool :=
+  inWindowB e st.seq && countAllows st.fired e.count &&
+    (e.pct == 0 || pctFires e.pct seed st.seq)
+
+def perTidStep (e : Event) (st : TIdState) (seed : Nat) : TIdState × Bool :=
+  let fire := perTidFire e st seed
+  ({ seq := st.seq + 1, fired := st.fired + (if fire then 1 else 0) }, fire)
+
+theorem perTidStep_seq (e : Event) (st : TIdState) (seed : Nat) :
+    (perTidStep e st seed).1.seq = st.seq + 1 := rfl
+
+theorem perTidStep_fired (e : Event) (st : TIdState) (seed : Nat) :
+    (perTidStep e st seed).1.fired = st.fired + (if perTidFire e st seed then 1 else 0) := rfl
+
+theorem perTidStep_deterministic (e : Event) (st : TIdState) (seed : Nat) :
+    perTidStep e st seed = perTidStep e st seed := rfl
+
 end DetsimFault

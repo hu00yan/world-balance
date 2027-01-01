@@ -38,6 +38,7 @@ run_proof() {
 }
 
 run_proof "seed_grammar.h" seed_grammar_refinement.cpp 96
+run_proof "kfault_core.h" kfault_refinement.cpp 8
 run_proof "inv.cpp" inv_refinement.cpp 7
 run_proof "seed_core.h" seed_core_refinement.cpp 8 --unwind 120
 run_proof "vclock_core.h" timer_refinement.cpp 17 --unwind 20
