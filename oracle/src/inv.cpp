@@ -2,6 +2,7 @@
 #include "inv.hpp"
 
 #include <cstdio>
+#include <cstring>
 
 static inv_env env;
 static int ready;
@@ -22,6 +23,17 @@ struct op_snap {
 
 static op_snap cur;
 
+#define INV_MAX_CUSTOM 16
+struct inv_custom {
+    const char* name;
+    inv_check_fn fn;
+    void* ctx;
+    unsigned long checks;
+    unsigned long fires;
+};
+static inv_custom customs[INV_MAX_CUSTOM];
+static int ncustom;
+
 void inv_init(const inv_env* e) {
     env = *e;
     ready = 1;
@@ -29,7 +41,38 @@ void inv_init(const inv_env* e) {
         checks[i] = 0;
         viols[i] = 0;
     }
+    ncustom = 0;
     setvbuf(stdout, NULL, _IOLBF, 0);
+}
+
+void inv_register(const char* name, inv_check_fn fn, void* ctx) {
+    if (!name || !*name) return;
+    if (ncustom >= INV_MAX_CUSTOM) return;
+    customs[ncustom].name = name;
+    customs[ncustom].fn = fn;
+    customs[ncustom].ctx = ctx;
+    customs[ncustom].checks = 0;
+    customs[ncustom].fires = 0;
+    ncustom++;
+}
+
+void inv_report(const char* name, int ok, const char* detail) {
+    if (!name) return;
+    for (int i = 0; i < ncustom; i++) {
+        if (std::strcmp(customs[i].name, name) == 0) {
+            customs[i].checks++;
+            if (!ok) {
+                customs[i].fires++;
+                printf("INVARIANT %s %s\n", name, detail ? detail : "");
+            }
+            return;
+        }
+    }
+}
+
+void inv_run_custom(void) {
+    for (int i = 0; i < ncustom; i++)
+        if (customs[i].fn) customs[i].fn(customs[i].ctx);
 }
 
 void inv_op_begin(const char* op, int type) {
@@ -112,10 +155,13 @@ void inv_recover_done(int rc) {
 
 void inv_summary(void) {
     if (!ready) return;
+    inv_run_custom();
     printf("INVSTAT checks");
     for (int i = 0; i < INV_KINDS; i++) printf(" %s=%lu", names[i], checks[i]);
+    for (int i = 0; i < ncustom; i++) printf(" %s=%lu", customs[i].name, customs[i].checks);
     printf(" fires");
     for (int i = 0; i < INV_KINDS; i++) printf(" %s=%lu", names[i], viols[i]);
+    for (int i = 0; i < ncustom; i++) printf(" %s=%lu", customs[i].name, customs[i].fires);
     printf("\n");
 }
 

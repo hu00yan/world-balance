@@ -215,6 +215,16 @@ int cmd_covloop(std::vector<std::string> args) {
     fprintf(stderr,
             "[seed] init hash=%s: %zu cov ids, bh=%s, violations=%d; deterministic rerun OK\n",
             init.hash().c_str(), a.cov.size(), a.bh.c_str(), a.viol);
+    if (a.cov.empty()) {
+        fprintf(stderr,
+                "world-balance: covloop: target printed no `COV id:count,...` line (cov=0) — "
+                "refusing to report a success with nothing measured.\n"
+                "  covloop needs the target to print COV sites and a `RESULT hash=<16hex> ...` line\n"
+                "  (see covloop/workload/kvd3.cpp for the contract). For binaries without COV hooks\n"
+                "  use the lightweight oracle instead: wb oracle --bin BIN --expect-exit 0\n"
+                "  [--expect-output TEXT] ...\n");
+        return 3;
+    }
 
     auto arms = split_commas(arms_s);
     std::vector<ArmResult> results;

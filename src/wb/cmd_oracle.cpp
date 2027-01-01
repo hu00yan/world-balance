@@ -38,8 +38,10 @@ int cmd_oracle(std::vector<std::string> args) {
         fprintf(stderr, "world-balance: missing tracesample (run `wb build`)\n");
         return 2;
     }
-    std::string bin, ops, seedfile, expect, forbid, trace_dir;
+    std::string bin, ops, seedfile, expect, forbid, trace_dir, invfile, args_s;
     long long seed_n = 1;
+    long long expect_exit = -999999, forbid_exit = -999999;
+    std::vector<std::string> expect_output, forbid_output, extra_args;
     bool print_output = false;
     ArgParser ap;
     ap.args = args;
@@ -52,9 +54,40 @@ int cmd_oracle(std::vector<std::string> args) {
         else if (ap.take_value("--expect", v)) expect = v;
         else if (ap.take_value("--forbid", v)) forbid = v;
         else if (ap.take_value("--trace-dir", v)) trace_dir = v;
+        else if (ap.take_value("--expect-exit", v)) expect_exit = seed_num(v);
+        else if (ap.take_value("--forbid-exit", v)) forbid_exit = seed_num(v);
+        else if (ap.take_value("--expect-output", v)) expect_output.push_back(v);
+        else if (ap.take_value("--forbid-output", v)) forbid_output.push_back(v);
+        else if (ap.take_value("--invariants", v)) invfile = v;
+        else if (ap.take_value("--args", v)) args_s = v;
         else if (ap.take_flag("--print-output")) print_output = true;
         else ap.next();
     }
+    /* --invariants FILE: custom invariant config, one rule per line
+     *   expect-exit N | forbid-exit N | expect-output TEXT | forbid-output TEXT
+     * (# comments and blank lines ignored). Works for binaries that do not link
+     * oracle/src/inv.cpp, as well as for INVTAT-linked workloads. */
+    if (!invfile.empty()) {
+        std::string text;
+        if (!read_file(abspath(invfile), text)) {
+            fprintf(stderr, "world-balance: cannot read invariants file %s\n", invfile.c_str());
+            return 2;
+        }
+        for (const auto& raw : split_lines(text)) {
+            std::string ln = trim(raw);
+            if (ln.empty() || ln[0] == '#') continue;
+            auto sp = ln.find_first_of(" \t");
+            std::string key = sp == std::string::npos ? ln : ln.substr(0, sp);
+            std::string val = sp == std::string::npos ? "" : trim(ln.substr(sp + 1));
+            if (key == "expect-exit") expect_exit = seed_num(val);
+            else if (key == "forbid-exit") forbid_exit = seed_num(val);
+            else if (key == "expect-output") expect_output.push_back(val);
+            else if (key == "forbid-output") forbid_output.push_back(val);
+            else fprintf(stderr, "world-balance: unknown rule in %s: %s\n", invfile.c_str(), ln.c_str());
+        }
+    }
+    bool has_light = (expect_exit != -999999 || forbid_exit != -999999 ||
+                      !expect_output.empty() || !forbid_output.empty());
     std::string binp = abspath(bin.empty() ? join_path(oracle_dir(), "bin/kvd2i_m0") : bin);
     std::string opsp = abspath(ops.empty() ? join_path(oracle_dir(), "seeds/ops.seed") : ops);
     if (!path_exists(binp)) {
@@ -74,9 +107,14 @@ int cmd_oracle(std::vector<std::string> args) {
         seedobj.seed = seed_n;
         seedobj.save(sf);
     }
+    if (!args_s.empty()) extra_args = split_ws(args_s);
     std::string tr = join_path(outdir, "oracle.trace");
     std::vector<std::string> argv = {tracesample_bin(), "--trace", tr, "--seedfile", sf,
-                                     "--quiet", "--", binp, opsp};
+                                     "--quiet", "--", binp};
+    /* the seed/ops argument is appended by default (kvd2i/logq contract); with
+       --args given and no explicit --ops, only your args are appended */
+    if (!ops.empty() || extra_args.empty()) argv.push_back(opsp);
+    for (const auto& a : extra_args) argv.push_back(a);
     std::string out;
     int rc = run_capture(argv, out, outdir);
     auto invs = inv_kinds_from_output(out);
@@ -87,10 +125,35 @@ int cmd_oracle(std::vector<std::string> args) {
     printf("bin    %s\n", bin_disp.c_str());
     printf("seed   %lld  plan=%s\n", seedobj.seed, seedobj.hash().c_str());
     printf("exit   %d\n", rc);
-    if (stat.empty() && invs.empty()) {
+    if (stat.empty() && invs.empty() && !has_light) {
         printf("ERROR  no oracle output (INVARIANT/INVSTAT) — is the binary built with oracle/src/inv.cpp?\n");
+        printf("       for a binary without oracle hooks use the lightweight assertions:\n");
+        printf("       wb oracle --bin BIN --expect-exit 0 --expect-output 'substring' ...\n");
         if (print_output) printf("%s", out.c_str());
         return 2;
+    }
+    if (has_light) {
+        std::vector<std::string> fails;
+        if (expect_exit != -999999 && rc != (int)expect_exit)
+            fails.push_back("exit=" + std::to_string(rc) + " (expected " + std::to_string(expect_exit) + ")");
+        if (forbid_exit != -999999 && rc == (int)forbid_exit)
+            fails.push_back("exit=" + std::to_string(rc) + " (forbidden)");
+        for (const auto& t : expect_output)
+            if (out.find(t) == std::string::npos) fails.push_back("missing output: " + t);
+        for (const auto& t : forbid_output)
+            if (out.find(t) != std::string::npos) fails.push_back("forbidden output: " + t);
+        if (!fails.empty()) {
+            printf("RESULT: FAIL — ");
+            for (size_t i = 0; i < fails.size(); i++) printf("%s%s", i ? "; " : "", fails[i].c_str());
+            printf("\n");
+            if (print_output) printf("%s", out.c_str());
+            return 3;
+        }
+        if (stat.empty() && invs.empty()) {
+            printf("RESULT: PASS — lightweight assertions ok (exit=%d)\n", rc);
+            if (print_output) printf("%s", out.c_str());
+            return 0;
+        }
     }
     if (!stat.empty()) printf("%s\n", stat.c_str());
     std::map<std::string, int> counts;

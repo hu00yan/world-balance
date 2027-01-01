@@ -129,6 +129,7 @@ single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay
 | `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
 | `src/wb/` → `wb` | the CLI + seed parser + mutation + coverage loop + scan, **C++23 built by FTLC, one binary**; only kernel-ABI pieces (ptrace tracer, raw BPF/struct_ops, BPF bytecode) stay C headers in `harness/` and `kernel/` | `wb doctor | build | seed | run | diff | oracle | scan | covloop | install` |
 | `skills/world-balance/SKILL.md` | instructions for an agent to install and use it on its own repo | tested from a clean clone end to end |
+| `docs/pilot-pcache-proto.md` | real pilot on `hu00yan/pcache-proto` (multithreaded FTLC C++ engine): 9 gaps found, first 4 fixed and re-measured (PID/TID virtualisation, virtual sleep advance, custom/lightweight oracle, covloop/CI guards) | selftest `fail: ttl expiry` → exit 0 and **MATCH** 6476 events with `--sched`; visguard 53 diffs → **MATCH**; `wb oracle --expect-exit/--expect-output` PASS; covloop refuses `cov=0` (`docs/pilot-pcache-proto.md`) |
 
 ## The seed format (why it is the backbone)
 
@@ -151,8 +152,17 @@ names the exact seed that produced it. Full grammar, canonicalisation rules and 
 
 ## What this can do today (measured)
 
-- **Same-seed determinism regression** for unmodified Linux x86_64 single-threaded binaries:
-  virtual clock + seeded getrandom + ASLR off; two runs diff `MATCH` (`wb run`).
+- **Same-seed determinism regression** for unmodified Linux x86_64 binaries: virtual clock +
+  seeded getrandom + ASLR off; two runs diff `MATCH` (`wb run`). `gettid`/`getpid` returns
+  are logged as deterministic tracee ordinals in every mode (glibc calls `gettid` on every
+  thread start); the virtual clock advances by the requested duration on `nanosleep` /
+  `clock_nanosleep` (so TTL/expiry logic works while sleeps still complete instantly);
+  multithreaded targets use `wb run --sched` (deterministic serial scheduler + follow).
+- **Extensible oracle**: the five built-in invariants plus custom callbacks
+  (`inv_register`/`inv_report`, up to 16 named invariants) and, for binaries without oracle
+  hooks, lightweight assertions `wb oracle --expect-exit N --expect-output TEXT`
+  (`--forbid-exit/--forbid-output/--args/--invariants FILE`). `wb covloop` exits non-zero
+  when a target prints no `COV` lines instead of silently reporting `cov=0`.
 - **First divergence** between two traces by syscall sequence (`wb diff`), with fault
   annotations (`FAULT=disk_errno`, `FAULT=net_loss`, `FAULT=virt_sleep`).
 - **Fault injection** at an exact sequence point from the seed: disk errno (EIO/ENOSPC/…),
@@ -285,6 +295,10 @@ above restores the HTTP 10× arm.
   `getrandom` (error-injection whitelist only has `__do_sys_ni_syscall` on stock 6.8).
 - **A3 does not intercept RDRAND/RDSEED** (`arch_get_random_*`); boot with `nokaslr
   random.trust_cpu=off` for full kernel RNG determinism.
+- **The userspace tracer is Linux x86_64 only** (ptrace + x86_64 syscall numbers). On macOS
+  / arm64 hosts `wb` builds and the seed tooling works, but `wb run/oracle/covloop` need a
+  Linux x86_64 box (egress-a / container / VM); arm64 has only the kernel-level route
+  (`kernel/arm64/`). This was gap 5 of the [`pcache-proto pilot`](docs/pilot-pcache-proto.md).
 - **eBPFOS 7.1.8 is an x86-64 kernel image with a 5-level paging bug.** The bundle crashes
   on any host that boots LA57 (`copy_table+0x8f` in `ptview.c`); use `no5lvl` (or the
   shipped `ptview-5level.patch`) — see `docs/ebpfos-5level.md`. The component layer is
@@ -319,6 +333,9 @@ What **can** run in GitHub Actions (no kernel changes, no KVM):
 - fault injection + invariant oracle (`wb oracle ... --expect atomicity`, and a clean
   workload with `--forbid ...`)
 - a short coverage loop smoke (`wb covloop --iters 100 --reps 1`)
+- the installed template (`ci/world-balance.yml`) has `WB_BUILD` / `WB_RUN` placeholders and
+  a guard that fails until they name this repository's own target — a green run means the
+  repo's own binary was built and traced (see the [`pcache-proto pilot`](docs/pilot-pcache-proto.md))
 - on arm64 runners (`ubuntu-24.04-arm`, `.github/workflows/formal.yml` job `arm64`): the wb
   CLI builds with `ftlc-a64-linux` and the seed tooling runs. The FTLC download picks
   `ftlc-x64-linux` / `ftlc-a64-linux` from `uname -m`; the x86_64-only ptrace steps are
