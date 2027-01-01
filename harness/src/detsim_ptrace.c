@@ -966,6 +966,7 @@ static int serial_pick(ds_state_t *S) {
 }
 
 static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
+    S->next_ord = 0;   /* renumber deterministically from 1; sched.pick actors are 1-based */
     for (int i = 0; i < DS_MAX_PROCS; i++)
         if (S->procs[i].used) { S->procs[i].state = PS_READY; S->procs[i].ord = ++S->next_ord; }
     while (*alive) {
@@ -1020,7 +1021,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             ps = proc_add(S, p);
             if (ps) {
                 ps->state = PS_READY;
-                ps->ord = ++S->next_ord;
+                if (!ps->ord) ps->ord = ++S->next_ord;
                 ds_ptrace(DS_PTRACE_SETOPTIONS, p, NULL, (void *)opts);
             }
             continue;
@@ -1068,7 +1069,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 ds_proc *cp = proc_add(S, (pid_t)msg);
                 if (cp) {
                     cp->state = PS_READY;
-                    cp->ord = ++S->next_ord;
+                    if (!cp->ord) cp->ord = ++S->next_ord;
                     cp->pending_stop = 1;
                     ds_ptrace(DS_PTRACE_SETOPTIONS, (pid_t)msg, NULL, (void *)opts);
                 }
