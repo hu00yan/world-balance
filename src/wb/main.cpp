@@ -18,7 +18,9 @@ void print_usage() {
         "  wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K]\n"
         "  wb scan --bin BIN [--ops FILE] [--n N] [--rng N] [--out FILE]\n"
         "  wb covloop [--iters N] [--reps N] [--arms covbh,blind] [--target BIN] [--ops FILE]\n"
-        "  wb install --into REPO [--with-skill] [--with-ci] [--force]\n");
+        "  wb install --into REPO [--with-skill] [--with-ci] [--force]\n"
+        "  wb multi [--arm sim|socket|verify] [--nodes N] [--seed S] [--end-ms MS]  multi-node lockstep\n"
+        "  wb tree build|verify|replay|list|show|path ...   QEMU snapshot tree (qemu/tree/detsim-tree)\n");
 }
 }  // namespace wb
 
@@ -39,6 +41,8 @@ int main(int argc, char** argv) {
     if (cmd == "covloop") return wb::cmd_covloop(args);
     if (cmd == "scan") return wb::cmd_scan(args);
     if (cmd == "install") return wb::cmd_install(args);
+    if (cmd == "multi") return wb::cmd_multi(args);
+    if (cmd == "tree") return wb::cmd_tree(args);
     if (cmd == "--help" || cmd == "-h" || cmd == "help") {
         wb::print_usage();
         return 0;
