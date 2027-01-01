@@ -469,6 +469,8 @@ typedef struct {
     struct { int real; int virt; } shmid[32];
     int shmid_n;
     int next_shmid;
+    struct { pid_t pid; int ord; } dead[64];
+    int dead_n;
     /* fd -> path map for the disk.errno `path=` filter (filled at open/openat exit) */
     struct { pid_t pid; int fd; char path[96]; } fdpath[64];
     int fdpath_n;
@@ -507,6 +509,20 @@ static ds_proc *proc_add(ds_state_t *S, pid_t pid) {
         }
     }
     return NULL;
+}
+
+static int ord_for_real(ds_state_t *S, pid_t pid) {
+    for (int i = 0; i < DS_MAX_PROCS; i++)
+        if (S->procs[i].used && S->procs[i].pid == pid) return S->procs[i].ord;
+    for (int i = 0; i < S->dead_n; i++)
+        if (S->dead[i].pid == pid) return S->dead[i].ord;
+    return 0;
+}
+
+static void remember_dead(ds_state_t *S, pid_t pid, int ord) {
+    for (int i = 0; i < S->dead_n; i++)
+        if (S->dead[i].pid == pid) { S->dead[i].ord = ord; return; }
+    if (S->dead_n < 64) { S->dead[S->dead_n].pid = pid; S->dead[S->dead_n].ord = ord; S->dead_n++; }
 }
 
 static pid_t real_for_virt(ds_state_t *S, unsigned long long v) {
@@ -683,6 +699,44 @@ static unsigned long long digest_sockaddr(pid_t pid, unsigned long addr, size_t 
     return ds_fnv1a(0xcbf29ce484222325ULL, b, n);
 }
 
+/* Number of real arguments for x86_64 syscalls that reach the generic detail
+ * path.  Unused argument registers can hold uninitialised values; they must not
+ * enter the trace digest. */
+static int ds_syscall_nargs(long nr) {
+    switch (nr) {
+    case 15: case 24: case 39: case 102: case 104: case 107: case 108: case 110:
+    case 112: case 152: case 162: case 186: case 219:
+        return 0;
+    case 12: case 22: case 57: case 58: case 59: case 63: case 80: case 284:
+    case 291: case 294: case 306:
+        return 1;
+    case 11: case 26: case 27: case 28: case 33: case 40: case 48: case 51: case 52:
+    case 77: case 79: case 82: case 83: case 85: case 90: case 91: case 97: case 98:
+    case 137: case 138: case 140: case 142: case 143: case 145: case 146: case 147:
+    case 148: case 149: case 150: case 158: case 160: case 161: case 200: case 224:
+    case 225: case 226: case 227: case 229: case 255: case 273: case 282: case 283:
+    case 287: case 288: case 290: case 293: case 317: case 329: case 332:
+        return 2;
+    case 7: case 8: case 10: case 16: case 19: case 20: case 32: case 54: case 55: case 72: case 78: case 89:
+    case 92: case 93: case 141: case 144: case 203: case 204: case 213: case 217:
+    case 222: case 234: case 246: case 254: case 258: case 263: case 268: case 269:
+    case 274: case 292: case 300: case 309: case 314: case 318: case 324: case 325:
+    case 330: case 334: case 425: case 426: case 427: case 432: case 433: case 434:
+    case 435:
+        return 3;
+    case 13: case 14: case 61: case 223: case 233: case 257: case 260: case 262: case 264:
+    case 267: case 276: case 278: case 280: case 286: case 289: case 302: case 307:
+    case 315: case 424: case 428: case 429: case 430: case 431:
+        return 4;
+    case 56: case 23: case 188: case 247: case 271: case 299: case 316:
+        return 5;
+    case 9: case 270: case 275: case 326:
+        return 6;
+    default:
+        return 4;
+    }
+}
+
 static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
                                pid_t pid, long nr, const unsigned long long a[6]) {
     ps->detail[0] = 0;
@@ -815,8 +869,11 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
         det_cat(ps->detail, sizeof ps->detail, "path=%s", det_trace_path(tmp, trp, sizeof trp));
         break;
     default: {
+        int n = ds_syscall_nargs(nr);
+        if (n > 6) n = 6;
         int first = 1;
-        for (int i = 0; i < 4; i++) det_cat_a(ps->detail, sizeof ps->detail, i, a[i], &first);
+        for (int i = 0; i < n; i++) det_cat_a(ps->detail, sizeof ps->detail, i, a[i], &first);
+        if (first) det_cat(ps->detail, sizeof ps->detail, "args=none");
         break;
     }
     }
@@ -911,9 +968,13 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                     break;
                 }
         }
-        if (nr == 62 /*kill*/ || nr == 200 /*tkill*/ || nr == 234 /*tgkill*/) {
+        if (nr == 62 /*kill*/ || nr == 200 /*tkill*/ || nr == 234 /*tgkill*/ || nr == 61 /*wait4*/) {
             pid_t rp = real_for_virt(S, a[0]);
             if (rp) { r.rdi = (unsigned long long)rp; set_regs(ps->pid, &r); }
+        }
+        if (nr == 247 /*waitid*/ && a[0] == 1 /*P_PID*/) {
+            pid_t rp = real_for_virt(S, a[1]);
+            if (rp) { r.rsi = (unsigned long long)rp; set_regs(ps->pid, &r); }
         }
         ps->open_path[0] = 0;
         if (nr == DS_NR_open || nr == DS_NR_openat) {
@@ -1156,7 +1217,9 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (ps->buf_digest_at_exit && ret > 0) {
             size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
             const char *fp = ps->buf_digest_at_exit == 1 ? ds_fdpath_get(S, ps->pid, (int)ps->args[0]) : NULL;
-            if (fp && !strcmp(fp, "/proc/meminfo")) {
+            int proc_volatile = fp && (!strcmp(fp, "/proc/meminfo") ||
+                (!strncmp(fp, "/proc/", 6) && strlen(fp) > 5 && !strcmp(fp + strlen(fp) - 5, "/stat")));
+            if (proc_volatile) {
                 det_cat(ps->detail, sizeof ps->detail, " data=proc");
             } else {
                 unsigned long long d = digest_mem(ps->pid, ps->args[1], len);
@@ -1187,6 +1250,9 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                 if (cp && cp->ord) logged_ret = cp->ord;
                 else logged_ret = 1000000LL + (++S->synth_seq);
                 pid_virt = 1;
+            } else if (nr == 61 /*wait4*/ || nr == 247 /*waitid*/) {
+                int o = ord_for_real(S, (pid_t)ret);
+                if (o) { logged_ret = o; pid_virt = 1; }
             } else if (cp && cp->ord) {
                 logged_ret = cp->ord;
             }
@@ -1275,6 +1341,18 @@ static int serial_pick(ds_state_t *S) {
     return best >= 0 ? S->procs[best].pid : 0;
 }
 
+static pid_t serial_parked_stop(ds_state_t *S, int *st_out) {
+    for (int ord = 1; ord <= S->next_ord; ord++)
+        for (int i = 0; i < DS_MAX_PROCS; i++) {
+            ds_proc *p = &S->procs[i];
+            if (!p->used || p->state != PS_PARKED || p->ord != ord) continue;
+            int st = 0;
+            pid_t r = waitpid(p->pid, &st, WNOHANG);
+            if (r == p->pid) { *st_out = st; return r; }
+        }
+    return 0;
+}
+
 static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
     S->next_ord = 0;   /* renumber deterministically from 1; sched.pick actors are 1-based */
     for (int i = 0; i < DS_MAX_PROCS; i++)
@@ -1293,10 +1371,9 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                  * scheduler deadlock: the kernel re-readies the tracee when its fd/timer
                  * becomes ready. */
                 for (int tries = 0; tries < 5000; tries++) {
-                    int st2;
-                    pid_t p2 = waitpid(-1, &st2, 1 /*WNOHANG*/);
+                    int st2 = 0;
+                    pid_t p2 = serial_parked_stop(S, &st2);
                     if (p2 > 0) { pending_p = p2; pending_st = st2; break; }
-                    if (p2 < 0) break;
                     usleep(1000);
                 }
                 if (!pending_p) {
@@ -1310,7 +1387,8 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 ps->state = PS_RUNNING;
                 S->last_ord = ps->ord;
                 S->running_pid = nxt;
-                ds_ptrace(DS_PTRACE_SYSCALL, nxt, NULL, NULL);
+                if (!ps->pending_stop)
+                    ds_ptrace(DS_PTRACE_SYSCALL, nxt, NULL, NULL);
             }
         }
         int st;
@@ -1319,8 +1397,9 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             p = pending_p; st = pending_st; pending_p = 0; pending_st = 0;
         } else {
             int spins = 0;
+            pid_t rp = S->running_pid;
             for (;;) {
-                p = waitpid(-1, &st, 1 /*WNOHANG*/);
+                p = waitpid(rp, &st, 1 /*WNOHANG*/);
                 if (p != 0) break;
                 if (++spins > 250) break;
                 usleep(200);
@@ -1335,7 +1414,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
         if (p < 0) break;
         if (WIFEXITED(st) || WIFSIGNALED(st)) {
             ds_proc *ps = proc_find(S, p);
-            if (ps) { ps->used = 0; ps->state = PS_GONE; }
+            if (ps) { remember_dead(S, p, ps->ord); ps->used = 0; ps->state = PS_GONE; }
             if (p == child) {
                 S->root_exited = 1;
                 S->root_status = WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
@@ -1359,7 +1438,11 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             }
             continue;
         }
-        if (ps->pending_stop) { ps->pending_stop = 0; continue; }
+        if (ps->pending_stop) {
+            ps->pending_stop = 0;
+            ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
+            continue;
+        }
         if (p != S->running_pid) { S->running_pid = p; ps->state = PS_RUNNING; }
         if (sig == (SIGTRAP | 0x80)) {
             int was_in = ps->in_sys;
@@ -1459,7 +1542,7 @@ int ds_trace_run(char *const argv[], const ds_cfg *cfg, ds_result *res) {
         if (p < 0) break;
         if (WIFEXITED(st) || WIFSIGNALED(st)) {
             ds_proc *ps = proc_find(S, p);
-            if (ps) ps->used = 0;
+            if (ps) { remember_dead(S, p, ps->ord); ps->used = 0; }
             if (p == child) {
                 S->root_exited = 1;
                 if (WIFEXITED(st)) S->root_status = WEXITSTATUS(st);
