@@ -17,8 +17,8 @@ Both forms are listed from here on:
 |---|---|---|---|---|
 | 6.12.99 pin, full stack, before this work | 1.01–1.07 s | 1.70–1.77 s | 0.62× | 1.62× |
 | 6.18.71 candidate, full stack, before | 1.07 s | 1.72 s | 0.62× | 1.60× |
-| **6.12.99 pin, after (mask 45 + scx + RNG)** | **0.68–0.71 s** | 1.72 s | **0.40×** | **2.48×** |
-| **6.18.71 candidate, after** | **0.69–0.75 s** | 1.72 s | **0.42×** | **2.39×** |
+| **6.12.99 pin, after (mask 45 + scx + RNG)** | **0.69–0.72 s** | 1.72 s | **0.40×** | **2.46×** |
+| **6.18.71 candidate, after** | **0.70–0.82 s** | 1.72 s | **0.42×** | **2.39×** |
 
 Host native = same FTLC binary on the host, `/dev/shm` (tmpfs), `mitigations=off pti=off`
 only inside the guest (the host cannot turn its own mitigations off, which is why the
@@ -144,6 +144,15 @@ Same session, same box, 3–5 reps each (`mitigations=off pti=off`, `-smp 1 -m 1
   costs more than the global raw tracepoint (int3 trap); kept out.
 - **The 0.79 s number recorded for 6.18 was not reproducible today** (same build: 1.07 s);
   treat cross-day guest numbers as ±30 % and always re-measure host native beside them.
+
+## 5b. Rebuild hygiene (a trap hit while measuring)
+
+`~/wb-kernel-6.18/linux-6.18.71` on egress-a is shared: another thread edited
+`kernel/sched/ext.c` after the recorded 6.18 build, so a plain `make bzImage` in that
+tree produces a kernel whose A4 hash is nondeterministic (it was the ext.c edit, not
+this patch). The 6.18 kernel used for every number here was rebuilt from the pristine
+`linux-6.18.71.tar.xz` plus `apply_patches` / `apply_rng_patch` / `apply_scx_618_patch`
+from main; that build reproduces `ccaf76fe843c8580` 100/100.
 
 ## 6. Residual ceiling
 
