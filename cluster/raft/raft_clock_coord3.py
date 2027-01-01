@@ -81,7 +81,7 @@ def run(args):
             "-kernel", args.kernel, "-initrd", args.initrd,
             "-cpu", "qemu64,-rdrand,-rdseed",
             "-icount", f"shift={args.shift},sleep=off,align=off",
-            "-append", f"console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog gov=1 nodes={n} fault_k={args.fault_k} id={gid} ip={ip} seed={args.seed} n={args.n}",
+            "-append", f"console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog gov=1 branch={1 if args.fault else 0} nodes={n} fault_k={args.fault_k} id={gid} ip={ip} seed={args.seed} n={args.n}",
             "-serial", "file:" + console,
             "-chardev", f"socket,id=gs{gid},path={sp},server=on,wait=off",
             "-serial", f"chardev:gs{gid}",
@@ -122,22 +122,35 @@ def run(args):
         D = 0
         max_skew = 0
         killed = None
+        fault_sent = False
         t0 = time.time()
         while D < max_ns:
             active = [i for i, g in enumerate(qs) if not g["dead"]]
             if active and all("RAFT_RESULT" in open(qs[i]["console"], errors="ignore").read() for i in active):
                 break
-            # fault: the leader crashes its Raft instance after FAULT_READY
+            # fault: leader waits at FAULT_READY; coordinator tells it to crash,
+            # then freezes the guest once the Raft instance has shut down.
             if args.fault_k >= 0 and killed is None:
-                for i in active:
-                    txt = open(qs[i]["console"], errors="ignore").read()
-                    if "FAULT_READY" in txt:
-                        qs[i]["faulted"] = True
-                        qs[i]["q"].cmd("stop")
-                        qs[i]["dead"] = True
-                        killed = i
-                        print(f"FAULT_KILLED id={i} virtual_ms={D//1_000_000} wall_s={time.time()-t0:.2f}", flush=True)
-                        break
+                if not fault_sent:
+                    marker = f"set k{args.fault_k - 1} "
+                    ready = any("FAULT_READY" in open(qs[i]["console"], errors="ignore").read() for i in active)
+                    caught_up = all(marker in open(qs[i]["console"], errors="ignore").read() for i in active)
+                    if ready and caught_up:
+                        for i in active:
+                            if "FAULT_READY" in open(qs[i]["console"], errors="ignore").read():
+                                qs[i]["sock"].send({"cmd": "fault", "crash": True})
+                                fault_sent = True
+                                print(f"FAULT_SENT id={i} virtual_ms={D//1_000_000} wall_s={time.time()-t0:.2f}", flush=True)
+                                break
+                else:
+                    for i in active:
+                        txt = open(qs[i]["console"], errors="ignore").read()
+                        if "FAULT_SHUTDOWN" in txt:
+                            qs[i]["q"].cmd("stop")
+                            qs[i]["dead"] = True
+                            killed = i
+                            print(f"FAULT_KILLED id={i} virtual_ms={D//1_000_000} wall_s={time.time()-t0:.2f}", flush=True)
+                            break
             active = [i for i, g in enumerate(qs) if not g["dead"]]
             D += slice_ns
             for i in active:

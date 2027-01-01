@@ -181,12 +181,10 @@ def run(args):
                 break
             # detect pre-snapshot FAULT_READY (node0 blocks waiting for decision)
             if phase == "pre":
-                hit = False
-                for i in active:
-                    if "FAULT_READY" in open(qs[i]["console"], errors="ignore").read():
-                        hit = True
-                        break
-                if hit:
+                marker = f"set k{args.fault_k - 1} "
+                hit = any("FAULT_READY" in open(qs[i]["console"], errors="ignore").read() for i in active)
+                caught_up = all(marker in open(qs[i]["console"], errors="ignore").read() for i in active)
+                if hit and caught_up:
                     for g in qs:
                         res = g["q"].cmd("human-monitor-command", {"command-line": "savevm cp1"})
                         if "error" in res or "Error" in str(res.get("return", "")):

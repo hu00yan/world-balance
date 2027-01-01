@@ -9,7 +9,7 @@ N=20 commands, 20 ms slices; all results reproduced 4/4 runs:
 - **No fault baseline (4/4):** nodes 0/1/2 all match
   `cmd_hash=13bf853ff64d96b6 log_hash=9e490feaa16bbdf2 state_hash=a8a2ea79068cdb4e`.
 - **Leader crash at k8 (4/4):** nodes 1/2 (survivors) match
-  `cmd_hash=c3cdd8531dc8cc10 log_hash=3e18adf46668a744 state_hash=1316556740458af0`.
+  `cmd_hash=4e543caff6c6ff3f log_hash=9bc848d8f8aa111d state_hash=a8a2ea79068cdb4e`.
 - **Multiverse branch rollback (4/4):** at `FAULT_READY` (after k8 applied,
   before the crash) all three guests are checkpointed with QMP `savevm cp1`.
   After `loadvm cp1`, branch A continues with the fault skipped and matches the
@@ -29,7 +29,8 @@ make cluster-raft-multiverse RAFT_RUNS=4   # 3 guests, savevm/loadvm, 4 runs
 
 Implementation: `raft_clock_branch3.py` snapshots at `FAULT_READY`, replays
 branch A/B from the same checkpoint, and compares against the two baselines;
-`raft_clock_coord3.py` and `main.go` carry the 3-node/fault protocol.
+`raft_clock_coord3.py` and `main.go` carry the 3-node/fault protocol. See
+`docs/raft-demo.md` for the one-command demo record and narration script.
 
 `main.go` is a guest `/init` that links unmodified `github.com/hashicorp/raft
 v1.7.2` with **default Raft config** (no timeout overrides) over a TCP relay
@@ -86,7 +87,7 @@ Baseline vs fault (seed=7, N=20, `--slice-ms 20 --shift 0`, 4 runs each):
 | arm | runs | nodes | cmd_hash | log_hash | state_hash |
 |---|---|---|---|---|---|
 | no fault | 4/4 | 0/1/2 | `13bf853ff64d96b6` | `9e490feaa16bbdf2` | `a8a2ea79068cdb4e` |
-| leader crash at k8 | 4/4 | 1/2 | `c3cdd8531dc8cc10` | `3e18adf46668a744` | `1316556740458af0` |
+| leader crash at k8 | 4/4 | 1/2 | `4e543caff6c6ff3f` | `9bc848d8f8aa111d` | `a8a2ea79068cdb4e` |
 
 All four runs in each arm matched every surviving node; the fault arm has
 different hashes from baseline because the crash changes Raft terms/log and
