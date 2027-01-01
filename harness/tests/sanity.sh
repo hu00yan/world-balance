@@ -71,15 +71,22 @@ else
   bad "3b. net loss: rc=$rc (want 4)"
 fi
 
-# 3c. net delay 10 ms on 2 ops (4 socket calls) -> wall time >= 35 ms
+# 3c. net delay advances the VIRTUAL clock (FLT-3): 2 ops -> 4 socket calls, no wall sleep.
+#     Same seed twice must MATCH; each affected socket call records FAULT=net_delay + advance_ns.
+$BIN/tracesample --trace "$TMP/delay1.trace" --net-delay 10 --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/delay1.out"
 t0=$(date +%s%N)
-$BIN/tracesample --trace "$TMP/delay.trace" --net-delay 10 --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/delay.out"
+$BIN/tracesample --trace "$TMP/delay2.trace" --net-delay 200 --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/delay2.out"
 t1=$(date +%s%N)
+$BIN/tracesample --trace "$TMP/delay3.trace" --net-delay 10 --quiet -- $BIN/target transact "$DATA" 2 > "$TMP/delay3.out"
+nd=$(grep -c 'FAULT=net_delay' "$TMP/delay1.trace")
+adv=$(grep -c 'FAULT=net_delay advance_ns=10000000' "$TMP/delay1.trace")
 ms=$(( (t1 - t0) / 1000000 ))
-if [ $ms -ge 35 ]; then
-  ok "3c. net delay: wall=${ms}ms for 2 ops @10ms/socket-call"
+if [ "$nd" -ge 4 ] && [ "$adv" -ge 4 ] && [ "$ms" -lt 600 ] && \
+   $BIN/tracediff "$TMP/delay1.trace" "$TMP/delay3.trace" > "$TMP/delay.diff"; then
+  ok "3c. net delay: $nd socket calls advanced the virtual clock 10ms each (no wall sleep; 200ms/call run took ${ms}ms), same seed MATCH"
 else
-  bad "3c. net delay: wall=${ms}ms (expected >=35)"
+  bad "3c. net delay: FAULT=net_delay x$nd advance10ms x$adv wall=${ms}ms (want >=4 >=4 <600, MATCH)"
+  cat "$TMP/delay.diff" 2>/dev/null || true
 fi
 
 # 3d. clock jump 5000 ms at start

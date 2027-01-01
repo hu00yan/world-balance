@@ -37,7 +37,7 @@ different faults, one hash). `effect.*` ops keep their open `value` field.
 | `clock.jump` | `at`, `ms`, `until` | jump the virtual clock by `ms` once at/after trace sequence `at` |
 | `disk.errno` | `at`, `errno`, `ops` (mask/names), `count`, `pct`, `path`, `until` | inject `errno` on disk syscalls at/after `at`; `ops` picks which (write/pwrite 1, fsync/fdatasync 2, open/openat 4, read/pread 8, default 15); `count` = how many times, 0 = unlimited; `pct` = probability drawn from `hash(seed,seq)%100 < pct` (absent = always); `path` = glob on the opened path (fd→path resolved from `open`) |
 | `net.loss` | `at`, `pct`, `until` | deterministic packet loss percentage on socket calls from `at` |
-| `net.delay` | `at`, `ms`, `until` | delay per socket call from `at` |
+| `net.delay` | `at`, `ms`, `until` | from `at`, each socket call advances the virtual clock by `ms` (deterministic, no wall sleep); trace records `FAULT=net_delay advance_ns=<ns>` |
 | `sched.pick` | `at`, `actor` | serial scheduler: at decision point `at`, run tracee ordinal `actor` (implies follow/serial mode) |
 | `proc.kill` | `at`, `actor`, `count`, `signal` | deliver `signal` (SIGKILL default) to tracee ordinal `actor` (0 = root) at sequence point `at` |
 | `proc.pause` | `at`, `actor`, `until` | parsed and hashed; the ptrace tracer does not enforce it yet |
