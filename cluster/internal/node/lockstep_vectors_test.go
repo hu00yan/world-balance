@@ -76,3 +76,30 @@ func TestLockstepStepDeterministic(t *testing.T) {
 		t.Fatal("same-seed traces differ")
 	}
 }
+
+func TestLockstepNodeVectors(t *testing.T) {
+	n := New(Config{Seed: 7, ID: 1, N: 2, EndNs: 10000000})
+	if n.state != 0xec779c3693f88501 {
+		t.Fatalf("initial state=%016x", n.state)
+	}
+	_ = n.Step(StepIn{At: 0, Kind: KindInit})
+	if n.timer != 1111649 {
+		t.Fatalf("init timer=%d", n.timer)
+	}
+	out := n.Step(StepIn{At: n.timer, Kind: KindTimer})
+	if n.state != 0x85d3314bcb234402 || n.timer != 2138849 || n.reqSeq != 1 || n.pkt != 1 {
+		t.Fatalf("timer state=%016x timer=%d req=%d pkt=%d", n.state, n.timer, n.reqSeq, n.pkt)
+	}
+	if len(out.Wires) != 1 || out.Wires[0].Dst != 0 || out.Wires[0].Pkt != 1 ||
+		out.Wires[0].DelayNs != 503836 || out.Wires[0].Msg.Payload != 0x601276458f7d3bf5 {
+		t.Fatalf("timer wire=%+v", out.Wires)
+	}
+	n0 := New(Config{Seed: 7, ID: 0, N: 2, EndNs: 10000000})
+	m := out.Wires[0].Msg
+	o0 := n0.Step(StepIn{At: 1000000, Kind: KindMsg, Msg: &m})
+	if n0.state != 0xf1b166cb189ffdd4 || n0.pkt != 1 || len(o0.Wires) != 1 ||
+		o0.Wires[0].Dst != 1 || o0.Wires[0].Pkt != 1 || o0.Wires[0].DelayNs != 236232 ||
+		o0.Wires[0].Msg.Payload != 0xc1aa4969c5b62cd6 {
+		t.Fatalf("msg state=%016x pkt=%d wires=%+v", n0.state, n0.pkt, o0.Wires)
+	}
+}

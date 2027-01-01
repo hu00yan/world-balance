@@ -18,6 +18,16 @@ SplitMix64 stream, FNV-1a 64 + SHA-256 trace hash, seeded link model
 (`delay = 200–800 µs`, `loss = 20%`, keyed by `seed, src, dst, pkt`). No node
 ever reads wall time or the OS RNG.
 
+## Single-process vs socket-lockstep equivalence
+
+`./wb multi --verify --nodes 2 --seed 7 --end-ms 10` builds on the same seed,
+runs `multid sim` and `scripts/run_lockstep.sh` (socket-lockstep coordinator +
+node processes), parses every `NODE_HASH arm=... node=N fnv1a=...` line, and
+asserts the per-node FNV hashes are identical. It is wired into CI. The
+equivalence range is the deterministic node state machine, logical clock,
+seeded RNG and seeded link model; QEMU boot/device state, real network stack and
+wall-clock timing are outside this assertion (covered by the measured QEMU arm).
+
 ## QEMU arm protocol
 
 - Guest: `guestd` (linux/amd64 static `/init`) opens `/dev/ttyS1`, a QEMU

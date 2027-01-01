@@ -9,6 +9,7 @@ import Sched
 import Ebpfos
 import EffectHandle
 import Lockstep
+import NodeModel
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -144,3 +145,11 @@ import Lockstep
 #print axioms DetsimLockstep.lockstep_vector_rng0
 #print axioms DetsimLockstep.lockstep_vector_delay0
 #print axioms DetsimLockstep.lockstep_vector_drop1
+
+-- full node state-machine vectors (NodeModel.lean)
+#print axioms DetsimLockstep.node_vector_initial_state
+#print axioms DetsimLockstep.node_vector_init_timer
+#print axioms DetsimLockstep.node_vector_timer_state
+#print axioms DetsimLockstep.node_vector_timer_wire
+#print axioms DetsimLockstep.node_vector_msg_state
+#print axioms DetsimLockstep.node_vector_msg_wire
