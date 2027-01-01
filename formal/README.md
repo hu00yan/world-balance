@@ -610,3 +610,46 @@ assertions are written and registered but were **not** machine-checked in this
 run; `formal/verify.sh` reports the existing `[cbmc] NOT MEASURED` line. The
 claim is limited to the extracted pure decision logic: the BPF bytecode bodies
 themselves and the `kernel/a4` loader's raw `bpf()` calls are not refined.
+
+---
+
+# arm64 vDSO dispatch, 4096-byte cap, kernel RNG patch body (Lean 4, N-7 / RNG-1)
+
+`VdsoRng.lean` makes the three N-7 residuals explicit on top of `RngTask.lean`:
+
+**1. arm64 vDSO `vgetrandom` dispatch** (`arch/arm64/kernel/vdso/vgetrandom.c`,
+`apply_arm64_vdso_patch.py`). `vdispatch hasFpsimd opaqueAllOnes noArgs`:
+`ARM64_HAS_FPSIMD` → `cvdso` (opaque vDSO state, bypasses the seeded syscall
+table); else the `opaque_len == ~0UL && !buffer && !len && !flags` probe → `-ENOSYS`;
+else `syscall`. `vdispatchPatched` always `syscall`.
+
+| theorem | statement (informal) |
+|---|---|
+| `patched_always_syscall` | the patched dispatcher always takes the syscall path |
+| `unpatched_cap_takes_cvdso`, `unpatched_cap_takes_cvdso_any` | with the FP/SIMD cap the unpatched vDSO takes the opaque generator (the N-7 bypass witness) |
+| `unpatched_no_cap_syscall`, `unpatched_enosys_guard` | without the cap: syscall, or `-ENOSYS` on the probe |
+| `patched_arm64_eq_x86`, `patched_length` | **patched arm64 = x86 fill** (same seeded bytes, exact length) |
+| `unpatched_returns_opaque` | unpatched-with-cap returns the opaque bytes whatever the seed |
+| `opaque_zero_differs_from_seeded` | concrete witness (`decide`): zero opaque block ≠ seeded x86 stream for task (seed 7, pid 1, tgid 1) |
+| `enosys_delivers_nothing` | the `-ENOSYS` probe returns no bytes |
+| `x86Fill_state`, `n7_arm64_patched_replays` | same `(key, ctr)` ⇒ identical patched-arm64 bytes (replay / seed sensitivity) |
+
+**2. eBPFOS getrandom cap** `rngCap = 4096`: `ebpfosGetrandom s len` serves
+`len ≤ 4096` from the seeded stream and returns `-EINVAL` above.
+
+`cap_is_4096`, `cap_exact_4096`, `cap_below_ok_len`, `cap_above_einval`,
+`cap_boundary_refuses_4097`, `cap_replay`, `cap_divergence` (above the cap the
+unbounded fill would still produce `len` bytes — the cap is the one bounded
+exception to `RandContract.length`).
+
+**3. Kernel RNG patch body** (`detsim_rng_next64`, `detsim_rng_fill`,
+`detsim_rng_on()` gate, `get_random_u64` fast path):
+`kernel_next64_matches_body`, `kernel_next64_ctr`, `kernel_fill_length`,
+`kernel_fill_ctr_strict`, `kernel_fill_first_chunk`, `gate_active_uses_seeded`,
+`gate_inactive_ignores_seed`, `gate_inactive_nondeterministic`,
+`u64_matches_next64`, `u32_deterministic`, `u32_advances_ctr`.
+
+**Not covered here:** the kernel patch body is not refined by CBMC (there is no
+shared C twin of `detsim_rng_fill`); the arm64 vDSO path is a model witness, not
+a trace differential (the arm64 differential probe is a separate N-7 item); the
+4096 cap is modelled on the eBPFOS component, not wired to a live run.
