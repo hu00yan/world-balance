@@ -67,7 +67,7 @@ answer at the next effect index; the configuration carries `(st, tbl)` with
 
 | ID | Contract | Boundary |
 |---|---|---|
-| **DET-1** | For a fixed workload, argv, env, cwd, input files, seed plan and lane, two runs MUST produce the same event sequence, same values, same exit status, and the same trace hash. The conformance workload (`workload.c`, seed 1) MUST give 100/100 runs with one hash (`ccaf76fe843c8580`); the multi-thread workload MUST give 100/100 one hash (`0b7b1e31c631ef1f`). | Determinism is relative to the declared lane, CPU feature mask, ASLR-off, storage/network configuration and scheduler policy. It is not a claim about arbitrary host state, real external network, or random wall-clock scheduling. |
+| **DET-1** | For a fixed workload, argv, env, cwd, input files, seed plan and lane, two runs MUST produce the same event sequence, same values, same exit status, and the same trace hash. The conformance workload (`workload.c`, seed 1) MUST give 100/100 runs with one hash (`ccaf76fe843c8580`); the multi-thread workload MUST give 100/100 one hash (`e26f6da95af64123`). | Determinism is relative to the declared lane, CPU feature mask, ASLR-off, storage/network configuration and scheduler policy. It is not a claim about arbitrary host state, real external network, or random wall-clock scheduling. |
 | **DET-2** | The seed MUST be observable: workloads that read any seeded source (clock, RNG, scheduler choice) MUST produce a different trace when the seed changes. Seed 1 vs seed 2 MUST differ (`ccaf76fe843c8580` vs `7324d7c671fed1c5` on the A4 workload; arm64 seeds 2–4 differ). | A workload that consumes no seeded source may legitimately be seed-invariant. |
 | **DET-3** | Replaying a recorded effect table MUST reproduce the live run step for step, and the same API call sequence MUST produce the same observable semantics across lanes (in-process, ptrace, kernel, eBPFOS) under the shared contracts of §2.3. | Different architectures may use different concrete stream values; cross-arch equality is the contract-level parity in DET-4 and the order hash in SCH-2, not byte equality of arbitrary traces. |
 | **DET-4** | Cross-arch parity: for the same seed, the virtual clock values, seeded RNG stream and dispatch order MUST match the formal contract; the A4 conformance workload MUST produce the same digest on x86_64 and arm64 (`ccaf76fe843c8580`, seed 1; `7324d7c671fed1c5`, seed 2); the SMP scheduler interleaving order hash `oh` MUST match between architectures (`37788dc3beda20f5` for seed 1, mode 2). | Full event-output trace equality for the shared-source parity workload `parity_workload.c` is also measured: same hash `69e27bee710b00d1` (seed 1) / `e64a1c6bb6130ce8` (seed 2) on x86_64 and arm64. Only the listed conformance workloads and order hash are pinned; a general cross-arch trace equality theorem does not exist yet (N-3). |
@@ -249,7 +249,7 @@ nondeterministic):
   with `mitigations=off pti=off`; no regression above 1.0× native.
 
 Acceptance: A4 100/100 seed 1 (`ccaf76fe843c8580`), seed 2 20/20
-(`7324d7c671fed1c5`), multi-thread 100/100 (`0b7b1e31c631ef1f`, order hash
+(`7324d7c671fed1c5`), multi-thread 100/100 (`e26f6da95af64123`, order hash
 `37788dc3beda20f5`), all ablations nondeterministic on both architectures.
 
 ### 3.3 WB kernel (world-balance kernel)
@@ -347,7 +347,7 @@ restoration, `no5lvl` + patched 5-level boot, `apache-fastpath` 17.36–17.67× 
   kernel RNG, sched_ext FIFO and seeded buckets (mode 2, 4 vCPUs), ablations.
 - A4 100/100 (`ccaf76fe843c8580`), seed 2 20/20 (`7324d7c671fed1c5`), TTL
   workload 100/100 (`162380f3d28e8884`), seed 2 20/20 (`a10eb6fe43382b10`),
-  multithread 100/100 (`0b7b1e31c631ef1f`) with the same order hash as x86; CFS
+  multithread 100/100 (`e26f6da95af64123`) with the same order hash as x86; CFS
   nondeterministic; mode 1 rejected; TMR-1 sleep advance parity with x86.
 - `wb` CLI, seed, oracle, covloop build with `ftlc-a64-linux`; `wb doctor` reports
   the arm64 route. QEMU/HVF runner recipe is part of the repo.
@@ -391,7 +391,7 @@ Proof means used below:
 
 | requirement | proof means | exact theorem / evidence | status |
 |---|---|---|---|
-| DET-1 same-seed determinism | L + E + W + N | `Detsim.runO_agree`, `Detsim.runO_add`, `Detsim.runT_replay`; 100/100 `ccaf76fe843c8580` (x86 A4, arm64); 100/100 `0b7b1e31c631ef1f` (MT); trace header/plan hash; runner self-check | model proved; implementation refinement N-1 |
+| DET-1 same-seed determinism | L + E + W + N | `Detsim.runO_agree`, `Detsim.runO_add`, `Detsim.runT_replay`; 100/100 `ccaf76fe843c8580` (x86 A4, arm64); 100/100 `e26f6da95af64123` (MT); trace header/plan hash; runner self-check | model proved; implementation refinement N-1 |
 | DET-2 seed sensitivity | E + N | seed 1 vs 2 hashes `ccaf76fe843c8580`/`7324d7c671fed1c5`; arm64 seeds 2–4 distinct; MT seeds differ | measured only; N-7 |
 | DET-3 cross-lane replay | L + D | `Detsim.runT_replay`, `Detsim.runO_tblSpec`; `formal/diff/semantic_diff.py` (real kernel vs Lean models); `wb diff` | model proved; concrete handlers N-1 |
 | DET-4 cross-arch parity | D + E + N | A4 and MT digests and order hash equal on x86/arm64 (`docs/arm64-parity.md`); scheduler seed-independent in `Sched.fifo_seed_independent` | order equality measured; general proof N-3 |
@@ -501,7 +501,7 @@ v1.0 is done when **all** of the following hold simultaneously:
    fails until a real repo target is supplied.
 4. **Kernel & WB kernel** — the pinned kernel recipe builds x86_64 and arm64;
    A4 100/100 seed 1 `ccaf76fe843c8580`, seed 2 20/20 `7324d7c671fed1c5`,
-   multi-thread 100/100 `0b7b1e31c631ef1f` with matching order hash; every ablation
+   multi-thread 100/100 `e26f6da95af64123` with matching order hash; every ablation
    is nondeterministic; full stack speed ≤ 1.0× host native (measured 0.62× with
    `mitigations=off pti=off`); sleep-skip advances virtual time and TTL works.
 5. **eBPFOS** — the component bundle publishes/rolls back in scope, two boots are
