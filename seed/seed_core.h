@@ -36,44 +36,75 @@ static inline uint64_t seed_core_fnv(uint64_t h, const void *p, size_t n) {
     return h;
 }
 
-/* canonical line; returns its length (< cap) or -1 if truncated / snprintf failed */
+/* deterministic bounded writer: no libc formatting, so the CBMC proof sees
+ * the same bytes as the C++ CLI and the C twin */
+typedef struct { char *p; size_t cap; size_t n; } seed_core_out;
+
+static inline void seed_core_ch(seed_core_out *o, char c) {
+    if (o->n < o->cap) o->p[o->n] = c;
+    o->n++;
+}
+
+static inline void seed_core_str(seed_core_out *o, const char *s) {
+    while (*s) seed_core_ch(o, *s++);
+}
+
+static inline void seed_core_u64(seed_core_out *o, unsigned long long v) {
+    char tmp[24];
+    int k = 0;
+    do { tmp[k++] = (char)('0' + (int)(v % 10ULL)); v /= 10ULL; } while (v != 0);
+    while (k > 0) seed_core_ch(o, tmp[--k]);
+}
+
+static inline void seed_core_i64(seed_core_out *o, long long v) {
+    unsigned long long m;
+    if (v < 0) { seed_core_ch(o, '-'); m = (unsigned long long)(-(v + 1)) + 1ULL; }
+    else m = (unsigned long long)v;
+    seed_core_u64(o, m);
+}
+
+/* canonical line; returns its length (< cap) or -1 if truncated */
 static inline int seed_core_canon_line(const seed_core_event *e, char *out, size_t cap) {
-    int n;
+    seed_core_out o = {out, cap, 0};
     if (!strcmp(e->op, "clock.jump")) {
-        n = snprintf(out, cap, "clock.jump at=%lld ms=%lld", e->at, e->ms);
-        if (n >= 0 && e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
+        seed_core_str(&o, "clock.jump at="); seed_core_i64(&o, e->at);
+        seed_core_str(&o, " ms="); seed_core_i64(&o, e->ms);
+        if (e->until > 0) { seed_core_str(&o, " until="); seed_core_i64(&o, e->until); }
     } else if (!strcmp(e->op, "disk.errno")) {
-        n = snprintf(out, cap, "disk.errno at=%lld count=%lld errno=%lld ops=%lld",
-                     e->at, e->count, e->errno_v, e->ops);
-        if (n >= 0 && e->path[0] && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " path=%s", e->path);
-        if (n >= 0 && e->pct > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " pct=%lld", e->pct);
-        if (n >= 0 && e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
+        seed_core_str(&o, "disk.errno at="); seed_core_i64(&o, e->at);
+        seed_core_str(&o, " count="); seed_core_i64(&o, e->count);
+        seed_core_str(&o, " errno="); seed_core_i64(&o, e->errno_v);
+        seed_core_str(&o, " ops="); seed_core_i64(&o, e->ops);
+        if (e->path[0]) { seed_core_str(&o, " path="); seed_core_str(&o, e->path); }
+        if (e->pct > 0) { seed_core_str(&o, " pct="); seed_core_i64(&o, e->pct); }
+        if (e->until > 0) { seed_core_str(&o, " until="); seed_core_i64(&o, e->until); }
     } else if (!strcmp(e->op, "net.loss")) {
-        n = snprintf(out, cap, "net.loss at=%lld pct=%lld", e->at, e->pct);
-        if (n >= 0 && e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
+        seed_core_str(&o, "net.loss at="); seed_core_i64(&o, e->at);
+        seed_core_str(&o, " pct="); seed_core_i64(&o, e->pct);
+        if (e->until > 0) { seed_core_str(&o, " until="); seed_core_i64(&o, e->until); }
     } else if (!strcmp(e->op, "net.delay")) {
-        n = snprintf(out, cap, "net.delay at=%lld ms=%lld", e->at, e->ms);
-        if (n >= 0 && e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
+        seed_core_str(&o, "net.delay at="); seed_core_i64(&o, e->at);
+        seed_core_str(&o, " ms="); seed_core_i64(&o, e->ms);
+        if (e->until > 0) { seed_core_str(&o, " until="); seed_core_i64(&o, e->until); }
     } else if (!strcmp(e->op, "sched.pick")) {
-        n = snprintf(out, cap, "sched.pick actor=%lld at=%lld", e->actor, e->at);
+        seed_core_str(&o, "sched.pick actor="); seed_core_i64(&o, e->actor);
+        seed_core_str(&o, " at="); seed_core_i64(&o, e->at);
     } else if (!strcmp(e->op, "proc.kill")) {
-        n = snprintf(out, cap, "proc.kill at=%lld actor=%lld count=%lld signal=%lld",
-                     e->at, e->actor, e->count, e->signal ? e->signal : 9);
+        seed_core_str(&o, "proc.kill at="); seed_core_i64(&o, e->at);
+        seed_core_str(&o, " actor="); seed_core_i64(&o, e->actor);
+        seed_core_str(&o, " count="); seed_core_i64(&o, e->count);
+        seed_core_str(&o, " signal="); seed_core_i64(&o, e->signal ? e->signal : 9);
     } else if (!strcmp(e->op, "proc.pause")) {
-        n = snprintf(out, cap, "proc.pause at=%lld actor=%lld", e->at, e->actor);
-        if (n >= 0 && e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
+        seed_core_str(&o, "proc.pause at="); seed_core_i64(&o, e->at);
+        seed_core_str(&o, " actor="); seed_core_i64(&o, e->actor);
+        if (e->until > 0) { seed_core_str(&o, " until="); seed_core_i64(&o, e->until); }
     } else {
-        n = snprintf(out, cap, "%s at=%lld value=%s", e->op, e->at, e->value);
+        seed_core_str(&o, e->op); seed_core_str(&o, " at="); seed_core_i64(&o, e->at);
+        seed_core_str(&o, " value="); seed_core_str(&o, e->value);
     }
-    if (n < 0 || (size_t)n >= cap) return -1;
-    return n;
+    if (o.n >= cap) return -1;
+    out[o.n] = '\0';
+    return (int)o.n;
 }
 
 /* key order: (at, canonical line) — the same ordering as Python sorted() */
@@ -104,8 +135,9 @@ static inline uint64_t seed_core_hash(unsigned long long seed, int n,
                                       const size_t *line_lens) {
     uint64_t h = 0xcbf29ce484222325ULL;
     char hdr[48];
-    int hl = snprintf(hdr, sizeof hdr, "seed=%llu\n", seed);
-    h = seed_core_fnv(h, hdr, (size_t)hl);
+    seed_core_out o = {hdr, sizeof hdr, 0};
+    seed_core_str(&o, "seed="); seed_core_u64(&o, seed); seed_core_ch(&o, '\n');
+    h = seed_core_fnv(h, hdr, o.n);
     for (int i = 0; i < n; i++) {
         h = seed_core_fnv(h, sorted_lines[i], line_lens[i]);
         h = seed_core_fnv(h, "\n", 1);

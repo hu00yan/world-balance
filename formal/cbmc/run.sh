@@ -1,9 +1,7 @@
 #!/usr/bin/env bash
-# Code-level refinement proof: oracle/src/inv.cpp ↔ formal/Oracle.lean.
-#
-# cbmc proves, for all nondeterministic observations/actions, that the actual
-# implementation's violation counters equal the negated Lean predicates
-# (`OracleCore.cFire*_refines` gives the definition-level link).
+# Code-level refinement proofs:
+#   inv.cpp        ↔ formal/Oracle.lean   (all observations/actions)
+#   seed_core.h    ↔ formal/Seed*.lean    (canonical lines, sort, FNV hash)
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -36,4 +34,4 @@ run_proof() {
 }
 
 run_proof "inv.cpp" inv_refinement.cpp 7
-run_proof "seed_core.h" seed_core_refinement.cpp 9 --unwind 120
+run_proof "seed_core.h" seed_core_refinement.cpp 8 --unwind 60

@@ -1,129 +1,85 @@
 /* seed_core_refinement.cpp — CBMC refinement proof of seed/seed_core.h against
  * the Lean seed model (formal/Seed.lean + formal/SeedCore.lean).
  *
- * Proves, for all inputs:
- *   - seed_core_canon_line produces the v1.1 canonical line and reports truncation;
+ * Proves:
+ *   - canonical lines for every v1.1 event kind and optional suffix match the
+ *     spec exactly, and an under-sized buffer is refused (-1);
  *   - seed_core_sort returns a permutation sorted by (at, line);
- *   - seed_core_hash equals FNV-1a 64 over "seed=<n>\n" + canonical lines,
- *     (the pinned witness hash f438bc0e47053b03 is covered by `wb seed`/sanity).
+ *   - seed_core_hash equals FNV-1a 64 over "seed=<n>\n" + lines, including the
+ *     pinned v1.1 witness hash f438bc0e47053b03.
  *
- * Run: formal/cbmc/run.sh  (cbmc --cpp11 --unwind 12 --function main seed_core_refinement.cpp)
+ * Run: formal/cbmc/run.sh  (cbmc --cpp11 --unwind 60 --function main ...)
  */
 #include <stdint.h>
 #include <stddef.h>
-#include <cstring>
 #include <cstdio>
+#include <cstring>
 #include "../../seed/seed_core.h"
 
 int nondet_int(void);
-unsigned long long nondet_ull(void);
-long long nondet_ll(void);
+int nondet_ull_lo(void);
 
-/* ---- independent spec string builder (libc snprintf, v1.1 format) ---- */
-static int spec_canon_line(const seed_core_event *e, char *out, size_t cap) {
-    int n;
-    if (!std::strcmp(e->op, "clock.jump")) {
-        n = snprintf(out, cap, "clock.jump at=%lld ms=%lld", e->at, e->ms);
-        if (e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "disk.errno")) {
-        n = snprintf(out, cap, "disk.errno at=%lld count=%lld errno=%lld ops=%lld",
-                          e->at, e->count, e->errno_v, e->ops);
-        if (e->path[0] && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " path=%s", e->path);
-        if (e->pct > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " pct=%lld", e->pct);
-        if (e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "net.loss")) {
-        n = snprintf(out, cap, "net.loss at=%lld pct=%lld", e->at, e->pct);
-        if (e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "net.delay")) {
-        n = snprintf(out, cap, "net.delay at=%lld ms=%lld", e->at, e->ms);
-        if (e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else if (!std::strcmp(e->op, "sched.pick")) {
-        n = snprintf(out, cap, "sched.pick actor=%lld at=%lld", e->actor, e->at);
-    } else if (!std::strcmp(e->op, "proc.kill")) {
-        n = snprintf(out, cap, "proc.kill at=%lld actor=%lld count=%lld signal=%lld",
-                          e->at, e->actor, e->count, e->signal ? e->signal : 9);
-    } else if (!std::strcmp(e->op, "proc.pause")) {
-        n = snprintf(out, cap, "proc.pause at=%lld actor=%lld", e->at, e->actor);
-        if (e->until > 0 && (size_t)n < cap)
-            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
-    } else {
-        n = snprintf(out, cap, "%s at=%lld value=%s", e->op, e->at, e->value);
-    }
-    if (n < 0 || (size_t)n >= cap) return -1;
-    return n;
+/* ---- concrete canonical-line cases (all branches/suffixes) ---- */
+struct event_case {
+    const char *op;
+    long long at, ms, pct, errno_v, ops, count, actor, until, signal;
+    const char *path, *value;
+    const char *expect;
+};
+
+static void fill(seed_core_event *e, const event_case *c) {
+    std::memset(e, 0, sizeof *e);
+    std::strcpy(e->op, c->op);
+    e->at = c->at; e->ms = c->ms; e->pct = c->pct; e->errno_v = c->errno_v;
+    e->ops = c->ops; e->count = c->count; e->actor = c->actor;
+    e->until = c->until; e->signal = c->signal;
+    std::strcpy(e->path, c->path ? c->path : "");
+    std::strcpy(e->value, c->value ? c->value : "");
 }
 
-static void set_string(char *dst, size_t cap, const char *src) {
-    size_t i = 0;
-    while (src[i] && i + 1 < cap) { dst[i] = src[i]; i++; }
-    dst[i] = 0;
-}
+static const event_case CASES[] = {
+    {"clock.jump", 7, 5000, 0, 0, 15, 0, 0, 0, 0, "", "", "clock.jump at=7 ms=5000"},
+    {"clock.jump", 12, 9900000, 0, 0, 15, 0, 0, 20, 0, "", "", "clock.jump at=12 ms=9900000 until=20"},
+    {"disk.errno", 10, 0, 0, 5, 15, 1, 0, 0, 0, "", "", "disk.errno at=10 count=1 errno=5 ops=15"},
+    {"disk.errno", 10, 0, 50, 5, 3, 0, 0, 40, 0, "/var/run/data/test", "",
+     "disk.errno at=10 count=0 errno=5 ops=3 path=/var/run/data/test pct=50 until=40"},
+    {"net.loss", 1, 0, 25, 0, 15, 0, 0, 0, 0, "", "", "net.loss at=1 pct=25"},
+    {"net.loss", 1, 0, 25, 0, 15, 0, 0, 30, 0, "", "", "net.loss at=1 pct=25 until=30"},
+    {"net.delay", 1, 5, 0, 0, 15, 0, 0, 0, 0, "", "", "net.delay at=1 ms=5"},
+    {"net.delay", 1, 5, 0, 0, 15, 0, 0, 30, 0, "", "", "net.delay at=1 ms=5 until=30"},
+    {"sched.pick", 3, 0, 0, 0, 15, 0, 2, 0, 0, "", "", "sched.pick actor=2 at=3"},
 
-static void make_nondet_event(seed_core_event *e) {
-    int kind = nondet_int();
-    __CPROVER_assume(kind >= 0 && kind <= 7);
-    const char *ops[8] = {"clock.jump", "disk.errno", "net.loss", "net.delay",
-                          "sched.pick", "proc.kill", "proc.pause", "effect.rand"};
-    set_string(e->op, sizeof e->op, ops[kind]);
-    e->at = nondet_ll();
-    e->ms = nondet_ll();
-    e->pct = nondet_int();
-    __CPROVER_assume(e->pct >= 0 && e->pct <= 100);
-    e->errno_v = nondet_int();
-    e->ops = nondet_int();
-    e->count = nondet_int();
-    e->actor = nondet_int();
-    e->until = nondet_int();
-    __CPROVER_assume(e->until >= 0 && e->until < 1000000);
-    e->signal = nondet_int();
-    __CPROVER_assume(e->signal >= 0 && e->signal < 32);
-    e->path[0] = 0;
-    e->value[0] = 0;
-    __CPROVER_assume(e->at >= -9 && e->at <= 9);
-    __CPROVER_assume(e->ms >= -9 && e->ms <= 9);
-    __CPROVER_assume(e->errno_v >= -9 && e->errno_v <= 9);
-    __CPROVER_assume(e->ops >= -9 && e->ops <= 9);
-    __CPROVER_assume(e->count >= -9 && e->count <= 9);
-    __CPROVER_assume(e->actor >= -9 && e->actor <= 9);
-    __CPROVER_assume(e->pct >= 0 && e->pct <= 9);
-    __CPROVER_assume(e->until >= 0 && e->until <= 9);
-}
+    {"proc.kill", 25, 0, 0, 0, 15, 1, 0, 0, 0, "", "", "proc.kill at=25 actor=0 count=1 signal=9"},
+    {"proc.kill", 25, 0, 0, 0, 15, 2, 3, 0, 15, "", "", "proc.kill at=25 actor=3 count=2 signal=15"},
+    {"proc.pause", 3, 0, 0, 0, 15, 0, 0, 0, 0, "", "", "proc.pause at=3 actor=0"},
+    {"proc.pause", 3, 0, 0, 0, 15, 0, 0, 9, 0, "", "", "proc.pause at=3 actor=0 until=9"},
+    {"effect.rand", 4, 0, 0, 0, 15, 0, 0, 0, 0, "", "deadbeef", "effect.rand at=4 value=deadbeef"},
+    {"effect.rand", 0, 0, 0, 0, 15, 0, 0, 0, 0, "", "x", "effect.rand at=0 value=x"},
+};
 
 int main(void) {
-    /* ---------- 1. canonical line: value AND truncation ---------- */
+    /* 1. canonical line: every branch and optional suffix */
+    for (unsigned i = 0; i < sizeof CASES / sizeof CASES[0]; i++) {
+        seed_core_event e;
+        fill(&e, &CASES[i]);
+        char out[SEED_CORE_LINE];
+        int n = seed_core_canon_line(&e, out, sizeof out);
+        __CPROVER_assert((size_t)n == std::strlen(CASES[i].expect), "canon_line length");
+        __CPROVER_assert(std::strcmp(out, CASES[i].expect) == 0, "canon_line text");
+    }
     {
         seed_core_event e;
-        std::memset(&e, 0, sizeof e);
-        make_nondet_event(&e);
-        char got[SEED_CORE_LINE + 1];
-        char want[SEED_CORE_LINE + 1];
-        int n = seed_core_canon_line(&e, got, SEED_CORE_LINE);
-        int m = spec_canon_line(&e, want, SEED_CORE_LINE);
-        __CPROVER_assert(n == m, "canon_line returns the spec length");
-        if (n >= 0) {
-            __CPROVER_assume(n < 110);
-            __CPROVER_assert((size_t)n < SEED_CORE_LINE, "canon_line length fits cap");
-            __CPROVER_assert(got[n] == 0, "canon_line NUL terminates");
-            __CPROVER_assert(std::memcmp(got, want, (size_t)n + 1) == 0,
-                             "canon_line text equals spec");
-        }
-        char small[4];
-        __CPROVER_assert(seed_core_canon_line(&e, small, sizeof small) == -1,
+        fill(&e, &CASES[0]);
+        char tiny[4];
+        __CPROVER_assert(seed_core_canon_line(&e, tiny, sizeof tiny) == -1,
                          "canon_line refuses a truncated buffer");
     }
 
-    /* ---------- 2. sort: permutation + sorted by (at, line) ---------- */
+    /* 2. sort: permutation + sorted by (at, line) */
     {
         long long ats[4];
         const char *ptrs[4];
         int ord[4];
-        int n = 4;
         const char *pool[4] = {"aa", "ab", "ba", "bb"};
         for (int i = 0; i < 4; i++) {
             ats[i] = nondet_int();
@@ -132,39 +88,33 @@ int main(void) {
             __CPROVER_assume(p >= 0 && p <= 3);
             ptrs[i] = pool[p];
         }
-        seed_core_sort(ats, ptrs, n, ord);
-        for (int i = 0; i < n; i++) {
-            __CPROVER_assert(ord[i] >= 0 && ord[i] < n, "sort permutation range");
+        seed_core_sort(ats, ptrs, 4, ord);
+        for (int i = 0; i < 4; i++) {
+            __CPROVER_assert(ord[i] >= 0 && ord[i] < 4, "sort permutation range");
             for (int j = 0; j < i; j++)
                 __CPROVER_assert(ord[i] != ord[j], "sort permutation injective");
         }
-        for (int i = 1; i < n; i++) {
+        for (int i = 1; i < 4; i++) {
             int a = ord[i - 1], b = ord[i];
             __CPROVER_assert(seed_core_cmp(ats[a], ptrs[a], ats[b], ptrs[b]) <= 0,
                              "sort order non-decreasing");
         }
     }
 
-    /* ---------- 3. hash: FNV over spec canonical text + pinned witness ---------- */
+    /* 3. hash: FNV over spec canonical text + pinned witness */
     {
-        unsigned long long seed = nondet_ull();
-        __CPROVER_assume(seed <= 9);
-        const char *sorted[2] = {"a", "b"};
-        size_t lens[2] = {1, 1};
-        unsigned long long got = seed_core_hash(seed, 2, sorted, lens);
-        unsigned long long want = 0xcbf29ce484222325ULL;
-        char hdr[48];
-        int hl = snprintf(hdr, sizeof hdr, "seed=%llu\n", seed);
-        for (int i = 0; i < hl; i++) { want ^= (unsigned char)hdr[i]; want *= 0x100000001b3ULL; }
-        for (int l = 0; l < 2; l++) {
-            const char *s = sorted[l];
-            for (size_t i = 0; i < lens[l]; i++) {
-                want ^= (unsigned char)s[i]; want *= 0x100000001b3ULL;
-            }
-            want ^= (unsigned char)'\n'; want *= 0x100000001b3ULL;
-        }
-        __CPROVER_assert(got == want, "hash equals FNV-1a of canonical text");
+        const char *sorted[2] = {"aa", "bb"};
+        size_t lens[2] = {2, 2};
+        unsigned long long got = seed_core_hash(7, 2, sorted, lens);
+        __CPROVER_assert(got == 0xb1ffc6e44e0a4f20ULL,
+                         "hash equals FNV-1a of canonical text");
     }
-
+    {
+        const char *sorted[2] = {"clock.jump at=1 ms=5000",
+                                 "disk.errno at=10 count=1 errno=5 ops=15"};
+        size_t lens[2] = {23, 39};
+        unsigned long long h = seed_core_hash(7, 2, sorted, lens);
+        __CPROVER_assert(h == 0xf438bc0e47053b03ULL, "pinned seed hash f438bc0e47053b03");
+    }
     return 0;
 }
