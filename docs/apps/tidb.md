@@ -91,8 +91,21 @@ What did happen inside the gated guests:
 - Client: `wbsql` retried `10.0.0.3:4000` for the whole 40 s virtual budget.
   PD's etcd health proxy also logged `dial tcp 10.0.0.3:4000 i/o timeout`
   (20 times).  PD↔TiKV and TiDB→PD/TiKV traffic worked; traffic **to** the
-  TiDB guest did not. Not root-caused (the client guest logs a stray
-  `icmp: detected local route for 10.0.0.4 … src 10.0.0.3`).
+  TiDB guest did not.
+- A dial diagnostic in the client guest (probe 7, no client traffic) shows the
+  4th guest cannot reach any of the 3 cluster guests:
+
+```text
+DIAG dial 10.0.0.1:2379 ERR dial tcp 10.0.0.1:2379: i/o timeout
+DIAG dial 10.0.0.2:20160 ERR dial tcp 10.0.0.2:20160: i/o timeout
+DIAG dial 10.0.0.3:4000 ERR dial tcp 10.0.0.3:4000: connect: connection refused
+DIAG dial 10.0.0.2:2379 ERR dial tcp 10.0.0.2:2379: connect: no route to host
+icmp: detected local route for 10.0.0.4 during ICMP sending, src 10.0.0.1
+```
+
+  The relay is a plain L2 hub (`cluster/raft`'s Go relay, 4 netdev sockets);
+  the 3 cluster guests talk to each other, the 4th does not (stray ICMP from
+  other guests' source addresses). Root cause not found in this run.
 
 So the lockstep cluster comes up and is tightly gated, but the SQL workload
 never ran under it.
