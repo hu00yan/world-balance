@@ -309,7 +309,14 @@ above restores the HTTP 10× arm.
   while async events are pending).
 - **No SMP determinism.** QEMU record/replay refuses `smp>1`; the serial scheduler in
   `tracesample` is cooperative (precise only for value-checked futex waits, 50 ms watchdog
-  for other blocking syscalls). Multi-threaded interleavings are recorded, not controlled.
+  for other blocking syscalls). Multi-threaded interleavings are recorded, not controlled:
+  a multithreaded target needs `wb run --sched` (pilot finding: without it the default
+  free-running mode diverges on the first uncontrolled interleaving, and even with it the
+  guarantee covers value-checked futex waits, not poll/epoll/signal order).
+- **Workload-owned paths outside the sandbox are the workload's responsibility.** A target
+  that keeps state in an absolute path such as `/tmp/pcache-data` can still diverge between
+  repetitions (pilot gap 9); `--cwd` only relocates relative paths, so the target must clean
+  up or place its files inside the run directory.
 - **vDSO clock reads need a patched kernel.** eBPF has no vDSO hook: on a stock kernel a
   glibc binary keeps reading real time. The kernel patch (`arch_vdso_clocksource_ok -> false`)
   works but means building Linux 6.12.99 yourself. Same for `fmod_ret` on `ktime_*` /
