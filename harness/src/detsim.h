@@ -37,6 +37,13 @@ static inline int ds_ptr_like(unsigned long long v) {
 #define DS_NR_socketpair        53
 #define DS_NR_fork              57
 #define DS_NR_vfork             58
+#define DS_NR_clone3            435
+#define DS_NR_shmget            29
+#define DS_NR_shmat             30
+#define DS_NR_shmctl            31
+#define DS_NR_shmdt             67
+#define DS_NR_getppid           110
+#define DS_PTR_RET              0x100000000ULL
 #define DS_NR_execve            59
 #define DS_NR_exit              60
 #define DS_NR_fsync             74

@@ -172,7 +172,7 @@ int cmd_run(std::vector<std::string> args) {
         }
         std::string tr = join_path(outdir, "rep" + std::to_string(i) + ".trace");
         std::vector<std::string> argv = {tracesample_bin(), "--trace", tr, "--seedfile", sf,
-                                         "--quiet"};
+                                         "--quiet", "--follow"};
         if (sched) argv.push_back("--sched");   /* serial scheduler + follow (multithreaded targets) */
         argv.push_back("--");
         argv.insert(argv.end(), cmd.begin(), cmd.end());
