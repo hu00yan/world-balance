@@ -174,7 +174,7 @@ static inline int ps_effect_idx(ps_plan *p) {
 static inline int ps_proc_pause_idx(ps_plan *p, unsigned long long actor) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
-    if (e->kind != PS_PROC_PAUSE || !ps_active(e, p->seq)) continue;
+    if (e->kind != PS_PROC_PAUSE || e->fired || !ps_active(e, p->seq)) continue;
     if (e->actor != actor || e->until == 0) continue;
     return i;
   }
