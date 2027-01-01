@@ -58,12 +58,15 @@ int cmd_run(std::vector<std::string> args) {
     }
     long long seed_n = 1, repeat = 2, timeout_s = 120;
     std::string seedfile, trace_dir, cwd_opt, name;
+    bool sched = false;
     ArgParser ap;
     ap.args = pre;
     while (ap.has()) {
         std::string v;
         if (ap.take_flag("--fresh-cwd")) {
             continue;
+        } else if (ap.take_flag("--sched")) {
+            sched = true;
         } else if (ap.take_value("--seed", v)) {
             seed_n = seed_num(v);
         } else if (ap.take_value("--seedfile", v)) {
@@ -131,7 +134,9 @@ int cmd_run(std::vector<std::string> args) {
         make_dirs(rdir);
         std::string tr = join_path(outdir, "rep" + std::to_string(i) + ".trace");
         std::vector<std::string> argv = {tracesample_bin(), "--trace", tr, "--seedfile", sf,
-                                         "--quiet", "--"};
+                                         "--quiet"};
+        if (sched) argv.push_back("--sched");   /* serial scheduler + follow (multithreaded targets) */
+        argv.push_back("--");
         argv.insert(argv.end(), cmd.begin(), cmd.end());
         std::string out;
         int rc = run_capture(argv, out, rdir);
@@ -166,6 +171,11 @@ int cmd_run(std::vector<std::string> args) {
         }
     }
     printf("RESULT: %s\n", all_ok ? "MATCH" : "DIVERGED");
+    if (!all_ok && !sched) {
+        std::string t0;
+        if (read_file(traces[0], t0) && t0.find("|clone|") != std::string::npos)
+            printf("hint: the target creates threads (clone) — retry with --sched for the deterministic serial scheduler\n");
+    }
     return all_ok ? 0 : 1;
 }
 

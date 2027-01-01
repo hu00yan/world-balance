@@ -389,6 +389,7 @@ typedef struct {
     ds_act act;
     long long fake_ret;
     int buf_digest_at_exit;   /* buffer at args[1], length = ret (read/pread) */
+    unsigned long long sleep_ns; /* virtual time to advance for a skipped sleep */
     int data_digest_at_entry; /* already appended to detail at entry */
     char detail[384];
     char fault[40];
@@ -424,6 +425,7 @@ typedef struct {
     int forced_pt;
     pid_t running_pid;
     int last_ord;             /* ordinal of the last tracee that ran */
+    long long synth_seq;      /* synthetic deterministic ids for untraced clone children */
 } ds_state_t;
 
 static ds_proc *proc_find(ds_state_t *S, pid_t pid) {
@@ -438,6 +440,7 @@ static ds_proc *proc_add(ds_state_t *S, pid_t pid) {
             memset(p, 0, sizeof(*p));
             p->used = 1;
             p->pid = pid;
+            p->ord = ++S->next_ord;   /* stable 1-based tracee ordinal, used in traces */
             return p;
         }
     }
@@ -665,6 +668,15 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
     case DS_NR_fsync_range:
         det_cat(ps->detail, sizeof ps->detail, "fd=%lld", (long long)a[0]);
         break;
+    case DS_NR_munmap:
+        det_cat(ps->detail, sizeof ps->detail, "a0=%llx len=%llu", a[0], a[1]);
+        break;
+    case DS_NR_mprotect:
+        det_cat(ps->detail, sizeof ps->detail, "a0=%llx len=%llu prot=%llu", a[0], a[1], a[2]);
+        break;
+    case DS_NR_mmap:
+        det_cat(ps->detail, sizeof ps->detail, "a0=%llx len=%llu prot=%llu flags=%llu", a[0], a[1], a[2], a[3]);
+        break;
     case DS_NR_futex: {
         unsigned long long val = a[2];
         if (S && S->cfg.serial) {
@@ -723,6 +735,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         ps->act = ACT_NONE;
         ps->fake_ret = 0;
         ps->buf_digest_at_exit = 0;
+        ps->sleep_ns = 0;
         ps->fault[0] = 0;
         long nr = ps->nr;
         const unsigned long long *a = ps->args;
@@ -742,6 +755,28 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (cfg->virtclock) {
             if (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause) {
                 ps->act = ACT_SKIP; ps->fake_ret = 0; strcpy(ps->fault, "virt_sleep");
+                /* virtual time advances to the requested deadline (TTL timers work) */
+                if (nr == DS_NR_nanosleep && a[0]) {
+                    unsigned char tsb[16];
+                    if (read_mem(ps->pid, (unsigned long)a[0], tsb, 16) == 0) {
+                        long s_, ns_; memcpy(&s_, tsb, 8); memcpy(&ns_, tsb + 8, 8);
+                        if (s_ >= 0 && ns_ >= 0 && ns_ < 1000000000L)
+                            ps->sleep_ns = (unsigned long long)s_ * 1000000000ULL + (unsigned long long)ns_;
+                    }
+                } else if (nr == DS_NR_clock_nanosleep && a[2]) {
+                    unsigned char tsb[16];
+                    if (read_mem(ps->pid, (unsigned long)a[2], tsb, 16) == 0) {
+                        long s_, ns_; memcpy(&s_, tsb, 8); memcpy(&ns_, tsb + 8, 8);
+                        if (s_ >= 0 && ns_ >= 0 && ns_ < 1000000000L) {
+                            unsigned long long dur = (unsigned long long)s_ * 1000000000ULL + (unsigned long long)ns_;
+                            if (a[1] & 1ULL) {
+                                ps->sleep_ns = dur > S->virt_ns ? dur - S->virt_ns : 0;
+                            } else {
+                                ps->sleep_ns = dur;
+                            }
+                        }
+                    }
+                }
             } else if (nr == DS_NR_clock_gettime) ps->act = ACT_CLOCK;
             else if (nr == DS_NR_gettimeofday) ps->act = ACT_GTOD;
             else if (nr == DS_NR_time) ps->act = ACT_TIME;
@@ -815,6 +850,10 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             ret = ps->fake_ret;
             r.rax = (unsigned long long)ret;
             need_setregs = 1;
+            if (ps->sleep_ns) {
+                S->virt_ns += ps->sleep_ns;
+                det_cat(ps->detail, sizeof ps->detail, " advance_ns=%llu", ps->sleep_ns);
+            }
         } else if (ps->act == ACT_CLOCK) {
             long long ns = (long long)S->virt_ns;
             S->virt_ns += (unsigned long long)cfg->virt_step_ns;
@@ -874,13 +913,18 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (!nm) { snprintf(nmbuf, sizeof nmbuf, "sys_%ld", nr); nm = nmbuf; }
         /* serial mode: the trace records deterministic tracee ordinals instead of pids */
         long long logged_ret = ret;
-        if (S->cfg.serial && ret > 0) {
+        if (ret > 0) {
             /* any return value that is a traced pid/tid (clone, gettid, getpid, ...)
-               is recorded as the deterministic tracee ordinal */
+               is recorded as the deterministic tracee ordinal (always, not only in
+               serial mode: glibc calls gettid on every thread start) */
             ds_proc *cp = proc_find(S, (pid_t)ret);
             if (cp && cp->ord) logged_ret = cp->ord;
+            else if (nr == 56 /*clone*/ || nr == 57 /*fork*/ || nr == 58 /*vfork*/) {
+                /* untraced child (follow off): give it a deterministic synthetic id */
+                logged_ret = 1000000LL + (++S->synth_seq);
+            }
         }
-        tr_event(&S->tr, S->seq, (S->cfg.serial && ps->ord) ? ps->ord : ps->pid, nm, ps->detail, logged_ret);
+        tr_event(&S->tr, S->seq, ps->ord ? ps->ord : ps->pid, nm, ps->detail, logged_ret);
 
         if (is_sockio(nr) && ps->net_delay_ms > 0) {
             usleep((useconds_t)ps->net_delay_ms * 1000);

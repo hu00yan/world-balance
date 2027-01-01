@@ -98,9 +98,13 @@ oracle and covloop workloads with FTLC (first build ~30 s).
 
 Pick a deterministic binary in your repo (a CLI tool, a test harness, a converter). It must
 not depend on real time (the tracer virtualises `clock_gettime`/`gettimeofday`/`time` and
-`getrandom(2)`), and must start from the same initial state each run — `wb run` gives each
-repetition a **fresh working directory**, so use relative paths for the files the program
-creates.
+`getrandom(2)`, and advances the virtual clock by the requested duration on `nanosleep` /
+`clock_nanosleep` so TTL expiry works without real waiting), and must start from the same
+initial state each run — `wb run` gives each repetition a **fresh working directory**, so
+use relative paths for the files the program creates. `gettid`/`getpid` returns are logged
+as deterministic tracee ordinals in all modes; for multithreaded targets add `--sched`
+(deterministic serial scheduler + follow) — if a divergent trace contains `clone`, `wb run`
+prints a hint to retry with `--sched`.
 
 ```sh
 cd /path/to/your/repo
@@ -212,9 +216,26 @@ The five invariants: `atomicity` (failed op must not change committed state), `d
 recover, replay == state), `monotonicity` (journal length never shrinks except on
 compact/recover), `idempotence` (second recover changes nothing).
 
+**For a binary that does not link `inv.cpp`** use the lightweight assertions (no code
+changes in the target):
+
+```sh
+./tools/world-balance/wb oracle --bin ./build/your-bench --args selftest \
+  --expect-exit 0 --expect-output "selftest OK (errors=0)"
+# or put the rules in a file:
+printf 'expect-exit 0\nexpect-output selftest OK\nforbid-output FAIL\n' > .wb/invariants.conf
+./tools/world-balance/wb oracle --bin ./build/your-bench --args selftest --invariants .wb/invariants.conf
+```
+
+**Custom invariants in a linked workload**: after `inv_init(&env)` register up to 16 named
+callbacks (`inv_register("name", fn, ctx)`) and report from them with
+`inv_report("name", ok, detail)`; `inv_summary()` runs them automatically and prints
+`INVARIANT <name> …` on failure and includes `name=…` in `INVSTAT`, so
+`wb oracle --expect/--forbid <name>` works for them like the built-ins.
+
 **If it fails, look at:**
 - `ERROR no oracle output` → your binary is not linked with `inv.c` or does not call
-  `inv_summary()`.
+  `inv_summary()` (or use `--expect-exit`/`--expect-output` above).
 - `RESULT: FAIL — expected invariant(s) did not fire` → try another seed:
   `wb seed new --seed 1 --disk-errno EIO@10,15 --out .wb/fault.seed`, or run without
   `--expect` to see which invariants fire, or scan many random plans:
@@ -250,6 +271,9 @@ lines — see `covloop/workload/kvd3.cpp` for the pattern. Then:
 `wb covloop --target ./your-bin --ops your-input.seed --iters 300 --reps 1`.
 
 **If it fails, look at:**
+- `target printed no COV line (cov=0)` (exit 3) → the target is not instrumented with COV
+  sites; covloop will not report success on an unmeasured target. Use the lightweight
+  oracle (`--expect-exit`/`--expect-output`) instead.
 - `cannot run .../tracesample` → run `wb build`.
 - `non-deterministic run on same seed` assertion → the target itself is not deterministic
   under the tracer (Step 1 will tell you why).
@@ -267,12 +291,13 @@ Actions workflow that:
 4. runs `wb oracle ... --expect atomicity` and a clean `--forbid` check,
 5. runs a short `wb covloop --iters 100 --reps 1`.
 
-Edit the two example commands (`wb run ... -- ./harness/bin/target ...` and the oracle
-lines) to point at **your** binary and input. CI can only run the userspace part; kernel
-patches, eBPF/sched_ext and QEMU/KVM boot tests stay out of hosted CI (see README). The
-template installs FTLC for either `x86_64` or `aarch64` and gates the x86_64-only tracer
-steps with `if: runner.arch == 'X64'`; the repo's own `formal.yml` also has an `arm64` job
-that builds `wb` with `ftlc-a64-linux` and smoke-tests the seed CLI.
+Edit the template's `WB_BUILD` / `WB_RUN` env values to build and invoke **your** project's
+target (the workflow refuses to pass while the placeholders are still there, so a green run
+always tested your binary). CI can only run the userspace part; kernel patches,
+eBPF/sched_ext and QEMU/KVM boot tests stay out of hosted CI (see README). The template
+installs FTLC for either `x86_64` or `aarch64` and gates the x86_64-only tracer steps with
+`if: runner.arch == 'X64'`; the repo's own `formal.yml` also has an `arm64` job that builds
+`wb` with `ftlc-a64-linux` and smoke-tests the seed CLI.
 
 ## Step 4.5 — formal gate (Lean 4, runs in CI)
 
@@ -332,9 +357,9 @@ one-command installs:
 | `wb build [--ftlc PATH]` | build harness + oracle + covloop workloads with FTLC |
 | `wb seed new --seed N [--disk-errno …] [--clock-jump …] [--net-loss …] [--net-delay …] [--sched-pick …]` | create a seed file |
 | `wb seed show/hash/check/diff/mutate FILE` | inspect / validate / mutate seeds |
-| `wb run [--seed N \| --seedfile F] [--repeat K] [--cwd DIR] [--trace-dir DIR] -- CMD…` | run CMD K times under the tracer, compare traces |
+| `wb run [--seed N \| --seedfile F] [--repeat K] [--cwd DIR] [--trace-dir DIR] [--sched] -- CMD…` | run CMD K times under the tracer, compare traces (`--sched` = deterministic serial scheduler for multithreaded targets) |
 | `wb diff A B [--first] [--ignore-pid]` | first divergence between two traces |
-| `wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K] [--print-output]` | run under a fault plan and report invariants |
+| `wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K] [--print-output] [--args "…"] [--expect-exit N] [--expect-output TEXT] [--invariants FILE]` | run under a fault plan and report invariants (or lightweight output/exit assertions for targets without `inv.cpp`) |
 | `wb scan --bin BIN [--ops FILE] [--n N] [--rng N] [--out FILE]` | random fault-plan scan, tallies invariant hits |
 | `wb covloop [--iters N] [--reps N] [--arms covbh,blind] [--target BIN] [--ops FILE]` | coverage-guided seed loop |
 | `wb install --into REPO [--with-skill] [--with-ci] [--force]` | vendor into another repo |

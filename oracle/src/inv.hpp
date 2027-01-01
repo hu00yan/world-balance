@@ -53,3 +53,24 @@ void inv_recover_done(int rc);
 void inv_summary(void);
 unsigned long inv_checks(int kind);
 unsigned long inv_violations(int kind);
+
+/* ---- custom invariants (register your own named callback) ----
+ * A workload can register up to 16 named checks beyond the five built-ins:
+ *
+ *   static void my_window_check(void *ctx) {
+ *       int ok = ...;                        // evaluate your invariant
+ *       inv_report("write_visibility", ok, ok ? "" : "window violated");
+ *   }
+ *   inv_init(&env);
+ *   inv_register("write_visibility", my_window_check, &state);
+ *   ...
+ *   inv_run_custom();                        // or inv_summary() runs them first
+ *
+ * Each report counts a check and prints `INVARIANT <name> <detail>` on a
+ * failure, so `wb oracle --expect <name>` / `--forbid <name>` work for custom
+ * invariants exactly like the built-ins, and INVSTAT lists them too.
+ */
+typedef void (*inv_check_fn)(void *ctx);
+void inv_register(const char *name, inv_check_fn fn, void *ctx);
+void inv_report(const char *name, int ok, const char *detail);
+void inv_run_custom(void);

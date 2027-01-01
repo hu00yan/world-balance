@@ -3,7 +3,9 @@ name: world-balance
 # Deterministic regression + fault-injection oracle + short coverage loop.
 # Userspace only: no kernel patches, no KVM, no sched_ext/eBPF.
 # Installed by `wb install --into <repo> --with-ci` (expects tools/world-balance).
-# Replace the sample target in "Deterministic regression" with your own binary.
+# EDIT THE ENV BELOW: WB_BUILD must build YOUR project's target with FTLC and
+# WB_RUN must invoke it. The workflow refuses to run while the placeholders are
+# still there, so a green run always means this repo's own binary was tested.
 
 on:
   push:
@@ -15,6 +17,10 @@ jobs:
     timeout-minutes: 20
     env:
       WB: ./tools/world-balance/wb
+      # >>> EDIT (1/2): command that builds YOUR project's target with FTLC.
+      WB_BUILD: "your-build-cmd"
+      # >>> EDIT (2/2): command (+ args) to run under the tracer for the regression step.
+      WB_RUN: "your-target"
     steps:
       - uses: actions/checkout@v4
 
@@ -38,9 +44,23 @@ jobs:
           chmod +x "$HOME/ftlc"
           "$HOME/ftlc" --version
 
+      - name: Guard — the workflow must be edited for THIS repository
+        run: |
+          set -euo pipefail
+          if [ "$WB_BUILD" = "your-build-cmd" ] || [ "$WB_RUN" = "your-target" ]; then
+            echo "world-balance CI: placeholders still present — edit .github/workflows/world-balance.yml" >&2
+            echo "  WB_BUILD: build YOUR target (FTLC); WB_RUN: run YOUR binary + args." >&2
+            echo "  Refusing to pass green without testing this repository." >&2
+            exit 1
+          fi
+          if echo "$WB_RUN" | grep -q 'world-balance/harness/bin/target'; then
+            echo "world-balance CI: WB_RUN still points at the bundled example target (tools/world-balance/harness/bin/target) — point it at YOUR binary." >&2
+            exit 1
+          fi
+
       # The ptrace tracer below (wb run/oracle/covloop) is Linux x86_64 only; on arm64
       # runners wb still builds and the seed tooling works, so those steps are gated.
-      - name: Build world-balance (C++23 wb + harness + oracle + covloop, FTLC only)
+      - name: Build world-balance (C++23 wb) + this repo's target (FTLC only)
         run: |
           set -euo pipefail
           make -C tools/world-balance all FTLC="$HOME/ftlc"
@@ -50,14 +70,14 @@ jobs:
           else
             echo "arm64: wb built; the ptrace tracer steps are x86_64-only (arm64 determinism: kernel/arm64, docs/arm64-port.md)"
           fi
+          if [ "$(uname -m)" = "x86_64" ]; then eval "$WB_BUILD"; fi
 
-      - name: Deterministic regression — same seed twice must MATCH
+      - name: Deterministic regression — same seed twice must MATCH (this repo's target)
         if: runner.arch == 'X64'
         run: |
           set -euo pipefail
-          # Replace ./harness/bin/target ... with your own binary and arguments.
-          # Use relative paths: each repetition runs in a fresh working directory.
-          $WB run --seed 7 -- ./tools/world-balance/harness/bin/target transact data.bin 5
+          # Use relative paths inside WB_RUN: each repetition runs in a fresh working directory.
+          $WB run --seed 7 -- $WB_RUN
 
       - name: Fault injection + invariant oracle (known-buggy workload must fire atomicity)
         if: runner.arch == 'X64'

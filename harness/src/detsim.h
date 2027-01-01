@@ -51,6 +51,9 @@
 #define DS_NR_unlink            87
 #define DS_NR_unlinkat          263
 #define DS_NR_fsync_range       277
+#define DS_NR_munmap            11
+#define DS_NR_mprotect          10
+#define DS_NR_mmap              9
 #define DS_NR_pause             34
 
 /* ptrace request codes (x86_64) */
