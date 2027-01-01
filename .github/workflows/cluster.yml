@@ -30,6 +30,9 @@ jobs:
       - name: QEMU lockstep determinism — N=2, 10 ms, twice + sim cross-check
         run: make cluster-verify
 
+      - name: Cluster time travel — savevm at step 200, loadvm branch replay
+        run: make cluster-time-travel
+
       - name: Upload traces
         if: always()
         uses: actions/upload-artifact@v4

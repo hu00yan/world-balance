@@ -58,6 +58,26 @@ Verified on egress-a with `scripts/verify.py --nodes 2 --seed 7 --end-ms 100
 --fault-node 1 --fault-pct 100 --fault-from-ms 20 --fault-to-ms 40` (sim1 =
 sim2 = qemu1 = qemu2 for both nodes, RESULT: PASS).
 
+## Cluster time travel (savevm / loadvm)
+
+At a chosen scheduler step the coordinator stops both guests, QMP `savevm cp1`
+writes each guest's vmstate into a small qcow2 disk, and the coordinator copies
+its own event heap/tie/stats/log-prefix state. It then runs branch A to the end.
+After that it `loadvm cp1`s both guests back to the checkpoint, restores the
+coordinator state, and replays branch B to the end. Both branches are compared
+with each other and with the straight-through run (the simulator baseline).
+
+```sh
+# one arm directly
+cd cluster && python3 scripts/coord_qemu.py --nodes 2 --seed 7 --end-ms 100 \
+  --kernel .cache/vmlinuz-virt --snapshot-step 200
+# or with the baseline + double-run check
+make cluster-time-travel
+```
+Measured (N=2, seed=7, 100 ms, checkpoint at step 200): branch A = branch B =
+straight run for both nodes — node0 `b2b18f948506aecf` (856 events), node1
+`c8bfd227930b75cd` (855 events); `TIME_TRAVEL_RESULT PASS`, wall 26.8 s.
+
 ## Measurements
 
 | arm | nodes | seed | horizon | result |
@@ -90,6 +110,8 @@ make cluster               # build + tests
 cd cluster
 ./bin/multid sim --nodes 8 --seed 7 --end-ms 1000 --out out/sim8_1000
 python3 scripts/scale.py --nodes 8 --seed 7 --end-ms 1000 --out out/scale8_1000 --kernel .cache/vmlinuz-virt
+# time travel (also `make cluster-time-travel` from repo root)
+python3 scripts/verify.py --nodes 2 --seed 7 --end-ms 100 --kernel .cache/vmlinuz-virt --time-travel-step 200
 ```
 
 `scripts/get_kernel.sh` downloads Alpine `vmlinuz-virt` (6.6.x, ~10.8 MB) into

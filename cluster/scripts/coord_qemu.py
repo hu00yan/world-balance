@@ -158,7 +158,7 @@ class Serial:
 
 
 class Guest:
-    def __init__(self, qemu, kernel, initrd, outdir, gid, port_base):
+    def __init__(self, qemu, kernel, initrd, outdir, gid, port_base, vmstate=False):
         self.id = gid
         self.outdir = outdir
         # Unix socket paths must stay below 104 bytes; /tmp is short and local.
@@ -182,6 +182,13 @@ class Guest:
             "-serial", f"chardev:hs{gid}",
             "-qmp", f"unix:{self.qmp_path},server=on,wait=off",
         ]
+        if vmstate:
+            disk = os.path.join(outdir, f"vmstate_{gid}.qcow2")
+            qimg = shutil.which("qemu-img") or os.path.join(os.path.dirname(qemu), "qemu-img")
+            subprocess.run([qimg, "create", "-f", "qcow2", disk, "64M"],
+                           check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            cmd += ["-drive", f"file={disk},if=none,id=vmstate{gid},format=qcow2",
+                    "-device", f"ide-hd,drive=vmstate{gid}"]
         self.logf = open(os.path.join(outdir, f"qemu_{gid}.stderr"), "wb")
         self.proc = subprocess.Popen(cmd, stdout=self.logf, stderr=self.logf)
         self.serial = None
@@ -209,9 +216,9 @@ class Guest:
             self.logs.append(line)
         return out
 
-    def stop(self, end_ns):
+    def stop(self, end_ns, command="stop"):
         self.qmp.cmd("cont")
-        self.serial.send({"cmd": "stop", "at": end_ns})
+        self.serial.send({"cmd": command, "at": end_ns})
         out = self.serial.recv()
         while out.get("type") != "out":
             out = self.serial.recv()
@@ -222,6 +229,23 @@ class Guest:
             h = self.serial.recv()
         self.qmp.cmd("stop")
         return h
+
+    def finish(self, end_ns):
+        return self.stop(end_ns, command="finish")
+
+    def savevm(self, tag):
+        r = self.qmp.cmd("human-monitor-command", {"command-line": f"savevm {tag}"})
+        out = str(r.get("return", ""))
+        if "Error" in out or "error" in out:
+            raise RuntimeError(f"savevm failed: {out}")
+        return out
+
+    def loadvm(self, tag):
+        r = self.qmp.cmd("human-monitor-command", {"command-line": f"loadvm {tag}"})
+        out = str(r.get("return", ""))
+        if "Error" in out or "error" in out:
+            raise RuntimeError(f"loadvm failed: {out}")
+        return out
 
     def close(self):
         try:
@@ -262,6 +286,8 @@ def main():
     ap.add_argument("--fault-pct", type=int, default=100)
     ap.add_argument("--fault-from-ms", type=int, default=0)
     ap.add_argument("--fault-to-ms", type=int, default=0)
+    ap.add_argument("--snapshot-step", type=int, default=-1,
+                    help="checkpoint at this scheduler step, run branch A, loadvm and replay branch B")
     args = ap.parse_args()
     fault = None
     if args.fault_node >= 0:
@@ -274,7 +300,8 @@ def main():
     end_ns = args.end_ms * 1000000
 
     t0 = time.time()
-    guests = [Guest(args.qemu, args.kernel, args.initrd, args.out, i, 0) for i in range(n)]
+    tt = args.snapshot_step >= 0
+    guests = [Guest(args.qemu, args.kernel, args.initrd, args.out, i, 0, vmstate=tt) for i in range(n)]
     for g in guests:
         g.open()
     for g in guests:
@@ -284,6 +311,8 @@ def main():
     # Event heap: (at, tie, kind, dst, msg). Same ordering as internal/sim.
     heap = []
     tie = 0
+    stats = {"steps": 0, "sent": 0, "dropped": 0, "delivered": 0}
+    snapshot = None
 
     def push(at, kind, dst, msg=None):
         nonlocal tie
@@ -306,47 +335,104 @@ def main():
             })
         return sent, dropped
 
-    stats = {"steps": 0, "sent": 0, "dropped": 0, "delivered": 0}
     for i, g in enumerate(guests):
         out = g.step({"cmd": "init", "seed": seed, "id": i, "n": n, "end": end_ns})
         stats["steps"] += 1
         if out.get("timer_at"):
             push(out["timer_at"], "timer", i)
-        s, d = emit(0, i, out.get("wires"))
-        stats["sent"] += s
-        stats["dropped"] += d
+        s_, d_ = emit(0, i, out.get("wires"))
+        stats["sent"] += s_
+        stats["dropped"] += d_
 
-    while heap:
-        at, _, kind, dst, msg = heapq.heappop(heap)
-        if at >= end_ns:
-            break
-        cmd = {"cmd": "step", "at": at, "kind": kind}
-        if kind == "msg":
-            cmd["msg"] = msg
-        out = guests[dst].step(cmd)
-        stats["steps"] += 1
-        if kind == "msg":
-            stats["delivered"] += 1
-        if out.get("done"):
-            continue
-        if out.get("timer_at"):
-            push(out["timer_at"], "timer", dst)
-        s, d = emit(at, dst, out.get("wires"))
-        stats["sent"] += s
-        stats["dropped"] += d
+    def capture():
+        nonlocal snapshot
+        for g in guests:
+            g.savevm("cp1")
+        snapshot = {
+            "heap": list(heap),
+            "tie": tie,
+            "stats": dict(stats),
+            "loglens": [len(g.logs) for g in guests],
+        }
 
-    hashes = []
-    for g in guests:
-        h = g.stop(end_ns)
-        hashes.append(h)
-        trace_text = "".join(line + "\n" for line in g.logs)
-        with open(os.path.join(args.out, f"trace-node{g.id}.txt"), "w") as f:
-            f.write(trace_text)
-        local_fnv = "%016x" % fnv1a64(trace_text.encode())
-        print(f"NODE_HASH arm=qemu node={g.id} events={h['events']} fnv1a={h['fnv']} sha256={h['sha']} trace_rehash={local_fnv} match={local_fnv == h['fnv']}")
+    def drain(snapshot_at):
+        nonlocal tie, snapshot
+        while heap:
+            at, _, kind, dst, msg = heapq.heappop(heap)
+            if at >= end_ns:
+                break
+            cmd = {"cmd": "step", "at": at, "kind": kind}
+            if kind == "msg":
+                cmd["msg"] = msg
+            out = guests[dst].step(cmd)
+            stats["steps"] += 1
+            if kind == "msg":
+                stats["delivered"] += 1
+            if not out.get("done"):
+                if out.get("timer_at"):
+                    push(out["timer_at"], "timer", dst)
+                s_, d_ = emit(at, dst, out.get("wires"))
+                stats["sent"] += s_
+                stats["dropped"] += d_
+            if snapshot_at is not None and snapshot is None and stats["steps"] == snapshot_at:
+                capture()
+
+    if tt and snapshot is None and stats["steps"] == args.snapshot_step:
+        capture()
+    drain(args.snapshot_step if tt else None)
+
+    def finish_all():
+        hs = []
+        for g in guests:
+            hs.append(g.finish(end_ns))
+        return hs
+
+    def write_traces_and_report(hs, arm):
+        ok = True
+        for g, h in zip(guests, hs):
+            trace_text = "".join(line + "\n" for line in g.logs)
+            with open(os.path.join(args.out, f"trace-node{g.id}.txt"), "w") as f:
+                f.write(trace_text)
+            local_fnv = "%016x" % fnv1a64(trace_text.encode())
+            match = local_fnv == h["fnv"]
+            ok = ok and match
+            print(f"NODE_HASH arm={arm} node={g.id} events={h['events']} fnv1a={h['fnv']} sha256={h['sha']} trace_rehash={local_fnv} match={local_fnv == h['fnv']}")
+        return ok
+
+    tt_ok = True
+    if tt:
+        if snapshot is None:
+            print(f"TIME_TRAVEL_FAIL snapshot step {args.snapshot_step} not reached (steps={stats['steps']})")
+            sys.exit(1)
+        hashes_a = finish_all()
+        logs_a = [list(g.logs) for g in guests]
+        # Roll both guests back to the checkpoint and restore coordinator state.
+        for g in guests:
+            g.loadvm("cp1")
+        for i, g in enumerate(guests):
+            del g.logs[snapshot["loglens"][i]:]
+        heap[:] = snapshot["heap"]
+        tie = snapshot["tie"]
+        stats.clear()
+        stats.update(snapshot["stats"])
+        drain(None)
+        hashes_b = finish_all()
+        logs_b = [list(g.logs) for g in guests]
+        for i in range(n):
+            ha, hb = hashes_a[i], hashes_b[i]
+            same = (ha["fnv"] == hb["fnv"] and ha["sha"] == hb["sha"] and logs_a[i] == logs_b[i])
+            tt_ok = tt_ok and same
+            print(f"TIME_TRAVEL node={i} branchA={ha['fnv']} branchB={hb['fnv']} events={ha['events']} match={'YES' if same else 'NO'}")
+        write_traces_and_report(hashes_b, "qemu")
+        print(f"TIME_TRAVEL_RESULT {'PASS' if tt_ok else 'FAIL'} snapshot_step={args.snapshot_step} wall_s={time.time()-t0:.2f}")
+    else:
+        hs = [g.stop(end_ns) for g in guests]
+        write_traces_and_report(hs, "qemu")
 
     wall = time.time() - t0
     print(f"COORD_QEMU seed={seed} nodes={n} end_ns={end_ns} steps={stats['steps']} sent={stats['sent']} delivered={stats['delivered']} dropped={stats['dropped']} boot_s={boot_s:.2f} wall_s={wall:.2f}")
+    if tt and not tt_ok:
+        sys.exit(1)
     for g in guests:
         g.close()
 

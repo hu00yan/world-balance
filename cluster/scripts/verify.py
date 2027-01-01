@@ -36,6 +36,8 @@ def main():
     ap.add_argument("--fault-pct", type=int, default=100)
     ap.add_argument("--fault-from-ms", type=int, default=0)
     ap.add_argument("--fault-to-ms", type=int, default=0)
+    ap.add_argument("--time-travel-step", type=int, default=-1,
+                    help="also run a savevm/loadvm branch replay at this scheduler step")
     args = ap.parse_args()
 
     out = os.path.join(root, args.out)
@@ -67,6 +69,27 @@ def main():
         eq = (s1 == s2 == q1 == q2 and s1 is not None)
         print(f"node={i} sim1={s1} sim2={s2} qemu1={q1} qemu2={q2} match={'YES' if eq else 'NO'}")
         ok = ok and eq
+
+    if args.time_travel_step >= 0:
+        tt_out = os.path.join(out, "qemu_tt")
+        tt_cmd = [sys.executable, "scripts/coord_qemu.py", "--nodes", str(args.nodes), "--seed", str(args.seed),
+                  "--end-ms", str(args.end_ms), "--out", tt_out, "--snapshot-step", str(args.time_travel_step)] + qemu_kernel + fault
+        tt_txt = run(tt_cmd, root)
+        open(os.path.join(out, "qemu_tt.log"), "w").write(tt_txt)
+        tt_re = re.compile(r"TIME_TRAVEL node=(\d+) branchA=([0-9a-f]+) branchB=([0-9a-f]+) events=\d+ match=(\w+)")
+        tt = {}
+        for m in tt_re.finditer(tt_txt):
+            tt[int(m.group(1))] = (m.group(2), m.group(3), m.group(4))
+        tt_ok = True
+        for i in range(args.nodes):
+            a, b, m = tt.get(i, (None, None, "NO"))
+            base = sim_outs[0].get(i)
+            eq = (a == b == base and a is not None and m == "YES")
+            print(f"time_travel node={i} branchA={a} branchB={b} straight={base} match={'YES' if eq else 'NO'}")
+            tt_ok = tt_ok and eq
+        print("TIME_TRAVEL:", "PASS" if tt_ok else "FAIL")
+        ok = ok and tt_ok
+
     print("RESULT:", "PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)
 
