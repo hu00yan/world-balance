@@ -1014,6 +1014,10 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (nr == 62 /*kill*/ || nr == 200 /*tkill*/ || nr == 234 /*tgkill*/ || nr == 61 /*wait4*/) {
             pid_t rp = real_for_virt(S, a[0]);
             if (rp) { r.rdi = (unsigned long long)rp; set_regs(ps->pid, &r); }
+            if (nr == 234 /*tgkill*/) {
+                pid_t rt = real_for_virt(S, a[1]);
+                if (rt) { r.rsi = (unsigned long long)rt; set_regs(ps->pid, &r); }
+            }
         }
         if (nr == 247 /*waitid*/ && a[0] == 1 /*P_PID*/) {
             pid_t rp = real_for_virt(S, a[1]);
