@@ -6,6 +6,7 @@
 #define _GNU_SOURCE
 #include "detsim.h"
 #include "../../shared/vclock_core.h"
+#include "../../shared/fault_core.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -768,10 +769,7 @@ static int is_sockio(long nr) {
 /* deterministic fault draw: a pure function of (seed, seq), never a shared PRNG, so a
  * pct decision is reproducible from the seed alone. */
 static int ds_fault_roll(unsigned long long seed, unsigned long long seq) {
-    unsigned char b[16];
-    for (int i = 0; i < 8; i++) b[i] = (unsigned char)(seed >> (8 * i));
-    for (int i = 0; i < 8; i++) b[8 + i] = (unsigned char)(seq >> (8 * i));
-    return (int)(ds_fnv1a(0xcbf29ce484222325ULL, b, 16) % 100);
+    return (int)fc_roll(seed, seq);
 }
 
 static int ds_glob_match(const char *pat, const char *s) {
@@ -796,7 +794,7 @@ static int ds_glob_match(const char *pat, const char *s) {
 
 /* active for at <= seq < until (until 0 = open-ended) */
 static int ds_window_active(const ds_plan_ev *pe, unsigned long long seq) {
-    return vc_window_active(seq, (unsigned long long)pe->at,
+    return fc_window_active(seq, (unsigned long long)pe->at,
                             pe->until > 0 ? (unsigned long long)pe->until : 0);
 }
 
@@ -941,8 +939,8 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             ds_plan_ev *pe = &S->plan[pi];
             if (pe->kind != DS_PEV_DISK_ERRNO || pe->err == 0) continue;
             if (!ds_window_active(pe, S->seq)) continue;
-            if (pe->count > 0 && pe->fired >= pe->count) continue;
-            if (pe->pct > 0 && ds_fault_roll(S->cfg.seed, S->seq) >= pe->pct) continue;
+            if (!fc_count_allows((unsigned long long)pe->fired, (unsigned long long)pe->count)) continue;
+            if (!fc_pct_fires((unsigned long long)pe->pct, S->cfg.seed, S->seq)) continue;
             int is_stdio = (nr == DS_NR_read || nr == DS_NR_write || nr == DS_NR_pread64 ||
                             nr == DS_NR_pwrite64 || nr == DS_NR_fsync || nr == DS_NR_fdatasync ||
                             nr == DS_NR_fsync_range) && (long)a[0] >= 0 && (long)a[0] <= 2;
@@ -985,7 +983,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             ds_plan_ev *pe = &S->plan[pi];
             if (pe->kind != DS_PEV_PROC_KILL) continue;
             if (!ds_window_active(pe, S->seq)) continue;
-            if (pe->count > 0 && pe->fired >= pe->count) continue;
+            if (!fc_count_allows((unsigned long long)pe->fired, (unsigned long long)pe->count)) continue;
             int sig = (int)(pe->signal ? pe->signal : 9);
             pid_t target = 0;
             for (int k = 0; k < DS_MAX_PROCS; k++) {

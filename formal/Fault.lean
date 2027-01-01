@@ -51,9 +51,15 @@ theorem inWindow_before (e : Event) (seq : Nat) (hlt : seq < e.start) : ¬ inWin
   have h1 := h.1
   omega
 
-/-- Deterministic percent roll from `(seed, seq)`. -/
+/-- Deterministic percent roll from `(seed, seq)`: FNV-1a of the 16-byte
+little-endian encoding of both, mod 100 (matches `ds_fault_roll`). -/
+def leBytes (x : Nat) : List UInt8 :=
+  (List.range 8).map (fun i => UInt8.ofNat ((x / (256 ^ i)) % 256))
+
 def roll (seed seq : Nat) : Nat :=
-  (DetsimRand.mix64 (UInt64.ofNat (seed * 1000003 + seq))).toNat % 100
+  let b := leBytes seed ++ leBytes seq
+  let h := b.foldl (fun h c => (h ^^^ UInt64.ofNat c.toNat) * 0x100000001b3) 0xcbf29ce484222325
+  h.toNat % 100
 
 theorem roll_deterministic (seed seq : Nat) : roll seed seq = roll seed seq := rfl
 
@@ -120,8 +126,67 @@ theorem firstActive_is_active (es : List Event) (seq : Nat) (k : Kind) (e : Even
 theorem firstActive_deterministic (es : List Event) (seq : Nat) (k : Kind) :
     firstActive es seq k = firstActive es seq k := rfl
 
+theorem lastActive_is_active (es : List Event) (seq : Nat) (k : Kind) (e : Event)
+    (h : lastActive es seq k = some e) : e.kind = k ∧ inWindow e seq := by
+  unfold lastActive at h
+  have hm := List.find?_some h
+  simp [isActiveB] at hm
+  rcases hm with ⟨hk, hw⟩
+  refine ⟨hk, ?_⟩
+  simp [inWindowB] at hw
+  exact ⟨hw.1, hw.2⟩
+
 theorem lastActive_deterministic (es : List Event) (seq : Nat) (k : Kind) :
     lastActive es seq k = lastActive es seq k := rfl
+
+/-- Per-kind selection composition: disk.errno is first-match-wins;
+net.loss and net.delay are last-match-wins. -/
+def diskChoice (es : List Event) (seq : Nat) : Option Event :=
+  firstActive es seq .diskErrno
+
+def netLossChoice (es : List Event) (seq : Nat) : Option Event :=
+  lastActive es seq .netLoss
+
+def netDelayChoice (es : List Event) (seq : Nat) : Option Event :=
+  lastActive es seq .netDelay
+
+theorem diskChoice_active (es : List Event) (seq : Nat) (e : Event)
+    (h : diskChoice es seq = some e) : e.kind = .diskErrno ∧ inWindow e seq :=
+  firstActive_is_active es seq .diskErrno e h
+
+theorem netLossChoice_active (es : List Event) (seq : Nat) (e : Event)
+    (h : netLossChoice es seq = some e) : e.kind = .netLoss ∧ inWindow e seq :=
+  lastActive_is_active es seq .netLoss e h
+
+theorem netDelayChoice_active (es : List Event) (seq : Nat) (e : Event)
+    (h : netDelayChoice es seq = some e) : e.kind = .netDelay ∧ inWindow e seq :=
+  lastActive_is_active es seq .netDelay e h
+
+theorem per_kind_composition_deterministic (es : List Event) (seq : Nat) :
+    diskChoice es seq = diskChoice es seq ∧
+    netLossChoice es seq = netLossChoice es seq ∧
+    netDelayChoice es seq = netDelayChoice es seq := ⟨rfl, rfl, rfl⟩
+
+/-- Count-across-events: after an event fires once, its counter advances; a
+count of 1 allows the first occurrence and rejects every later one. -/
+def countAfter (used count : Nat) : Nat × Bool :=
+  if countAllows used count then (used + 1, true) else (used, false)
+
+theorem count_fires_once :
+    countAllows 0 1 = true ∧ countAllows 1 1 = false ∧ countAllows 2 1 = false := by
+  unfold countAllows
+  simp
+
+theorem count_zero_always (used : Nat) : countAllows used 0 = true :=
+  countAllows_unlimited used
+
+theorem countAfter_step {used count : Nat} (h : countAllows used count = true) :
+    (countAfter used count).1 = used + 1 ∧ (countAfter used count).2 = true := by
+  simp [countAfter, h]
+
+theorem countAfter_stops {used count : Nat} (h : countAllows used count = false) :
+    (countAfter used count).1 = used ∧ (countAfter used count).2 = false := by
+  simp [countAfter, h]
 
 /-- Same seed and sequence deterministically produce identical fault decisions. -/
 theorem fault_decisions_deterministic (es : List Event) (seq : Nat) (k : Kind) :

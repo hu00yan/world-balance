@@ -190,3 +190,12 @@ import Cov
 #print axioms DetsimCov.emp_guided_not_below_late
 #print axioms DetsimCov.emp_guided_terminal_traj
 #print axioms DetsimCov.emp_behaviours_more
+
+#print axioms DetsimFault.lastActive_is_active
+#print axioms DetsimFault.diskChoice_active
+#print axioms DetsimFault.netLossChoice_active
+#print axioms DetsimFault.netDelayChoice_active
+#print axioms DetsimFault.per_kind_composition_deterministic
+#print axioms DetsimFault.count_fires_once
+#print axioms DetsimFault.countAfter_step
+#print axioms DetsimFault.countAfter_stops

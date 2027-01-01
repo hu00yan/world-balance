@@ -174,7 +174,12 @@ percentage rolls (`pctFires`), count lifetimes (`countAllows`), first/last
 active event selection (`firstActive`, `lastActive`) and proves
 `inWindow_iff`, `inWindow_excludes_closed`, `pctFires_zero`, `pctFires_100`,
 `countAllows_unlimited`, `countAllows_exhausted`, `countAllows_mono`,
-`firstActive_is_active`, `fault_decisions_deterministic`.
+`firstActive_is_active`, `lastActive_is_active`, `diskChoice_active`,
+`netLossChoice_active`, `netDelayChoice_active`,
+`per_kind_composition_deterministic`, `count_fires_once`, `countAfter_step`,
+`countAfter_stops`, `fault_decisions_deterministic`. `shared/fault_core.h` is
+used by `harness/src/detsim_ptrace.c` and CBMC-refined by
+`formal/cbmc/fault_refinement.cpp` (14/14).
 
 Multi-node lockstep: `Lockstep.lean` models the shared logical clock, seeded
 node RNG (`nodeRandom`), seeded link delay/drop, event ordering and `run`.
