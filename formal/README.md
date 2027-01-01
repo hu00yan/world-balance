@@ -368,3 +368,45 @@ them in arrival order), `wake_partition` (no waiter is lost by a partial wake:
   `serial_pick`) is **not** modelled here; SCH-3's userspace round-robin
   fairness remains open (a follow-up, not a claim of this file).
 - No claims about futex wake races (waiter parked concurrently with a wake).
+
+---
+
+# Userspace `sched.pick` cursor + `task_prio` fold (Lean 4, SCH-3; N-6 tail)
+
+`SchedPick.lean` closes the two tails left open by `SchedBucket.lean`.
+
+**SCH-3 userspace pick** (`serial_pick` in `harness/src/detsim_ptrace.c`): the
+ready ordinals are kept strictly ascending; `pickRR last s` is the smallest
+ready ordinal `> last` (head of `s.dropWhile (· ≤ last)`), else the smallest
+(`s.head?`); `pickF forced last s` returns the `sched.pick` forced actor when it
+is ready and otherwise falls through. `rrRot last s` is the circular rotation
+started after the cursor; `pickSeq s k last` = `k` picks.
+
+| theorem | statement (informal) |
+|---|---|
+| `pickRR_none_iff_empty`, `pickRR_some_mem` | pick returns `none` iff nothing is ready; a pick is a ready ordinal |
+| `pickRR_eq_rotation_head` | the pick is the head of the circular rotation after the cursor |
+| `rrRot_succ` | rotation successor: with `m` the head, the next rotation is the previous one left-shifted by one (`tail ++ [m]`) |
+| `rrRot_perm`, `rrRot_length` | the rotation is a permutation of the ready list, same length |
+| `pickSeq_eq_take` | after `k ≤ length` picks the picked sequence is the rotation prefix (`decide`-free induction) |
+| `rr_fair` | **cursor round-robin fairness**: `s.length` picks visit the ready set in rotation order |
+| `rr_fair_covers` | every ready ordinal is picked within `s.length` picks (no starvation of the cursor) |
+| `pickF_forced`, `pickF_falls_through`, `pickF_some_mem` | `sched.pick at= actor=` forces that actor when ready; an unavailable actor falls through to round-robin |
+| `pickRR_deterministic` | same ready list + cursor → same pick |
+| `rr_trace_example`, `rr_trace_wrap` | concrete traces: `{1,2,3}` cursor 0 → `[1,2,3,1]`; cursor 2 → `[3,1,2,3,1]` (`decide`) |
+
+**SCH-2 `task_prio` refinement**: `fnvFold`/`taskPrio` are the kernel fold
+(`0x14650fb0739d0383 ^ seed`, 16-byte comm, prime `1099511628211`, then
+`h ^= h >> 33; h *= 0xff51afd7ed558ccd; h ^= h >> 33`) in `UInt64`; `prioBucket
+= taskPrio & 3`. Five pinned vectors and three bucket vectors
+(`taskPrio_vec_*`, `prioBucket_vec_*`) are proved by `decide`, and
+`diff_task_prio.py` reads the constants out of `kernel/arm64/src/detsched2.bpf.c`
+and recomputes the values in Python, failing CI if the C source or the Lean
+literals drift (run from `verify.sh`).
+
+**What is *not* proved:** the model assumes the ready list is strictly ascending
+(the tracer assigns 1-based ordinals in creation order) — a renumbering change
+would need the sorting hypothesis re-checked; the C `serial_pick` loop itself is
+not refined (the model is the rule it implements); parking/wakeup of tracees and
+the real futex boundary are covered by `SchedBucket.lean`'s wait-queue model, not
+here; `sched.pick` events are treated as an external `forced` argument.

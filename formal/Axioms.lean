@@ -7,6 +7,7 @@ import Clock
 import Rand
 import Sched
 import SchedBucket
+import SchedPick
 import Ebpfos
 import EffectHandle
 import Lockstep
@@ -239,3 +240,30 @@ import Cov
 #print axioms DetsimOracleCustom.light_forbid_exit_hit
 #print axioms DetsimOracleCustom.light_empty_passes
 #print axioms DetsimOracleCustom.callback_observation_deterministic
+
+-- userspace sched.pick cursor round-robin + task_prio fold (SchedPick.lean, SCH-3/N-6)
+#print axioms DetsimSchedPick.taskPrio_deterministic
+#print axioms DetsimSchedPick.prioBucket_deterministic
+#print axioms DetsimSchedPick.pickRR_none_iff_empty
+#print axioms DetsimSchedPick.pickRR_some_mem
+#print axioms DetsimSchedPick.pickRR_eq_rotation_head
+#print axioms DetsimSchedPick.rrRot_succ
+#print axioms DetsimSchedPick.rrRot_perm
+#print axioms DetsimSchedPick.rrRot_length
+#print axioms DetsimSchedPick.pickSeq_eq_take
+#print axioms DetsimSchedPick.rr_fair
+#print axioms DetsimSchedPick.rr_fair_covers
+#print axioms DetsimSchedPick.pickRR_deterministic
+#print axioms DetsimSchedPick.pickF_forced
+#print axioms DetsimSchedPick.pickF_falls_through
+#print axioms DetsimSchedPick.pickF_some_mem
+#print axioms DetsimSchedPick.rr_trace_example
+#print axioms DetsimSchedPick.rr_trace_wrap
+#print axioms DetsimSchedPick.taskPrio_vec_workload_seed1
+#print axioms DetsimSchedPick.taskPrio_vec_workload_seed2
+#print axioms DetsimSchedPick.taskPrio_vec_prod_seed42
+#print axioms DetsimSchedPick.taskPrio_vec_cons1_seed7
+#print axioms DetsimSchedPick.taskPrio_vec_m0_seed1
+#print axioms DetsimSchedPick.prioBucket_vec_prod_seed42
+#print axioms DetsimSchedPick.prioBucket_vec_workload_seed1
+#print axioms DetsimSchedPick.prioBucket_vec_workload_seed2
