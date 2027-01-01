@@ -40,39 +40,54 @@ static inline int ps_active(const ps_event *e, unsigned long long seq) {
   return fc_window_active(seq, e->at, e->until);
 }
 
-/* First unfired active clock.jump: returns its ms once, then 0. */
-static inline unsigned long long ps_clock_jump(ps_plan *p) {
+/* First unfired active clock.jump: index or -1. */
+static inline int ps_clock_jump_idx(ps_plan *p) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
     if (e->kind != PS_CLOCK_JUMP || e->fired || !ps_active(e, p->seq)) continue;
     e->fired = 1;
-    return e->value;
+    return i;
   }
-  return 0;
+  return -1;
 }
 
-/* Last active net.loss pct (0 if none). */
+static inline unsigned long long ps_clock_jump(ps_plan *p) {
+  int i = ps_clock_jump_idx(p);
+  return i < 0 ? 0 : p->ev[i].value;
+}
+
+/* Last active net.loss index or -1. */
+static inline int ps_net_loss_idx(ps_plan *p) {
+  int chosen = -1;
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_NET_LOSS && ps_active(e, p->seq)) chosen = i;
+  }
+  return chosen;
+}
+
 static inline unsigned long long ps_net_loss(ps_plan *p) {
-  unsigned long long pct = 0;
-  int chosen = -1;
-  for (int i = 0; i < p->n; i++) {
-    ps_event *e = &p->ev[i];
-    if (e->kind == PS_NET_LOSS && ps_active(e, p->seq)) { pct = e->value; chosen = i; }
-  }
-  if (chosen >= 0) p->ev[chosen].fired = 1;
-  return pct;
+  int i = ps_net_loss_idx(p);
+  if (i < 0) return 0;
+  p->ev[i].fired = 1;
+  return p->ev[i].value;
 }
 
-/* Last active net.delay ms (0 if none). */
-static inline unsigned long long ps_net_delay(ps_plan *p) {
-  unsigned long long ms = 0;
+/* Last active net.delay index or -1. */
+static inline int ps_net_delay_idx(ps_plan *p) {
   int chosen = -1;
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
-    if (e->kind == PS_NET_DELAY && ps_active(e, p->seq)) { ms = e->value; chosen = i; }
+    if (e->kind == PS_NET_DELAY && ps_active(e, p->seq)) chosen = i;
   }
-  if (chosen >= 0) p->ev[chosen].fired = 1;
-  return ms;
+  return chosen;
+}
+
+static inline unsigned long long ps_net_delay(ps_plan *p) {
+  int i = ps_net_delay_idx(p);
+  if (i < 0) return 0;
+  p->ev[i].fired = 1;
+  return p->ev[i].value;
 }
 
 /* First matching disk.errno event: returns its errno (0 = no fault). */

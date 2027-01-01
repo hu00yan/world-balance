@@ -8,6 +8,7 @@
 #include "../../shared/vclock_core.h"
 #include "../../shared/fault_core.h"
 #include "../../shared/trace_decide.h"
+#include "../../shared/ptrace_adapter.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -858,14 +859,13 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         }
 
         /* ---- seed plan: clock jumps (each fires once at/after its `at`) ---- */
-        for (int pi = 0; pi < S->plan_n; pi++) {
-            ds_plan_ev *pe = &S->plan[pi];
-            if (pe->kind == DS_PEV_CLOCK_JUMP && !pe->fired && ds_window_active(pe, S->seq)) {
-                S->virt_ns = vc_advance_ms(S->virt_ns, (unsigned long long)pe->ms);
-                pe->fired = 1;
-                pe->fired_at = (long)S->seq;
-                tr_note(&S->tr, "seed-event clock.jump at=%ld ms=%ld seq=%llu", pe->at, pe->ms, S->seq);
-            }
+        for (;;) {
+            int cji = ds_ps_clock_jump_idx(S->plan, S->plan_n, S->seq, S->cfg.seed);
+            if (cji < 0) break;
+            ds_plan_ev *pe = &S->plan[cji];
+            S->virt_ns = vc_advance_ms(S->virt_ns, (unsigned long long)pe->ms);
+            pe->fired_at = (long)S->seq;
+            tr_note(&S->tr, "seed-event clock.jump at=%ld ms=%ld seq=%llu", pe->at, pe->ms, S->seq);
         }
 
         if (cfg->virtclock) {
