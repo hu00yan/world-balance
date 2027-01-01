@@ -188,6 +188,14 @@ report counting and lightweight exact/forbid decisions; proves
 `light_forbid_exit_hit`, `light_empty_passes`,
 `callback_observation_deterministic`.
 
+Tracer decision core: `shared/trace_decide.h` holds the syscall kind table,
+virtual-clock action dispatch, disk-op mask and stdio guard; the tracer calls
+it for sockio/disk/vclock decisions and CBMC proves the total decision table in
+`formal/cbmc/trace_refinement.cpp` (28/28). `shared/ptrace_state.h` holds
+per-syscall event selection/state (clock.jump once, last-match net, first-match
+disk, pause/kill windows/count) refined by
+`formal/cbmc/ptrace_state_refinement.cpp` (13/13).
+
 Fault semantics: `Fault.lean` models half-open windows (`inWindow`), seeded
 percentage rolls (`pctFires`), count lifetimes (`countAllows`), first/last
 active event selection (`firstActive`, `lastActive`) and proves

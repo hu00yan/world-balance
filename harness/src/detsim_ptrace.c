@@ -7,6 +7,7 @@
 #include "detsim.h"
 #include "../../shared/vclock_core.h"
 #include "../../shared/fault_core.h"
+#include "../../shared/trace_decide.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -755,15 +756,11 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
 }
 
 static int disk_op_matches(int ops, long nr) {
-    if ((ops & 1) && (nr == DS_NR_write || nr == DS_NR_pwrite64)) return 1;
-    if ((ops & 2) && (nr == DS_NR_fsync || nr == DS_NR_fdatasync || nr == DS_NR_fsync_range)) return 1;
-    if ((ops & 4) && (nr == DS_NR_open || nr == DS_NR_openat)) return 1;
-    if ((ops & 8) && (nr == DS_NR_read || nr == DS_NR_pread64)) return 1;
-    return 0;
+    return td_disk_op_matches(ops, (int)nr);
 }
 
 static int is_sockio(long nr) {
-    return nr == DS_NR_sendto || nr == DS_NR_recvfrom || nr == DS_NR_sendmsg || nr == DS_NR_recvmsg;
+    return td_is_sockio((int)nr);
 }
 
 /* deterministic fault draw: a pure function of (seed, seq), never a shared PRNG, so a
@@ -896,10 +893,13 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                         }
                     }
                 }
-            } else if (nr == DS_NR_clock_gettime) ps->act = ACT_CLOCK;
-            else if (nr == DS_NR_gettimeofday) ps->act = ACT_GTOD;
-            else if (nr == DS_NR_time) ps->act = ACT_TIME;
-            else if (nr == DS_NR_getrandom) ps->act = ACT_GETRANDOM;
+            } else {
+                int va = td_vclock_action(1, (int)nr);
+                if (va == TD_ACT_CLOCK) ps->act = ACT_CLOCK;
+                else if (va == TD_ACT_GTOD) ps->act = ACT_GTOD;
+                else if (va == TD_ACT_TIME) ps->act = ACT_TIME;
+                else if (va == TD_ACT_GETRANDOM) ps->act = ACT_GETRANDOM;
+            }
         }
         /* ---- seed plan: net loss / net delay: the last event with at<=seq is active ---- */
         ps->net_delay_ms = 0;
