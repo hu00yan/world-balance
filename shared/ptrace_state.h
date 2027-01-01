@@ -17,6 +17,7 @@ typedef struct {
   unsigned long long at, until, count, pct, fired;
   int ops;
   unsigned long long value;
+  unsigned long long actor, signal;
 } ps_event;
 
 typedef struct {
@@ -54,6 +55,26 @@ static inline int ps_clock_jump_idx(ps_plan *p) {
 static inline unsigned long long ps_clock_jump(ps_plan *p) {
   int i = ps_clock_jump_idx(p);
   return i < 0 ? 0 : p->ev[i].value;
+}
+
+/* Mark all active net.loss events fired; returns last active index or -1. */
+static inline int ps_net_loss_apply(ps_plan *p) {
+  int chosen = -1;
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_NET_LOSS && ps_active(e, p->seq)) { chosen = i; e->fired = 1; }
+  }
+  return chosen;
+}
+
+/* Mark all active net.delay events fired; returns last active index or -1. */
+static inline int ps_net_delay_apply(ps_plan *p) {
+  int chosen = -1;
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_NET_DELAY && ps_active(e, p->seq)) { chosen = i; e->fired = 1; }
+  }
+  return chosen;
 }
 
 /* Last active net.loss index or -1. */
@@ -106,28 +127,44 @@ static inline unsigned long long ps_disk_errno(ps_plan *p, int nr, long fd) {
   return 0;
 }
 
-/* First active proc.pause at matching actor: returns until (0 if none). */
-static inline unsigned long long ps_proc_pause(ps_plan *p, unsigned long long actor) {
+/* First active proc.pause at matching actor. */
+static inline int ps_proc_pause_idx(ps_plan *p, unsigned long long actor) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
     if (e->kind != PS_PROC_PAUSE || !ps_active(e, p->seq)) continue;
-    if (e->value != actor || e->until == 0) continue;
-    e->fired = 1;
-    return e->until;
+    if (e->actor != actor || e->until == 0) continue;
+    return i;
   }
-  return 0;
+  return -1;
 }
 
-/* First active proc.kill for actor; returns signal (9 default), 0 if none. */
-static inline unsigned long long ps_proc_kill(ps_plan *p, unsigned long long actor) {
+static inline unsigned long long ps_proc_pause(ps_plan *p, unsigned long long actor) {
+  int i = ps_proc_pause_idx(p, actor);
+  if (i < 0) return 0;
+  p->ev[i].fired = 1;
+  return p->ev[i].until;
+}
+
+/* First active proc.kill for actor. */
+static inline int ps_proc_kill_idx(ps_plan *p, unsigned long long actor) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
     if (e->kind != PS_PROC_KILL || !ps_active(e, p->seq)) continue;
     if (!fc_count_allows(e->fired, e->count)) continue;
-    if (e->value != actor) continue;
-    e->fired++;
-    return e->count > 0 ? e->count : 9; /* value=actor; count reused as signal slot */
+    if (e->actor != actor) continue;
+    return i;
   }
-  return 0;
+  return -1;
+}
+
+static inline unsigned long long ps_proc_kill_signal(const ps_event *e) {
+  return e->signal ? e->signal : 9;
+}
+
+static inline unsigned long long ps_proc_kill(ps_plan *p, unsigned long long actor) {
+  int i = ps_proc_kill_idx(p, actor);
+  if (i < 0) return 0;
+  p->ev[i].fired++;
+  return ps_proc_kill_signal(&p->ev[i]);
 }
 #endif

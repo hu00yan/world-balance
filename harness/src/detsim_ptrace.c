@@ -905,23 +905,10 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         ps->net_delay_ms = 0;
         if (is_sockio(nr)) {
             long pct = 0, dms = 0;
-            for (int pi = 0; pi < S->plan_n; pi++) {
-                ds_plan_ev *pe = &S->plan[pi];
-                if (pe->kind == DS_PEV_NET_LOSS && ds_window_active(pe, S->seq)) {
-                    pct = pe->pct;
-                    if (!pe->fired) {
-                        pe->fired = 1; pe->fired_at = (long)S->seq;
-                        tr_note(&S->tr, "seed-event net.loss at=%ld pct=%ld seq=%llu", pe->at, pe->pct, S->seq);
-                    }
-                }
-                if (pe->kind == DS_PEV_NET_DELAY && ds_window_active(pe, S->seq)) {
-                    dms = pe->ms;
-                    if (!pe->fired) {
-                        pe->fired = 1; pe->fired_at = (long)S->seq;
-                        tr_note(&S->tr, "seed-event net.delay at=%ld ms=%ld seq=%llu", pe->at, pe->ms, S->seq);
-                    }
-                }
-            }
+            int nli = ds_ps_net_loss_apply(S->plan, S->plan_n, S->seq, S->cfg.seed);
+            if (nli >= 0) pct = S->plan[nli].pct;
+            int ndi = ds_ps_net_delay_apply(S->plan, S->plan_n, S->seq, S->cfg.seed);
+            if (ndi >= 0) dms = S->plan[ndi].ms;
             ps->net_delay_ms = (int)dms;
             if (pct > 0) {
                 int roll = ds_fault_roll(S->cfg.seed, S->seq);
@@ -964,39 +951,40 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         /* ---- seed plan: proc.pause — no progress inside [at, until): the sequence skips the
          * window, so the paused tracee (and, with one tracee, the run) executes nothing until
          * the window closes.  Deterministic: seq becomes `until` and nothing else moves. ---- */
-        for (int pi = 0; pi < S->plan_n; pi++) {
-            ds_plan_ev *pe = &S->plan[pi];
-            if (pe->kind != DS_PEV_PROC_PAUSE) continue;
-            if (!ds_window_active(pe, S->seq)) continue;
-            if (pe->actor == 0 ? (ps->pid != S->root) : (ps->ord != pe->actor)) continue;
-            if (pe->until <= 0) continue;   /* an open-ended pause would never resume */
-            if (!pe->fired) {
-                pe->fired = 1;
-                pe->fired_at = (long)S->seq;
-                tr_note(&S->tr, "seed-event proc.pause at=%ld actor=%d until=%ld seq=%llu",
-                        pe->at, pe->actor, pe->until, S->seq);
+        {
+            unsigned long long actor = (ps->pid == S->root) ? 0 : (unsigned long long)ps->ord;
+            int ppi = ds_ps_proc_pause_idx(S->plan, S->plan_n, actor, S->seq, S->cfg.seed);
+            if (ppi >= 0) {
+                ds_plan_ev *pe = &S->plan[ppi];
+                if (!pe->fired) {
+                    pe->fired = 1;
+                    pe->fired_at = (long)S->seq;
+                    tr_note(&S->tr, "seed-event proc.pause at=%ld actor=%d until=%ld seq=%llu",
+                            pe->at, pe->actor, pe->until, S->seq);
+                }
+                if (S->seq < (unsigned long long)pe->until) S->seq = (unsigned long long)pe->until;
             }
-            if (S->seq < (unsigned long long)pe->until) S->seq = (unsigned long long)pe->until;
         }
         /* ---- seed plan: proc.kill — signal tracee `actor` at its sequence point ---- */
-        for (int pi = 0; pi < S->plan_n; pi++) {
-            ds_plan_ev *pe = &S->plan[pi];
-            if (pe->kind != DS_PEV_PROC_KILL) continue;
-            if (!ds_window_active(pe, S->seq)) continue;
-            if (!fc_count_allows((unsigned long long)pe->fired, (unsigned long long)pe->count)) continue;
-            int sig = (int)(pe->signal ? pe->signal : 9);
-            pid_t target = 0;
-            for (int k = 0; k < DS_MAX_PROCS; k++) {
-                ds_proc *q = &S->procs[k];
-                if (!q->used) continue;
-                if (pe->actor == 0 ? (q->pid == S->root) : (q->ord == pe->actor)) target = q->pid;
+        {
+            unsigned long long actor = (ps->pid == S->root) ? 0 : (unsigned long long)ps->ord;
+            int pki = ds_ps_proc_kill_idx(S->plan, S->plan_n, actor, S->seq, S->cfg.seed);
+            if (pki >= 0) {
+                ds_plan_ev *pe = &S->plan[pki];
+                int sig = (int)(pe->signal ? pe->signal : 9);
+                pid_t target = 0;
+                for (int k = 0; k < DS_MAX_PROCS; k++) {
+                    ds_proc *q = &S->procs[k];
+                    if (!q->used) continue;
+                    if (pe->actor == 0 ? (q->pid == S->root) : (q->ord == pe->actor)) target = q->pid;
+                }
+                if (target && kill(target, sig) == 0) {
+                    pe->fired++;
+                    pe->fired_at = (long)S->seq;
+                    tr_note(&S->tr, "seed-event proc.kill at=%ld actor=%d count=%ld signal=%d seq=%llu",
+                            pe->at, pe->actor, pe->count, sig, S->seq);
+                }
             }
-            if (!target) continue;
-            if (kill(target, sig) != 0) continue;
-            pe->fired++;
-            pe->fired_at = (long)S->seq;
-            tr_note(&S->tr, "seed-event proc.kill at=%ld actor=%d count=%ld signal=%d seq=%llu",
-                    pe->at, pe->actor, pe->count, sig, S->seq);
         }
         if (ps->act == ACT_SKIP) {
             r.orig_rax = DS_NR_getpid;

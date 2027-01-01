@@ -10,8 +10,8 @@ int main(void) {
   ps_event nd = {PS_NET_DELAY, 1, 0, 0, 0, 0, 0, 5};
   ps_event d1 = {PS_DISK_ERRNO, 1, 0, 1, 0, 0, 15, 5};
   ps_event d2 = {PS_DISK_ERRNO, 1, 0, 0, 0, 0, 15, 7};
-  ps_event pp = {PS_PROC_PAUSE, 1, 4, 0, 0, 0, 0, 0};
-  ps_event pk = {PS_PROC_KILL, 1, 0, 1, 0, 0, 0, 0};
+  ps_event pp = {PS_PROC_PAUSE, 1, 4, 0, 0, 0, 0, 0, 0, 0};
+  ps_event pk = {PS_PROC_KILL, 1, 0, 1, 0, 0, 0, 0, 0, 1};
   ps_push(&p, cj); ps_push(&p, nl); ps_push(&p, nl2); ps_push(&p, nd);
   ps_push(&p, d1); ps_push(&p, d2); ps_push(&p, pp); ps_push(&p, pk);
 
