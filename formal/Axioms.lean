@@ -22,6 +22,7 @@ import RngTask
 import Snapshot
 import Cov
 import TimerQ
+import VdsoRng
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -413,3 +414,33 @@ import TimerQ
 #print axioms DetsimEffCore.eff_sleep_skip_no_advance
 #print axioms DetsimEffCore.eff_sleep_rel_eq_vop
 #print axioms DetsimEffCore.eff_sleep_abs_eq_vop
+
+-- arm64 vDSO dispatch, 4096 cap, kernel RNG patch body (VdsoRng.lean, N-7)
+#print axioms DetsimVdsoRng.patched_always_syscall
+#print axioms DetsimVdsoRng.unpatched_cap_takes_cvdso
+#print axioms DetsimVdsoRng.unpatched_no_cap_syscall
+#print axioms DetsimVdsoRng.unpatched_enosys_guard
+#print axioms DetsimVdsoRng.patched_arm64_eq_x86
+#print axioms DetsimVdsoRng.patched_length
+#print axioms DetsimVdsoRng.unpatched_returns_opaque
+#print axioms DetsimVdsoRng.opaque_zero_differs_from_seeded
+#print axioms DetsimVdsoRng.enosys_delivers_nothing
+#print axioms DetsimVdsoRng.cap_is_4096
+#print axioms DetsimVdsoRng.cap_exact_4096
+#print axioms DetsimVdsoRng.cap_above_einval
+#print axioms DetsimVdsoRng.cap_boundary_refuses_4097
+#print axioms DetsimVdsoRng.cap_below_ok_len
+#print axioms DetsimVdsoRng.cap_replay
+#print axioms DetsimVdsoRng.cap_divergence
+#print axioms DetsimVdsoRng.kernel_next64_matches_body
+#print axioms DetsimVdsoRng.kernel_next64_ctr
+#print axioms DetsimVdsoRng.kernel_fill_length
+#print axioms DetsimVdsoRng.kernel_fill_ctr_strict
+#print axioms DetsimVdsoRng.kernel_fill_first_chunk
+#print axioms DetsimVdsoRng.gate_active_uses_seeded
+#print axioms DetsimVdsoRng.gate_inactive_ignores_seed
+#print axioms DetsimVdsoRng.gate_inactive_nondeterministic
+#print axioms DetsimVdsoRng.u64_matches_next64
+#print axioms DetsimVdsoRng.u32_advances_ctr
+#print axioms DetsimVdsoRng.x86Fill_state
+#print axioms DetsimVdsoRng.n7_arm64_patched_replays
