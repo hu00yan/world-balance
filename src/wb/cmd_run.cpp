@@ -1,5 +1,7 @@
 // cmd_run.cpp — `wb run` (same-seed trace comparison) and `wb diff`.
 #include "commands.hpp"
+#include "effect_handle.hpp"
+#include "effect_seed.hpp"
 #include "paths.hpp"
 #include "seed.hpp"
 #include "util.hpp"
@@ -128,7 +130,18 @@ int cmd_run(std::vector<std::string> args) {
 
     std::vector<std::string> traces;
     std::vector<long long> exits;
+    EffectHandle pending_effects = EffectHandle::create(seed_effect_table(seed));
     for (long long i = 1; i <= repeat; i++) {
+        EffectHandle rep_effects = EffectHandle::create({});
+        if (i < repeat) {
+            auto split = EffectHandle::fork(std::move(pending_effects));
+            rep_effects = std::move(split.first);
+            pending_effects = std::move(split.second);
+        } else {
+            rep_effects = std::move(pending_effects);
+        }
+        rep_effects = EffectHandle::suspend(std::move(rep_effects));
+        (void)rep_effects.next_index();
         std::string rdir = cwd_opt.empty() ? join_path(outdir, "rep" + std::to_string(i))
                                            : abspath(cwd_opt);
         make_dirs(rdir);
