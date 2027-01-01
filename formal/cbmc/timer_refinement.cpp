@@ -20,7 +20,7 @@ int main(void) {
     __CPROVER_assert(rel >= now, "nanosleep relative monotone");
 
     /* absolute sleep-skip: never backwards, reaches the deadline */
-    uint64_t dl = vc_abs_deadline(1, 500000000ULL);
+    uint64_t dl = now + vc_abs_deadline(1, 500000000ULL);
     uint64_t absv = vc_sleep_abs(now, dl);
     __CPROVER_assert(absv == dl, "clock_nanosleep absolute reaches deadline");
     __CPROVER_assert(vc_sleep_abs(now, now - 1) == now, "clock_nanosleep absolute monotone");
