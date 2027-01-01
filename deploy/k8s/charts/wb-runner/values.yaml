@@ -10,7 +10,7 @@ chaos: ""
 # What the pod runs after the seed is compiled. Default: the repo's own transaction workload.
 workload:
   command:
-    - ./harness/bin/target
+    - /opt/wb/harness/bin/target
     - transact
     - data.bin
     - "5"

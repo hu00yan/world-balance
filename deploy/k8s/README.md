@@ -54,6 +54,9 @@ helm template wb-run deploy/k8s/charts/wb-runner \
 | run | `wb run --seedfile /work/seed.seed --repeat 2 --cwd /work -- <workload>` | per-repeat trace hash, `diff rep1 vs rep2: MATCH`, `RESULT: MATCH` |
 | report | writes `RESULT: … plan=… trace-hash=…` to `/dev/termination-log` | readable via `kubectl get pod … .status.containerStatuses[0].state.terminated.message` |
 
+The bundled workload binary is at `/opt/wb/harness/bin/target` inside the runner image
+(use that path in `spec.workload.command`; `/work` is an emptyDir).
+
 `RESULT: REFUSED` (exit 2) means the Chaos Mesh experiment named something the seed
 cannot express — e.g. `IOChaos action: latency` or `NetworkChaos` partition/duplicate.
 It is refused instead of approximated: a field with no exact seed event would otherwise
@@ -65,6 +68,7 @@ change what the run models.
 |---|---|---|
 | `capabilities.add: [SYS_PTRACE]` | the ptrace tracer attaches to the workload | **not allowed** by the Pod Security Standards `baseline`/`restricted` profiles (baseline lets you add only `AUDIT_WRITE CHOWN DAC_OVERRIDE FOWNER FSETID KILL MKNOD NET_BIND_SERVICE SETFCAP SETGID SETPCAP SETUID SYS_CHROOT`). Install into a namespace with no PSA enforcement label, or exclude this workload |
 | `securityContext.privileged: false` | not needed for the userspace lane | — |
+| `seccompProfile: {type: Unconfined}` (or no RuntimeDefault) | `wb` disables ASLR for each tracee with `personality(ADDR_NO_RANDOMIZE)`; a seccomp profile that blocks `personality` leaves ASLR on, the trace then contains a raw stack pointer in an `ioctl` argument and the two repeats DIVERGE (verified in Docker: default seccomp → DIVERGED; `--security-opt seccomp=unconfined` → `RESULT: MATCH plan=e651df868b6fbd44 trace-hash=8c0399f9a186bde6 repeats=2`) | Kubernetes' default seccomp is unconfined unless `RuntimeDefault` is enforced; for `docker run` add `--security-opt seccomp=unconfined` |
 | kernel lane (KVM) | not part of this chart | needs `/dev/kvm` in the pod → a privileged pod or a device plugin of our own |
 
 The chart has no ClusterRole, no ServiceAccount, no admission hook: the pod talks to
