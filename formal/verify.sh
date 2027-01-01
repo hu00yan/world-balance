@@ -31,6 +31,9 @@ python3 diff_task_prio.py
 echo "== differential semantics: real kernel vs virtual component"
 python3 diff/semantic_diff.py
 
+echo "== generated differential: shared/ptrace_state.h selectors"
+FTLC="${FTLC:-$(command -v ftlc 2>/dev/null || echo "$HOME/ftlc")}" python3 diff/ptrace_state_diff.py
+
 echo "== FTLC selftest: shared/eff_core.h"
 FTLC="${FTLC:-$(command -v ftlc 2>/dev/null || echo "$HOME/ftlc")}"
 "$FTLC" -std=c11 -O1 -o /tmp/eff_selftest cbmc/eff_selftest.c
