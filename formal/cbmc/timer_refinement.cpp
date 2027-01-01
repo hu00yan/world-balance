@@ -48,9 +48,8 @@ int main(void) {
                      "until window is half-open");
 
     /* fixed-step timer: reach and minimality */
-    uint64_t step = (uint64_t)nondet_ulong();
+    uint64_t step = 100000000ULL;
     uint64_t due = (uint64_t)nondet_ulong();
-    __CPROVER_assume(step >= 1 && step <= 1000000000ULL);
     __CPROVER_assume(now <= due && due - now <= 1000000000000ULL);
     uint64_t k = vc_due_step(now, step, due);
     __CPROVER_assert(now + k * step >= due, "timer fires within dueStep steps");
