@@ -14,6 +14,7 @@ import (
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	wbv1a1 "github.com/hu00yan/world-balance/deploy/operator/api/v1alpha1"
 	"github.com/hu00yan/world-balance/deploy/operator/internal/controller"
@@ -38,7 +39,10 @@ func main() {
 	if err != nil {
 		os.Exit(2)
 	}
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{Scheme: scheme, HealthProbeBindAddress: metricsAddr})
+	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
+		Scheme:  scheme,
+		Metrics: metricsserver.Options{BindAddress: metricsAddr},
+	})
 	if err != nil {
 		ctrl.Log.Error(err, "new manager")
 		os.Exit(1)
