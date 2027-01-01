@@ -492,8 +492,10 @@ v1.0 is done when **all** of the following hold simultaneously:
 2. **Proof gate** — `make formal` is green: all Lean libraries build with zero
    `sorry`, the axiom audit lists only `propext`, `Quot.sound`, `Classical.choice`,
    oracle witnesses pass, `diff_seed_hash.py` agrees on every case (199/199 on the current corpus), and
-   `semantic_diff.py` passes on both the real-kernel and virtual arms. CI runs the
-   same script on every push/PR.
+   `semantic_diff.py` passes on both the real-kernel and virtual arms. Local gate:
+   `bash formal/verify.sh` prints `verify: ALL OK` and
+   `ptrace_state_diff: OK (800/800 generated cases)`; CBMC harnesses run with
+   `WB_REQUIRE_CBMC=1 bash formal/cbmc/run.sh` and print `VERIFICATION SUCCESSFUL`.
 3. **Userspace** — `./demo.sh` completes in a few seconds: `wb doctor` READY,
    same-seed `RESULT: MATCH`, fault injection, oracle PASS/forbid PASS, covloop
    refusal/measurement as specified; seed v1.1 with `proc.kill`/`pct`/`path`/
@@ -516,7 +518,8 @@ v1.0 is done when **all** of the following hold simultaneously:
    fields yield `RESULT: REFUSED` (exit 2) with a reason; the chart installs
    cleanly with namespaced RBAC only.
 8. **arm64** — the parity table for v1.0 kernel features has no unexplained gaps;
-   the CLI builds and runs its seed/oracle tooling; the arm64 CI job is green;
+   the CLI builds and runs its seed/oracle tooling; the local arm64 probe
+   (`kernel/arm64/src/probe_arm64.c`, FTLC) prints `PROBE_SUMMARY fails=0 hash=6953b630f28f126b`;
    explicitly deferred lanes (QEMU TCG/icount, patched-QEMU snapshot, eBPFOS) are
    listed as deferred in README and `docs/arm64-parity.md`.
 9. **Multi-node** — `wb multi` reproduces per-node hashes for N≥2, with the
