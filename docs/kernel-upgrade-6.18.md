@@ -75,8 +75,29 @@ Additional gates measured after the MT diagnosis (same 6.18.71 build):
 
 Option 3 (upstream scx reference pattern) was also tried on MT: `SCX_OPS_ENQ_LAST`
 plus a `.yield` callback returning false on the 6.18 kernel still gives different
-mode-0 hashes between two identical runs. That is the named 6.18 gap; option 1
-(rewrite detsched2 for the 6.18 runnable/donor model) is deferred.
+mode-0 hashes between two identical runs.
+
+Option 1 rewrite attempt (2027-01-01) — still diverges, recorded as the named 6.18 gap.
+Tried on 6.18.71: `.yield` callback, `.tick` callback restoring a 1 s slice, restoring
+`SCX_SLICE_INF` on pick via `kernel/sched/ext.c` (and without that core hunk), routing
+non-target tasks out of `SCX_DSQ_LOCAL` into a private DSQ, forcing `select_cpu`→0 for
+every task, and disappearing the yield slice-zeroing. Reduced reproducer found:
+
+- `rtest`: 2 affinity-pinned (CPU0) threads, 64 iterations of non-atomic
+  `v=acc; h=(h^v)*P; acc=v+(i&7)+1; sched_yield()`. Same-seed-twice gives a different
+  `racy_h` in ~1/8 runs (`161721410fa57501` usual, occasionally `6b7379c028a11534`),
+  while `ord`/event order stays identical in the small `workload_mt` family test
+  (`racy` subset: `oh=e18f62689cb1a483` both runs, `rh` differs). That means a CPU0
+  thread is still being interleaved mid-iteration on rare runs even when yield is a
+  no-op and the tick restores a large slice.
+- Full `workload_mt` first differs at log record ~105 (mutex worker `k=20 t=0 i=6`
+  vs producer/consumer `k=10 t=0 i=23`); per-event clock/RNG values are identical,
+  only order varies.
+
+This points to a 6.18 sched_ext core semantics/race around running-task re-enqueue
+rather than the DSQ/priority logic, so a BPF-only rewrite does not close it; the next
+bump needs a core-level fix/diagnosis (e.g. `sched_switch`/`scx` event tracing on the
+divergent run) or staying on 6.12 for the MT lane.
 
 ## 4. Repro recipe (x86)
 
