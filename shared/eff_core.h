@@ -18,6 +18,7 @@
 #define EFF_MASK_TIME  4ULL  /* fmod_ret on __x64_sys_time */
 #define EFF_MASK_SLEEP 8ULL  /* fmod_ret skip nanosleep + advance virtual clock */
 #define EFF_MASK_SKIP  16ULL /* negative knob: skip WITHOUT advancing */
+#define EFF_MASK_CLKFAST 32ULL /* clock fast path: exit-only raw tp, pointer read from pt_regs (no sys_enter program) */
 
 /* x86_64 syscall numbers hooked by the A4 route */
 #define EFF_SYS_CLOCK_GETTIME   228ULL
