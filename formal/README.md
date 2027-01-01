@@ -169,12 +169,25 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Custom oracle invariants: `OracleCustom.lean` models the 16-entry registry,
+report counting and lightweight exact/forbid decisions; proves
+`custom_report_ok`, `custom_report_fail`, `custom_register_cap`,
+`custom_register_add`, `custom_register_full`, `custom_report_member`,
+`custom_run_once`, `light_deterministic`, `light_expect_exit_mismatch`,
+`light_forbid_exit_hit`, `light_empty_passes`,
+`callback_observation_deterministic`.
+
 Fault semantics: `Fault.lean` models half-open windows (`inWindow`), seeded
 percentage rolls (`pctFires`), count lifetimes (`countAllows`), first/last
 active event selection (`firstActive`, `lastActive`) and proves
 `inWindow_iff`, `inWindow_excludes_closed`, `pctFires_zero`, `pctFires_100`,
 `countAllows_unlimited`, `countAllows_exhausted`, `countAllows_mono`,
-`firstActive_is_active`, `fault_decisions_deterministic`.
+`firstActive_is_active`, `lastActive_is_active`, `diskChoice_active`,
+`netLossChoice_active`, `netDelayChoice_active`,
+`per_kind_composition_deterministic`, `count_fires_once`, `countAfter_step`,
+`countAfter_stops`, `fault_decisions_deterministic`. `shared/fault_core.h` is
+used by `harness/src/detsim_ptrace.c` and CBMC-refined by
+`formal/cbmc/fault_refinement.cpp` (14/14).
 
 Multi-node lockstep: `Lockstep.lean` models the shared logical clock, seeded
 node RNG (`nodeRandom`), seeded link delay/drop, event ordering and `run`.
