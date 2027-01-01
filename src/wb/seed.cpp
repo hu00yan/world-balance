@@ -2,6 +2,7 @@
 #include "seed.hpp"
 #include "util.hpp"
 #include "../../seed/seed_core.h"
+#include "../../shared/seed_grammar.h"
 
 #include <algorithm>
 #include <cctype>
@@ -195,21 +196,6 @@ static bool seed_ops_ok(const std::string& v) {
 
 // Tokens each event op may carry. Anything else in a seed file is a parse error:
 // silently dropping a token turns "50% of calls fail" into "every call fails".
-static const std::vector<std::string>* seed_tokens_for(const std::string& op) {
-    static const std::map<std::string, std::vector<std::string>> m = {
-        {"clock.jump", {"at", "ms", "until"}},
-        {"disk.errno", {"at", "errno", "ops", "count", "pct", "path", "until"}},
-        {"net.loss", {"at", "pct", "until"}},
-        {"net.delay", {"at", "ms", "until"}},
-        {"sched.pick", {"at", "actor"}},
-        {"proc.kill", {"at", "actor", "count", "signal", "until"}},
-        {"proc.pause", {"at", "actor", "until"}},
-        {"effect.", {"at", "value"}},
-    };
-    if (starts_with(op, "effect.")) return &m.at("effect.");
-    auto it = m.find(op);
-    return it == m.end() ? nullptr : &it->second;
-}
 
 Seed Seed::loads(const std::string& text) {
     Seed s;
@@ -255,8 +241,7 @@ Seed Seed::loads(const std::string& text) {
         e.at = 1;
         e.ops = 15;
         bool has_at = false;
-        const std::vector<std::string>* allowed = seed_tokens_for(e.op);
-        if (!allowed) {
+        if (!sg_op_known(e.op.c_str())) {
             fail("unknown event op '" + e.op + "'");
             continue;
         }
@@ -273,7 +258,7 @@ Seed Seed::loads(const std::string& text) {
             }
             std::string k = tok[i].substr(0, eq);
             std::string v = tok[i].substr(eq + 1);
-            if (std::find(allowed->begin(), allowed->end(), k) == allowed->end()) {
+            if (!sg_token_allowed(e.op.c_str(), k.c_str())) {
                 fail("unknown token '" + k + "' for event '" + e.op + "'");
                 continue;
             }

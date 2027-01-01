@@ -8,6 +8,7 @@
 #include "../../shared/vclock_core.h"
 #include "../../shared/fault_core.h"
 #include "../../shared/trace_decide.h"
+#include "../../shared/seed_grammar.h"
 #include "../../shared/ptrace_adapter.h"
 #include "../../shared/timerq_core.h"
 
@@ -83,15 +84,17 @@ long ds_str_to_errno(const char *s) {
 
 /* ---------- unified seed plan: parse, canonical form, hash ---------- */
 static ds_pev_kind ds_plan_kind_of(const char *op) {
-    if (!strcmp(op, "clock.jump")) return DS_PEV_CLOCK_JUMP;
-    if (!strcmp(op, "disk.errno")) return DS_PEV_DISK_ERRNO;
-    if (!strcmp(op, "net.loss")) return DS_PEV_NET_LOSS;
-    if (!strcmp(op, "net.delay")) return DS_PEV_NET_DELAY;
-    if (!strcmp(op, "sched.pick")) return DS_PEV_SCHED_PICK;
-    if (!strncmp(op, "effect.", 7)) return DS_PEV_EFFECT;
-    if (!strcmp(op, "proc.kill")) return DS_PEV_PROC_KILL;
-    if (!strcmp(op, "proc.pause")) return DS_PEV_PROC_PAUSE;
-    return DS_PEV_UNKNOWN;
+    switch (sg_op_kind(op)) {
+    case SG_CLOCK_JUMP: return DS_PEV_CLOCK_JUMP;
+    case SG_DISK_ERRNO: return DS_PEV_DISK_ERRNO;
+    case SG_NET_LOSS: return DS_PEV_NET_LOSS;
+    case SG_NET_DELAY: return DS_PEV_NET_DELAY;
+    case SG_SCHED_PICK: return DS_PEV_SCHED_PICK;
+    case SG_PROC_KILL: return DS_PEV_PROC_KILL;
+    case SG_PROC_PAUSE: return DS_PEV_PROC_PAUSE;
+    case SG_EFFECT: return DS_PEV_EFFECT;
+    default: return DS_PEV_UNKNOWN;
+    }
 }
 
 static long ds_str_to_signal(const char *v) {
@@ -197,21 +200,8 @@ int ds_plan_has_kind(const ds_plan_ev *evs, int n, ds_pev_kind kind) {
 
 /* Tokens each event op may carry. A token outside this set is a parse error:
  * silently dropping one would turn "50% of calls fail" into "every call fails". */
-static int ds_plan_token_ok(ds_pev_kind kind, const char *k) {
-    switch (kind) {
-    case DS_PEV_CLOCK_JUMP: return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
-    case DS_PEV_DISK_ERRNO: return !strcmp(k, "at") || !strcmp(k, "errno") ||
-                                    !strcmp(k, "ops") || !strcmp(k, "count") ||
-                                    !strcmp(k, "pct") || !strcmp(k, "path") || !strcmp(k, "until");
-    case DS_PEV_NET_LOSS: return !strcmp(k, "at") || !strcmp(k, "pct") || !strcmp(k, "until");
-    case DS_PEV_NET_DELAY: return !strcmp(k, "at") || !strcmp(k, "ms") || !strcmp(k, "until");
-    case DS_PEV_SCHED_PICK: return !strcmp(k, "at") || !strcmp(k, "actor");
-    case DS_PEV_PROC_KILL: return !strcmp(k, "at") || !strcmp(k, "actor") || !strcmp(k, "count") ||
-                                  !strcmp(k, "signal") || !strcmp(k, "until");
-    case DS_PEV_PROC_PAUSE: return !strcmp(k, "at") || !strcmp(k, "actor") || !strcmp(k, "until");
-    case DS_PEV_EFFECT: return !strcmp(k, "at") || !strcmp(k, "value");
-    default: return 0;
-    }
+static int ds_plan_token_ok(const char *op, const char *k) {
+    return sg_token_allowed(op, k);
 }
 
 int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
@@ -276,7 +266,7 @@ int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
             }
             *eq = 0;
             const char *k = tok[i], *v = eq + 1;
-            if (!ds_plan_token_ok(e->kind, k)) {
+            if (!ds_plan_token_ok(tok[0], k)) {
                 fprintf(stderr, "detsim: %s: unknown token '%s' for event '%s' (seed not loaded)\n",
                         path, k, tok[0]);
                 fclose(f);
