@@ -1,0 +1,4 @@
+clock.jump at=1 ms=5000
+disk.errno at=1 errno=EIO ops=15 count=0
+net.loss at=1 pct=100
+proc.pause at=2 actor=0 until=6

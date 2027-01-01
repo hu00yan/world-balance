@@ -13,6 +13,7 @@
 #include <time.h>
 #include <sys/socket.h>
 #include <sys/syscall.h>
+#include <pthread.h>
 
 #ifndef SYS_time
 #define SYS_time 201
@@ -22,6 +23,13 @@ static uint64_t h = 1469598103934665603ULL;
 static void mix(const void *p, size_t n) {
 	const unsigned char *b = (const unsigned char *)p;
 	for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+}
+
+static void *rnd_thread(void *arg)
+{
+	unsigned long long *out = arg;
+	syscall(SYS_getrandom, out, 8, 0);
+	return NULL;
 }
 
 int main(void) {
@@ -56,7 +64,9 @@ int main(void) {
 	mix(&se, sizeof se); mix(&re, sizeof re); mix(sb, 5);
 
 	unsigned long long rnd = 0;
-	syscall(SYS_getrandom, &rnd, 8, 0);
+	pthread_t rt;
+	pthread_create(&rt, NULL, rnd_thread, &rnd);
+	pthread_join(rt, NULL);
 	mix(&rnd, sizeof rnd);
 	long long tv = (long long)syscall(SYS_time, (void *)0);
 	mix(&tv, sizeof tv);

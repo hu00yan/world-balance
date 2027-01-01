@@ -100,12 +100,12 @@ Hooks (all FTLC/hand-written BPF, no clang/libbpf):
 Verification (`src/workload_faults.c`, `results/out3_faults.txt`, 3 boots/arm):
 | arm | hash (same all runs) | observable |
 |---|---|---|
-| no fault (`-`) | `b6053db33b4e8ae4` | unchanged baseline (also equals running without `ds.fault`) |
-| `clock.jump at=1 ms=5000` | `29daa0ebab6b4dde` | t0 shifted `1700001000 -> 1700001005` |
-| `disk.errno at=1 errno=EIO ops=15 count=0` | `863a9f1fe5d17805` | `open=-1` (EIO), no fd side effect |
-| `net.loss at=1 pct=100` | `751859426a4d4ceb` | sendto returns len 5 (dropped), recvfrom -1 (EAGAIN) |
-| `proc.pause at=2 actor=0 until=6` | `b6053db33b4e8ae4` | completes, seq gap applied |
-| `all.seed` (jump+disk+loss+pause) | `b3ac2543a5cda8b8` | t0 +5 s, open=-1, recv=-1 |
+| no fault (`-`) | `1ff080d307db2d5c` | unchanged baseline (also equals running without `ds.fault`) |
+| `clock.jump at=1 ms=5000` | `0ed263fcd7f4bd5e` | t0 shifted `1700001000 -> 1700001005` |
+| `disk.errno at=1 errno=EIO ops=15 count=0` | `f79b4dd74467f35d` | `open=-1` (EIO), no fd side effect |
+| `net.loss at=1 pct=100` | `3b022c10b087886b` | sendto returns len 5 (dropped), recvfrom -1 (EAGAIN) |
+| `proc.pause at=2 actor=0 until=6` | `1ff080d307db2d5c` | completes, seq gap applied |
+| `all.seed` (jump+disk+loss+pause) | `b290ffd70b49b128` | t0 +5 s, open=-1, recv=-1 |
 | `proc.kill at=2 actor=0 count=1 signal=SIGKILL` | status 9 (SIGKILL) | workload killed at seq 2 |
 
 `fault_core.h` differential: pct sweep with `net.loss at=1 pct=<5..90>` on

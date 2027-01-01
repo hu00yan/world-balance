@@ -1,0 +1,2 @@
+# fault engine test: proc.pause window
+proc.pause at=2 actor=0 until=6
