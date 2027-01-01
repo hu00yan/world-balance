@@ -36,8 +36,9 @@ static inline void ps_load_ds_plan(ps_plan *pp, ds_plan_ev *evs, int n,
     e.value = (unsigned long long)(evs[i].kind == DS_PEV_CLOCK_JUMP ? evs[i].ms :
                                   evs[i].kind == DS_PEV_NET_LOSS ? evs[i].pct :
                                   evs[i].kind == DS_PEV_NET_DELAY ? evs[i].ms :
-                                  evs[i].kind == DS_PEV_DISK_ERRNO ? evs[i].err :
-                                  evs[i].kind == DS_PEV_PROC_PAUSE ? evs[i].until : 0);
+                                  evs[i].kind == DS_PEV_DISK_ERRNO ? evs[i].err : 0);
+    e.actor = (unsigned long long)evs[i].actor;
+    e.signal = (unsigned long long)evs[i].signal;
     ps_push(pp, e);
   }
 }
@@ -71,5 +72,46 @@ static inline int ds_ps_net_delay_idx(ds_plan_ev *evs, int n, unsigned long long
   int i = ps_net_delay_idx(&pp);
   ps_store_fired(&pp, evs, n);
   return i;
+}
+static inline int ds_ps_net_loss_apply(ds_plan_ev *evs, int n, unsigned long long seq,
+                                       unsigned long long seed) {
+  ps_plan pp;
+  ps_load_ds_plan(&pp, evs, n, seq, seed);
+  int i = ps_net_loss_apply(&pp);
+  ps_store_fired(&pp, evs, n);
+  return i;
+}
+
+static inline int ds_ps_net_delay_apply(ds_plan_ev *evs, int n, unsigned long long seq,
+                                        unsigned long long seed) {
+  ps_plan pp;
+  ps_load_ds_plan(&pp, evs, n, seq, seed);
+  int i = ps_net_delay_apply(&pp);
+  ps_store_fired(&pp, evs, n);
+  return i;
+}
+
+static inline int ds_ps_disk_errno_apply(ds_plan_ev *evs, int n, int nr, long fd,
+                                         const unsigned char *path_ok,
+                                         unsigned long long seq, unsigned long long seed) {
+  ps_plan pp;
+  ps_load_ds_plan(&pp, evs, n, seq, seed);
+  int i = ps_disk_errno_idx(&pp, nr, fd, path_ok);
+  ps_store_fired(&pp, evs, n);
+  return i;
+}
+
+static inline int ds_ps_proc_pause_idx(ds_plan_ev *evs, int n, unsigned long long actor,
+                                       unsigned long long seq, unsigned long long seed) {
+  ps_plan pp;
+  ps_load_ds_plan(&pp, evs, n, seq, seed);
+  return ps_proc_pause_idx(&pp, actor);
+}
+
+static inline int ds_ps_proc_kill_idx(ds_plan_ev *evs, int n, unsigned long long actor,
+                                      unsigned long long seq, unsigned long long seed) {
+  ps_plan pp;
+  ps_load_ds_plan(&pp, evs, n, seq, seed);
+  return ps_proc_kill_idx(&pp, actor);
 }
 #endif

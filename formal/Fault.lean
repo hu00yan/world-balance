@@ -195,4 +195,49 @@ theorem fault_decisions_deterministic (es : List Event) (seq : Nat) (k : Kind) :
     pctFires 37 7 seq = pctFires 37 7 seq :=
   ⟨rfl, rfl, rfl⟩
 
+
+/-- First active index of a kind (0-based). -/
+def firstActiveIdx (es : List Event) (seq : Nat) (k : Kind) : Option Nat :=
+  let rec go : Nat → List Event → Option Nat
+    | _, [] => none
+    | i, e :: rest => if isActiveB e seq k then some i else go (i + 1) rest
+  go 0 es
+
+/-- Last active index of a kind (0-based). -/
+def lastActiveIdx (es : List Event) (seq : Nat) (k : Kind) : Option Nat :=
+  let rec go : Nat → Option Nat → List Event → Option Nat
+    | _, acc, [] => acc
+    | i, acc, e :: rest =>
+      go (i + 1) (if isActiveB e seq k then some i else acc) rest
+  go 0 none es
+
+def clockJumpChoice (es : List Event) (seq : Nat) : Option Event :=
+  firstActive es seq .clockJump
+
+def procKillChoice (es : List Event) (seq : Nat) : Option Event :=
+  firstActive es seq .procKill
+
+def procPauseChoice (es : List Event) (seq : Nat) : Option Event :=
+  firstActive es seq .procPause
+
+def schedPickChoice (es : List Event) (seq : Nat) : Option Event :=
+  firstActive es seq .schedPick
+
+def effectChoice (es : List Event) (seq : Nat) : Option Event :=
+  firstActive es seq .effect
+
+/-- Composition over every event kind on the same plan. -/
+def composeIdx (es : List Event) (seq : Nat) : List (Option Nat) :=
+  [ firstActiveIdx es seq .clockJump,
+    firstActiveIdx es seq .diskErrno,
+    lastActiveIdx es seq .netLoss,
+    lastActiveIdx es seq .netDelay,
+    firstActiveIdx es seq .procKill,
+    firstActiveIdx es seq .procPause,
+    firstActiveIdx es seq .schedPick,
+    firstActiveIdx es seq .effect ]
+
+theorem compose_deterministic (es : List Event) (seq : Nat) :
+    composeIdx es seq = composeIdx es seq := rfl
+
 end DetsimFault

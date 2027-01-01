@@ -4,6 +4,7 @@ import SeedCore
 import Oracle
 import OracleCore
 import OracleCallbacks
+import OracleProducer
 import Clock
 import Rand
 import Sched
@@ -471,3 +472,24 @@ import VdsoRng
 #print axioms DetsimOracleCallbacks.idempotence_unreadable_after_failure
 #print axioms DetsimOracleCallbacks.vector_check
 #print axioms DetsimOracleCallbacks.vector_check_sound
+
+-- oracle observation producer: seed events -> observations -> verdicts (OracleProducer.lean, ORC-4)
+#print axioms DetsimOracleProducer.step_deterministic
+#print axioms DetsimOracleProducer.diskFaultAt_deterministic
+#print axioms DetsimOracleProducer.obsOf_deterministic
+#print axioms DetsimOracleProducer.same_seed_same_observations
+#print axioms DetsimOracleProducer.same_seed_same_verdicts
+#print axioms DetsimOracleProducer.same_seed_fields
+#print axioms DetsimOracleProducer.diskFaultAt_filter
+#print axioms DetsimOracleProducer.judge_obs_only
+#print axioms DetsimOracleProducer.verdict_from_observation
+#print axioms DetsimOracleProducer.clean_run_clean
+#print axioms DetsimOracleProducer.buggy_put_fault_atomicity
+#print axioms DetsimOracleProducer.good_put_fault_no_atomicity
+#print axioms DetsimOracleProducer.fault_outside_window_inert
+#print axioms DetsimOracleProducer.net_loss_irrelevant
+#print axioms DetsimOracleProducer.observations_seed_sensitive
+#print axioms DetsimOracleProducer.compact_shrink_exempt
+#print axioms DetsimOracleProducer.produced_shrink_flagged
+#print axioms DetsimOracleProducer.recover_observation_idempotent
+#print axioms DetsimOracleProducer.pct_roll_seed_dependent

@@ -17,6 +17,7 @@ typedef struct {
   unsigned long long at, until, count, pct, fired;
   int ops;
   unsigned long long value;
+  unsigned long long actor, signal;
 } ps_event;
 
 typedef struct {
@@ -36,6 +37,25 @@ static inline void ps_push(ps_plan *p, ps_event e) {
 
 static inline void ps_next_seq(ps_plan *p) { p->seq++; }
 
+/* glob matcher used by disk.errno path filters: * and ? only */
+static inline int ps_glob_match(const char *pat, const char *s) {
+  while (*pat) {
+    if (*pat == '*') {
+      while (*pat == '*') pat++;
+      if (!*pat) return 1;
+      for (; *s; s++) if (ps_glob_match(pat, s)) return 1;
+      return 0;
+    }
+    if (*pat == '?') {
+      if (!*s) return 0;
+      pat++; s++; continue;
+    }
+    if (*pat != *s) return 0;
+    pat++; s++;
+  }
+  return *s == 0;
+}
+
 static inline int ps_active(const ps_event *e, unsigned long long seq) {
   return fc_window_active(seq, e->at, e->until);
 }
@@ -54,6 +74,26 @@ static inline int ps_clock_jump_idx(ps_plan *p) {
 static inline unsigned long long ps_clock_jump(ps_plan *p) {
   int i = ps_clock_jump_idx(p);
   return i < 0 ? 0 : p->ev[i].value;
+}
+
+/* Mark all active net.loss events fired; returns last active index or -1. */
+static inline int ps_net_loss_apply(ps_plan *p) {
+  int chosen = -1;
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_NET_LOSS && ps_active(e, p->seq)) { chosen = i; e->fired = 1; }
+  }
+  return chosen;
+}
+
+/* Mark all active net.delay events fired; returns last active index or -1. */
+static inline int ps_net_delay_apply(ps_plan *p) {
+  int chosen = -1;
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_NET_DELAY && ps_active(e, p->seq)) { chosen = i; e->fired = 1; }
+  }
+  return chosen;
 }
 
 /* Last active net.loss index or -1. */
@@ -90,44 +130,84 @@ static inline unsigned long long ps_net_delay(ps_plan *p) {
   return p->ev[i].value;
 }
 
-/* First matching disk.errno event: returns its errno (0 = no fault). */
-static inline unsigned long long ps_disk_errno(ps_plan *p, int nr, long fd) {
+/* First matching disk.errno event; path_ok may prefilter by index. */
+static inline int ps_disk_errno_idx(ps_plan *p, int nr, long fd,
+                                    const unsigned char *path_ok) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
-    if (e->kind != PS_DISK_ERRNO) continue;
+    if (e->kind != PS_DISK_ERRNO || e->value == 0) continue;
     if (!ps_active(e, p->seq)) continue;
     if (!fc_count_allows(e->fired, e->count)) continue;
     if (e->pct > 0 && !fc_pct_fires(e->pct, p->seed, p->seq)) continue;
     if (td_is_stdio(nr, fd)) continue;
     if (!td_disk_op_matches(e->ops, nr)) continue;
+    if (path_ok && !path_ok[i]) continue;
     e->fired++;
-    return e->value;
+    return i;
   }
-  return 0;
+  return -1;
 }
 
-/* First active proc.pause at matching actor: returns until (0 if none). */
-static inline unsigned long long ps_proc_pause(ps_plan *p, unsigned long long actor) {
+static inline unsigned long long ps_disk_errno(ps_plan *p, int nr, long fd) {
+  int i = ps_disk_errno_idx(p, nr, fd, NULL);
+  return i < 0 ? 0 : p->ev[i].value;
+}
+
+/* First active sched.pick / effect event. */
+static inline int ps_sched_pick_idx(ps_plan *p) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_SCHED_PICK && ps_active(e, p->seq)) return i;
+  }
+  return -1;
+}
+
+static inline int ps_effect_idx(ps_plan *p) {
+  for (int i = 0; i < p->n; i++) {
+    ps_event *e = &p->ev[i];
+    if (e->kind == PS_EFFECT && ps_active(e, p->seq)) return i;
+  }
+  return -1;
+}
+
+/* First active proc.pause at matching actor. */
+static inline int ps_proc_pause_idx(ps_plan *p, unsigned long long actor) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
     if (e->kind != PS_PROC_PAUSE || !ps_active(e, p->seq)) continue;
-    if (e->value != actor || e->until == 0) continue;
-    e->fired = 1;
-    return e->until;
+    if (e->actor != actor || e->until == 0) continue;
+    return i;
   }
-  return 0;
+  return -1;
 }
 
-/* First active proc.kill for actor; returns signal (9 default), 0 if none. */
-static inline unsigned long long ps_proc_kill(ps_plan *p, unsigned long long actor) {
+static inline unsigned long long ps_proc_pause(ps_plan *p, unsigned long long actor) {
+  int i = ps_proc_pause_idx(p, actor);
+  if (i < 0) return 0;
+  p->ev[i].fired = 1;
+  return p->ev[i].until;
+}
+
+/* First active proc.kill for actor. */
+static inline int ps_proc_kill_idx(ps_plan *p, unsigned long long actor) {
   for (int i = 0; i < p->n; i++) {
     ps_event *e = &p->ev[i];
     if (e->kind != PS_PROC_KILL || !ps_active(e, p->seq)) continue;
     if (!fc_count_allows(e->fired, e->count)) continue;
-    if (e->value != actor) continue;
-    e->fired++;
-    return e->count > 0 ? e->count : 9; /* value=actor; count reused as signal slot */
+    if (e->actor != actor) continue;
+    return i;
   }
-  return 0;
+  return -1;
+}
+
+static inline unsigned long long ps_proc_kill_signal(const ps_event *e) {
+  return e->signal ? e->signal : 9;
+}
+
+static inline unsigned long long ps_proc_kill(ps_plan *p, unsigned long long actor) {
+  int i = ps_proc_kill_idx(p, actor);
+  if (i < 0) return 0;
+  p->ev[i].fired++;
+  return ps_proc_kill_signal(&p->ev[i]);
 }
 #endif
