@@ -688,3 +688,42 @@ CBMC-proved image of `inv_core.hpp`, `formal/cbmc/inv_refinement.cpp`, and
 `size` and `recover` return for a concrete workload, on disk and under fault)
 is not part of this file; the vectors are generated observations, not replayed
 traces from a live run.
+
+# Oracle observation producer: seed events → observations → verdicts (Lean 4, N-11 / ORC-4)
+
+`OracleProducer.lean` closes the ORC loop: it produces the observation tuple
+that `OracleCallbacks.lean` judges from a seed file and the fault-event
+semantics of `Fault.lean`.
+
+- **Model workload** (`kvd2i`-shaped): 16-key table, in-memory journal, durable
+  journal copy; `put`/`del` append records, `fsync` makes the journal durable,
+  `compact` shrinks with the compact flag, `recover` replays the durable journal
+  with the `inv_recover_done` second recovery (idempotence observation).
+  `stateSig`/`replay` mirror `state_sig`/`sig_from_journal` in `UInt32`.
+- **Fault**: `diskFaultAt plan seq` = first active `disk.errno` event from
+  `Fault.diskChoice` gated by the seeded `Fault.pctFires` roll.
+- **Spec**: `SeedSpec { seed, cfg, ops, events }`; `obsOfSpec buggy sp : List
+  Step`, `verdictsOfSpec buggy sp = (obsOfSpec …).map judge`, where `judge`
+  applies `opBegin`/`opEnd`/`fsyncDone`/`recoverDone`/`idempotenceDone`.
+
+| theorem | statement (informal) |
+|---|---|
+| `step_deterministic`, `diskFaultAt_deterministic`, `obsOf_deterministic` | the producer is a pure function (`rfl`) |
+| `same_seed_same_observations`, `same_seed_same_verdicts`, `same_seed_fields` | **same seed ⇒ same observation sequence and same verdicts** |
+| `diskFaultAt_filter` (+ `find?_filter_of_imp`) | only `disk.errno` events reach the producer; net.loss / net.delay / other kinds do not |
+| `judge_obs_only`, `verdict_from_observation` | the verdict is computed by `OracleCallbacks` from the observations alone |
+| `clean_run_clean` (`decide`) | clean seed (put, fsync, del, recover, no events) → no verdict fires |
+| `buggy_put_fault_atomicity`, `good_put_fault_no_atomicity` (`decide`) | a `disk.errno` write fault at seq 0 fires atomicity on the buggy workload (table written before journal) and not on the corrected one |
+| `fault_outside_window_inert`, `net_loss_irrelevant` (`decide`) | an out-of-window fault and net.loss events do not change the observations |
+| `observations_seed_sensitive` (`decide`) | different op bytes give different observation sequences |
+| `compact_shrink_exempt`, `produced_shrink_flagged` (`decide`) | a produced shrink is always flagged (compact/recover) and does not fire monotonicity |
+| `recover_observation_idempotent` (`decide`) | recover step produces `s1 = s2`, `r2 = 0` |
+| `pct_roll_seed_dependent` (`decide`) | the pct roll depends on the seed |
+
+**Not covered:** the workload is a Lean model of `kvd2i.cpp`, not the compiled
+binary; the event `ops` mask, `path` glob and `count` counter are not applied
+(the fault is a per-`seq` disk kill selected by kind and window); the config
+byte "fsync every put" and the capacity-triggered `'C'` compaction branch are
+not modelled; durability/recovery/idempotence violations are not exercised on
+the good workload (they are not produced by this model), so their firing is
+covered only at the `OracleCallbacks` vector level.
