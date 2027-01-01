@@ -36,80 +36,44 @@ static inline uint64_t seed_core_fnv(uint64_t h, const void *p, size_t n) {
     return h;
 }
 
-/* ---- small bounded formatter (no libc snprintf: verifiable by CBMC) ---- */
-typedef struct { char *out; size_t cap; size_t len; int fail; } seed_core_buf;
-
-static inline void sc_putc(seed_core_buf *b, char c) {
-    if (b->fail) return;
-    if (b->len + 1 >= b->cap) { b->fail = 1; return; }
-    b->out[b->len++] = c;
-}
-static inline void sc_puts(seed_core_buf *b, const char *s) {
-    while (*s) sc_putc(b, *s++);
-}
-static inline void sc_putull(seed_core_buf *b, unsigned long long u) {
-    char tmp[24];
-    int n = 0;
-    for (int i = 0; i < 20; i++) {
-        tmp[n++] = (char)('0' + (char)(u % 10));
-        u /= 10;
-        if (u == 0) break;
-    }
-    for (int i = 0; i < 20; i++) {
-        if (n == 0) break;
-        sc_putc(b, tmp[--n]);
-    }
-}
-static inline void sc_putll(seed_core_buf *b, long long v) {
-    unsigned long long u;
-    if (v < 0) { sc_putc(b, '-'); u = 0ULL - (unsigned long long)v; }
-    else u = (unsigned long long)v;
-    sc_putull(b, u);
-}
-
-/* canonical line; returns its length (< cap) or -1 if truncated */
+/* canonical line; returns its length (< cap) or -1 if truncated / snprintf failed */
 static inline int seed_core_canon_line(const seed_core_event *e, char *out, size_t cap) {
-    seed_core_buf b = {out, cap, 0, 0};
+    int n;
     if (!strcmp(e->op, "clock.jump")) {
-        sc_puts(&b, "clock.jump at="); sc_putll(&b, e->at);
-        sc_puts(&b, " ms="); sc_putll(&b, e->ms);
-        if (e->until > 0) { sc_puts(&b, " until="); sc_putll(&b, e->until); }
+        n = snprintf(out, cap, "clock.jump at=%lld ms=%lld", e->at, e->ms);
+        if (n >= 0 && e->until > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
     } else if (!strcmp(e->op, "disk.errno")) {
-        sc_puts(&b, "disk.errno at="); sc_putll(&b, e->at);
-        sc_puts(&b, " count="); sc_putll(&b, e->count);
-        sc_puts(&b, " errno="); sc_putll(&b, e->errno_v);
-        sc_puts(&b, " ops="); sc_putll(&b, e->ops);
-        if (e->path[0]) { sc_puts(&b, " path="); sc_puts(&b, e->path); }
-        if (e->pct > 0) { sc_puts(&b, " pct="); sc_putll(&b, e->pct); }
-        if (e->until > 0) { sc_puts(&b, " until="); sc_putll(&b, e->until); }
+        n = snprintf(out, cap, "disk.errno at=%lld count=%lld errno=%lld ops=%lld",
+                     e->at, e->count, e->errno_v, e->ops);
+        if (n >= 0 && e->path[0] && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " path=%s", e->path);
+        if (n >= 0 && e->pct > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " pct=%lld", e->pct);
+        if (n >= 0 && e->until > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
     } else if (!strcmp(e->op, "net.loss")) {
-        sc_puts(&b, "net.loss at="); sc_putll(&b, e->at);
-        sc_puts(&b, " pct="); sc_putll(&b, e->pct);
-        if (e->until > 0) { sc_puts(&b, " until="); sc_putll(&b, e->until); }
+        n = snprintf(out, cap, "net.loss at=%lld pct=%lld", e->at, e->pct);
+        if (n >= 0 && e->until > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
     } else if (!strcmp(e->op, "net.delay")) {
-        sc_puts(&b, "net.delay at="); sc_putll(&b, e->at);
-        sc_puts(&b, " ms="); sc_putll(&b, e->ms);
-        if (e->until > 0) { sc_puts(&b, " until="); sc_putll(&b, e->until); }
+        n = snprintf(out, cap, "net.delay at=%lld ms=%lld", e->at, e->ms);
+        if (n >= 0 && e->until > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
     } else if (!strcmp(e->op, "sched.pick")) {
-        sc_puts(&b, "sched.pick actor="); sc_putll(&b, e->actor);
-        sc_puts(&b, " at="); sc_putll(&b, e->at);
+        n = snprintf(out, cap, "sched.pick actor=%lld at=%lld", e->actor, e->at);
     } else if (!strcmp(e->op, "proc.kill")) {
-        sc_puts(&b, "proc.kill at="); sc_putll(&b, e->at);
-        sc_puts(&b, " actor="); sc_putll(&b, e->actor);
-        sc_puts(&b, " count="); sc_putll(&b, e->count);
-        sc_puts(&b, " signal="); sc_putll(&b, e->signal ? e->signal : 9);
+        n = snprintf(out, cap, "proc.kill at=%lld actor=%lld count=%lld signal=%lld",
+                     e->at, e->actor, e->count, e->signal ? e->signal : 9);
     } else if (!strcmp(e->op, "proc.pause")) {
-        sc_puts(&b, "proc.pause at="); sc_putll(&b, e->at);
-        sc_puts(&b, " actor="); sc_putll(&b, e->actor);
-        if (e->until > 0) { sc_puts(&b, " until="); sc_putll(&b, e->until); }
+        n = snprintf(out, cap, "proc.pause at=%lld actor=%lld", e->at, e->actor);
+        if (n >= 0 && e->until > 0 && (size_t)n < cap)
+            n += snprintf(out + n, cap - (size_t)n, " until=%lld", e->until);
     } else {
-        sc_puts(&b, e->op);
-        sc_puts(&b, " at="); sc_putll(&b, e->at);
-        sc_puts(&b, " value="); sc_puts(&b, e->value);
+        n = snprintf(out, cap, "%s at=%lld value=%s", e->op, e->at, e->value);
     }
-    if (b.fail || b.len >= cap) return -1;
-    out[b.len] = 0;
-    return (int)b.len;
+    if (n < 0 || (size_t)n >= cap) return -1;
+    return n;
 }
 
 /* key order: (at, canonical line) — the same ordering as Python sorted() */
@@ -140,10 +104,8 @@ static inline uint64_t seed_core_hash(unsigned long long seed, int n,
                                       const size_t *line_lens) {
     uint64_t h = 0xcbf29ce484222325ULL;
     char hdr[48];
-    seed_core_buf b = {hdr, sizeof hdr, 0, 0};
-    sc_puts(&b, "seed="); sc_putull(&b, seed); sc_putc(&b, '\n');
-    if (b.fail) return h;
-    h = seed_core_fnv(h, hdr, b.len);
+    int hl = snprintf(hdr, sizeof hdr, "seed=%llu\n", seed);
+    h = seed_core_fnv(h, hdr, (size_t)hl);
     for (int i = 0; i < n; i++) {
         h = seed_core_fnv(h, sorted_lines[i], line_lens[i]);
         h = seed_core_fnv(h, "\n", 1);

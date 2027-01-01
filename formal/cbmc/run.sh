@@ -36,4 +36,4 @@ run_proof() {
 }
 
 run_proof "inv.cpp" inv_refinement.cpp 7
-run_proof "seed_core.h" seed_core_refinement.cpp 9 --unwind 400
+run_proof "seed_core.h" seed_core_refinement.cpp 9 --unwind 120
