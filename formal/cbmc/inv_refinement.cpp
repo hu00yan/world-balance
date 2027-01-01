@@ -11,6 +11,7 @@
 #include <stdint.h>
 #include <stddef.h>
 
+#define setvbuf(a, b, c, d) 0  /* libc call has no body under CBMC */
 #include "../../oracle/src/inv.cpp"
 
 int nondet_int(void);
