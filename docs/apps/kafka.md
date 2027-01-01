@@ -158,14 +158,19 @@ are gone after `c578e21`; the JVM now diverges later on thread-start ordering (`
 `clock_getres` argument that looks like a low-32-bit pointer/uninitialised register value
 (reported unnormalised). Still no MATCH, so no fault-injection baseline.
 
-### 2.6 Post-fix re-measure on main `b61a698` — JVM `-version` MATCH
+### 2.6 Post-fix re-measure on main `c042eea` — JVM `-version` MATCH
 
 ```sh
 cd ~/wb-cur
 ./wb run --seed 7 --sched -- $HOME/apps/jdk/bin/java -version
-#   rep1/rep2 exit=0 events=4274 hash=f80a7e0785575d46
+#   rep1/rep2 exit=0 events=4274 hash=57b24b55edd3296d
 #   RESULT: MATCH
 ```
+
+The hash moved from `f80a7e0785575d46` (measured on `b61a698`) to
+`57b24b55edd3296d` after merging the Docker pilot (`86bf99a`) into `c042eea`;
+it is stable across repeated runs on that merged main. The event count and MATCH
+verdict are unchanged.
 
 Fixes in `8d29ad3` (merged as `b61a698`; `sched_getaffinity` detail from `d28d7a5`):
 - **`clock_getres` normalization:** the JVM passes an opaque low-32-bit value as the
