@@ -15,6 +15,9 @@ name = "SeedCore"
 name = "SeedGrammar"
 
 [[lean_lib]]
+name = "SeedGrammarTable"
+
+[[lean_lib]]
 name = "Oracle"
 
 [[lean_lib]]
