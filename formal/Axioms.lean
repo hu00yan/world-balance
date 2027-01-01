@@ -1,6 +1,7 @@
 import Detsim
 import Seed
 import Oracle
+import OracleCore
 import Clock
 import Rand
 import Sched
@@ -62,3 +63,9 @@ import Sched
 #print axioms DetsimSched.fifo_enqueue_order
 #print axioms DetsimSched.fifo_seed_independent
 #print axioms DetsimSched.fifo_deterministic
+
+#print axioms DetsimOracle.cFireAtomicity_refines
+#print axioms DetsimOracle.cFireDurability_refines
+#print axioms DetsimOracle.cFireRecovery_refines
+#print axioms DetsimOracle.cFireMonotonicity_refines
+#print axioms DetsimOracle.cFireIdempotence_refines

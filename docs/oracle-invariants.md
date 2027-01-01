@@ -107,3 +107,31 @@ cd formal && bash verify.sh  # lake build + axiom audit + witnesses + Python dif
 CI: `.github/workflows/formal.yml` runs the same script on every push/PR; a
 failed proof, a `sorryAx` dependency, a false witness, or a canonical-text /
 hash mismatch against `seed/detsim_seed.py` turns the check red.
+
+## Code-level refinement: `inv.cpp` ↔ `Oracle.lean` (CBMC + Lean bridge)
+
+The predicates above are now linked to the actual implementation, not just to
+an inspection mapping:
+
+- `oracle/src/inv_core.hpp` is the pure decision layer (`inv_fire_atomicity`,
+  `inv_fire_durability`, `inv_fire_recovery_consistency`,
+  `inv_fire_monotonicity`, `inv_fire_idempotence`); `inv.cpp` calls it at every
+  check point. Each function returns `1` iff the invariant fires.
+- **CBMC** (`formal/cbmc/inv_refinement.cpp`, run by `formal/cbmc/run.sh`)
+  proves for all nondeterministic observations, return codes and flags that the
+  actual `inv.cpp` violation counters equal the negated predicate:
+  `7/7 assertions: VERIFICATION SUCCESSFUL` (atomicity, monotonicity for
+  `.op`/`.recover`/`.fsync`, durability, recovery_consistency, idempotence).
+  CI installs `cbmc` and runs it with `WB_REQUIRE_CBMC=1` as part of
+  `make formal`; without `cbmc` locally the step prints `NOT MEASURED` (never a
+  silent green claim).
+- **Lean bridge** (`formal/OracleCore.lean`) defines the Lean images of the C
+  functions and proves each one equals the negation of the `Oracle.lean`
+  predicate: `cFireAtomicity_refines`, `cFireDurability_refines`,
+  `cFireRecovery_refines`, `cFireMonotonicity_refines`,
+  `cFireIdempotence_refines`. Combined with the existing `check*_iff` theorems
+  this closes "implementation = specification" for the five checker decisions.
+- Scope / honesty: this proves the *decision predicates* and their wiring in
+  the called paths; it does not prove the workload callback bodies (`sig`,
+  `durable_sig`, `size`, `recover`), and custom invariants / lightweight
+  assertions remain unformalised (spec gap N-11).

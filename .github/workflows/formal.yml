@@ -48,8 +48,16 @@ jobs:
           chmod +x "$HOME/ftlc"
           "$HOME/ftlc" --version
 
-      - name: Verify proofs (lake build + axiom audit + witnesses + Python differential)
+      - name: Install CBMC (code-level refinement proof of inv.cpp)
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq cbmc
+          cbmc --version
+
+      - name: Verify proofs (lake build + axiom audit + witnesses + Python differential + CBMC)
         working-directory: formal
+        env:
+          WB_REQUIRE_CBMC: "1"
         run: bash verify.sh
 
   arm64:

@@ -1,5 +1,6 @@
 // inv.cpp — implementation of the reusable invariant oracle library (C++).
 #include "inv.hpp"
+#include "inv_core.hpp"
 
 #include <cstdio>
 #include <cstring>
@@ -91,7 +92,7 @@ void inv_op_end(int rc, unsigned flags) {
     if (rc < 0) {
         checks[INV_ATOMICITY]++;
         uint32_t after = env.sig(env.ctx);
-        if (after != cur.sig) {
+        if (inv_fire_atomicity(cur.sig, after, rc)) {
             viols[INV_ATOMICITY]++;
             printf("INVARIANT atomicity op=%s type=%d before=%08x after=%08x\n",
                    cur.op, cur.type, cur.sig, after);
@@ -100,8 +101,9 @@ void inv_op_end(int rc, unsigned flags) {
 
     checks[INV_MONOTONICITY]++;
     size_t now = env.size(env.ctx);
-    int exempt = (rc >= 0) && ((flags & INV_F_COMPACT) || (flags & INV_F_RECOVER));
-    if (now < cur.size && !exempt) {
+    if (inv_fire_monotonicity(cur.size, now, rc,
+                              (flags & INV_F_COMPACT) != 0,
+                              (flags & INV_F_RECOVER) != 0)) {
         viols[INV_MONOTONICITY]++;
         printf("INVARIANT monotonicity op=%s type=%d size=%zu->%zu\n",
                cur.op, cur.type, cur.size, now);
@@ -114,7 +116,7 @@ void inv_fsync_done(int rc) {
     uint32_t disk = env.durable_sig(env.ctx);
     if (disk == INV_UNREADABLE) return;
     uint32_t mem = env.sig(env.ctx);
-    if (disk != mem) {
+    if (inv_fire_durability(rc, 1, disk, mem)) {
         viols[INV_DURABILITY]++;
         printf("INVARIANT durability op=%s type=%d disk=%08x mem=%08x\n",
                cur.op ? cur.op : "?", cur.type, disk, mem);
@@ -128,7 +130,7 @@ void inv_recover_done(int rc) {
     uint32_t disk = env.durable_sig(env.ctx);
     if (disk != INV_UNREADABLE) {
         uint32_t mem = env.sig(env.ctx);
-        if (disk != mem) {
+        if (inv_fire_recovery_consistency(rc, 1, disk, mem)) {
             viols[INV_RECOVERY]++;
             printf("INVARIANT recovery_consistency op=%s type=%d disk=%08x mem=%08x\n",
                    cur.op ? cur.op : "?", cur.type, disk, mem);
@@ -142,9 +144,9 @@ void inv_recover_done(int rc) {
     int fire = 0;
     if (r2 < 0) {
         uint32_t avail = env.durable_sig(env.ctx);
-        fire = (avail != INV_UNREADABLE);
+        fire = inv_fire_idempotence(0, s1, s2, avail != INV_UNREADABLE);
     } else {
-        fire = (s2 != s1);
+        fire = inv_fire_idempotence(1, s1, s2, 0);
     }
     if (fire) {
         viols[INV_IDEMPOTENCE]++;

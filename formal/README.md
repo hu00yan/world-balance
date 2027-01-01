@@ -128,7 +128,7 @@ oracle witnesses, and runs the Lean↔Python differential. The GitHub Actions
 workflow `.github/workflows/formal.yml` runs the same script on every push
 and pull request with the pinned toolchain from `lean-toolchain`.
 
-Files added: `Seed.lean`, `SeedMain.lean`, `Oracle.lean`, `OracleMain.lean`,
+Files added: `Seed.lean`, `SeedMain.lean`, `Oracle.lean`, `OracleCore.lean`, `OracleMain.lean`,
 `diff_seed_hash.py`, `verify.sh`; `lakefile.toml` builds `Detsim`, `Seed`,
 `Oracle`, `seedhash`, `oracle-verify`.
 
@@ -159,6 +159,13 @@ interchangeable at contract level:
   runnable task scheduled; position `k` runs at tick `k+1`),
   `fifo_enqueue_order` / `fifo_seed_independent` / `fifo_deterministic`
   (same seed → same order; FIFO order = enqueue order).
+
+Code-level refinement: `OracleCore.lean` mirrors the pure decisions of
+`oracle/src/inv_core.hpp` and proves each fires iff the corresponding
+`Oracle.lean` invariant fails (`cFireAtomicity_refines`, `cFireDurability_refines`,
+`cFireRecovery_refines`, `cFireMonotonicity_refines`,
+`cFireIdempotence_refines`); `formal/cbmc/` proves the C++ implementation's
+violation counters equal those decisions for all inputs (CBMC, 7/7 assertions).
 
 Differential test: `diff/probe.c` (FTLC-built) runs a fixed real-API call
 sequence (clock_gettime monotonic/realtime, time, getrandom/getentropy lengths

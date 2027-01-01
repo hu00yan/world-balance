@@ -25,4 +25,7 @@ python3 diff_seed_hash.py
 echo "== differential semantics: real kernel vs virtual component"
 python3 diff/semantic_diff.py
 
+echo "== CBMC: inv.cpp ↔ Oracle.lean code-level refinement"
+WB_REQUIRE_CBMC="${WB_REQUIRE_CBMC:-0}" bash cbmc/run.sh
+
 echo "verify: ALL OK"
