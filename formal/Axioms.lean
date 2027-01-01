@@ -6,11 +6,20 @@ import OracleCore
 import Clock
 import Rand
 import Sched
+import SchedBucket
+import SchedPick
 import Ebpfos
 import EffectHandle
 import Lockstep
 import NodeModel
 import Fault
+import ArchParity
+import ChaosMesh
+import ChaosVectors
+import OracleCustom
+import RngTask
+import Snapshot
+import Cov
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -165,3 +174,182 @@ import Fault
 #print axioms DetsimFault.countAllows_mono
 #print axioms DetsimFault.firstActive_is_active
 #print axioms DetsimFault.fault_decisions_deterministic
+
+-- Chaos Mesh compiler totality + refinement (N-13)
+#print axioms DetsimChaos.compile_outcome
+#print axioms DetsimChaos.refusal_reason_nonempty
+#print axioms DetsimChaos.compile_emit_wellformed
+#print axioms DetsimChaos.compile_emits_single
+#print axioms DetsimChaos.time_emit_mapping
+#print axioms DetsimChaos.net_emit_mapping
+#print axioms DetsimChaos.io_emit_mapping
+#print axioms DetsimChaos.pod_emit_mapping
+#print axioms DetsimChaos.time_emits_of_valid
+#print axioms DetsimChaos.time_bad_offset_refused
+#print axioms DetsimChaos.time_zero_offset_refused
+#print axioms DetsimChaos.io_latency_refused
+#print axioms DetsimChaos.io_attrOverride_refused
+#print axioms DetsimChaos.io_mistake_refused
+#print axioms DetsimChaos.io_missing_errno_refused
+#print axioms DetsimChaos.io_zero_errno_refused
+#print axioms DetsimChaos.io_bad_errno_refused
+#print axioms DetsimChaos.io_methods_not_list_refused
+#print axioms DetsimChaos.io_percent_zero_refused
+#print axioms DetsimChaos.io_percent_range_refused
+#print axioms DetsimChaos.io_path_whitespace_refused
+#print axioms DetsimChaos.net_unsupported_action_refused
+#print axioms DetsimChaos.net_partition_refused
+#print axioms DetsimChaos.net_duplicate_refused
+#print axioms DetsimChaos.net_corrupt_refused
+#print axioms DetsimChaos.net_bandwidth_refused
+#print axioms DetsimChaos.net_loss_missing_refused
+#print axioms DetsimChaos.net_loss_bad_pct_refused
+#print axioms DetsimChaos.net_loss_range_refused
+#print axioms DetsimChaos.net_delay_missing_refused
+#print axioms DetsimChaos.net_delay_bad_latency_refused
+#print axioms DetsimChaos.pod_unsupported_action_refused
+#print axioms DetsimChaos.unknown_kind_refused
+#print axioms DetsimChaos.compileTime_duration_noted
+#print axioms DetsimChaos.compilePod_duration_noted
+#print axioms DetsimChaos.chaos_vectors_ok
+-- coverage-guided exploration vs blind (Cov.lean, COV-1..4 / N-10)
+#print axioms DetsimCov.blind_confined
+#print axioms DetsimCov.blind_never_reaches
+#print axioms DetsimCov.Reach_corpus
+#print axioms DetsimCov.seen_corpus_bound
+#print axioms DetsimCov.unique_novel_visible
+#print axioms DetsimCov.step_enters_corpus
+#print axioms DetsimCov.guided_chain_reaches
+#print axioms DetsimCov.guided_reaches_target
+#print axioms DetsimCov.cov_probe_deterministic
+#print axioms DetsimCov.accept_feedback_pure
+#print axioms DetsimCov.seen_from_probes
+#print axioms DetsimCov.witness_blind_cannot
+#print axioms DetsimCov.witness_guided_reaches
+#print axioms DetsimCov.witness_blind_needs_any_budget
+#print axioms DetsimCov.witness_separation
+#print axioms DetsimCov.witness_budget
+#print axioms DetsimCov.emp_guided_terminal_wins
+#print axioms DetsimCov.emp_blind_leads_shallow
+#print axioms DetsimCov.emp_blind_leads_at_100
+#print axioms DetsimCov.emp_guided_not_below_late
+#print axioms DetsimCov.emp_guided_terminal_traj
+#print axioms DetsimCov.emp_behaviours_more
+
+-- seeded bucket round-robin + wait queue (SchedBucket.lean, SCH-2/SCH-3, N-6)
+#print axioms DetsimSchedBucket.serveAux_perm
+#print axioms DetsimSchedBucket.serveAux_total
+#print axioms DetsimSchedBucket.dispatch_progress
+#print axioms DetsimSchedBucket.dispatch_preserves
+#print axioms DetsimSchedBucket.runD_preserves
+#print axioms DetsimSchedBucket.dispatch_empty
+#print axioms DetsimSchedBucket.enqAll_qlen
+#print axioms DetsimSchedBucket.bucket_deterministic
+#print axioms DetsimSchedBucket.bucketOf_seed_deterministic
+#print axioms DetsimSchedBucket.seed_changes_buckets
+#print axioms DetsimSchedBucket.drain_zero
+#print axioms DetsimSchedBucket.bucket_no_starvation
+#print axioms DetsimSchedBucket.bucket_dispatches_all
+#print axioms DetsimSchedBucket.dispatch_head
+#print axioms DetsimSchedBucket.four_buckets_served_in_cycle
+#print axioms DetsimSchedBucket.seed_changes_order
+#print axioms DetsimSchedBucket.seed_same_same_order
+#print axioms DetsimSchedBucket.wake_prefix
+#print axioms DetsimSchedBucket.wake_deterministic
+#print axioms DetsimSchedBucket.wake_all_eq
+#print axioms DetsimSchedBucket.parkAll_waiters
+#print axioms DetsimSchedBucket.park_then_wake
+#print axioms DetsimSchedBucket.wake_partition
+#print axioms DetsimFault.lastActive_is_active
+#print axioms DetsimFault.diskChoice_active
+#print axioms DetsimFault.netLossChoice_active
+#print axioms DetsimFault.netDelayChoice_active
+#print axioms DetsimFault.per_kind_composition_deterministic
+#print axioms DetsimFault.count_fires_once
+#print axioms DetsimFault.countAfter_step
+#print axioms DetsimFault.countAfter_stops
+
+-- custom oracle invariants and lightweight assertions (OracleCustom.lean)
+#print axioms DetsimOracleCustom.custom_report_ok
+#print axioms DetsimOracleCustom.custom_report_fail
+#print axioms DetsimOracleCustom.custom_register_cap
+#print axioms DetsimOracleCustom.custom_register_add
+#print axioms DetsimOracleCustom.custom_register_full
+#print axioms DetsimOracleCustom.custom_report_member
+#print axioms DetsimOracleCustom.custom_run_once
+#print axioms DetsimOracleCustom.light_deterministic
+#print axioms DetsimOracleCustom.light_expect_exit_mismatch
+#print axioms DetsimOracleCustom.light_forbid_exit_hit
+#print axioms DetsimOracleCustom.light_empty_passes
+#print axioms DetsimOracleCustom.callback_observation_deterministic
+
+-- userspace sched.pick cursor round-robin + task_prio fold (SchedPick.lean, SCH-3/N-6)
+#print axioms DetsimSchedPick.taskPrio_deterministic
+#print axioms DetsimSchedPick.prioBucket_deterministic
+#print axioms DetsimSchedPick.pickRR_none_iff_empty
+#print axioms DetsimSchedPick.pickRR_some_mem
+#print axioms DetsimSchedPick.pickRR_eq_rotation_head
+#print axioms DetsimSchedPick.rrRot_succ
+#print axioms DetsimSchedPick.rrRot_perm
+#print axioms DetsimSchedPick.rrRot_length
+#print axioms DetsimSchedPick.pickSeq_eq_take
+#print axioms DetsimSchedPick.rr_fair
+#print axioms DetsimSchedPick.rr_fair_covers
+#print axioms DetsimSchedPick.pickRR_deterministic
+#print axioms DetsimSchedPick.pickF_forced
+#print axioms DetsimSchedPick.pickF_falls_through
+#print axioms DetsimSchedPick.pickF_some_mem
+#print axioms DetsimSchedPick.rr_trace_example
+#print axioms DetsimSchedPick.rr_trace_wrap
+#print axioms DetsimSchedPick.taskPrio_vec_workload_seed1
+#print axioms DetsimSchedPick.taskPrio_vec_workload_seed2
+#print axioms DetsimSchedPick.taskPrio_vec_prod_seed42
+#print axioms DetsimSchedPick.taskPrio_vec_cons1_seed7
+#print axioms DetsimSchedPick.taskPrio_vec_m0_seed1
+#print axioms DetsimSchedPick.prioBucket_vec_prod_seed42
+#print axioms DetsimSchedPick.prioBucket_vec_workload_seed1
+#print axioms DetsimSchedPick.prioBucket_vec_workload_seed2
+-- per-task/fork RNG and arm64/x86 equivalence (RngTask.lean)
+#print axioms DetsimTaskRng.fork_parent_key
+#print axioms DetsimTaskRng.fork_parent_seq
+#print axioms DetsimTaskRng.fork_child_key
+#print axioms DetsimTaskRng.fork_child_ctr_zero
+#print axioms DetsimTaskRng.fork_streams_independent
+#print axioms DetsimTaskRng.next_ctr
+#print axioms DetsimTaskRng.arm64_x86_same_fill
+#print axioms DetsimTaskRng.arm64_x86_fill_length
+#print axioms DetsimTaskRng.arm64_x86_contract
+
+-- snapshot tree / QEMU bridge / IO ordering (Snapshot.lean)
+#print axioms DetsimSnapshot.restore_capture
+#print axioms DetsimSnapshot.qemu_save_load_roundtrip
+#print axioms DetsimSnapshot.branch_replay
+#print axioms DetsimSnapshot.time_travel_snapshot
+#print axioms DetsimSnapshot.snapshot_fork_independent
+#print axioms DetsimSnapshot.io_fifo_order
+#print axioms DetsimSnapshot.io_complete_deterministic
+
+-- cross-architecture parity (N-3, ArchParity.lean)
+#print axioms DetsimArchParity.hook_nr_x86_ne_arm64
+#print axioms DetsimArchParity.time_surface_target_differs
+#print axioms DetsimArchParity.time_surface_not_covered
+#print axioms DetsimArchParity.clock_gettime_x86_eq_arm64
+#print axioms DetsimArchParity.gettimeofday_x86_eq_arm64
+#print axioms DetsimArchParity.timeval_of_vclock
+#print axioms DetsimArchParity.cross_arch_clock_contract
+#print axioms DetsimArchParity.cross_arch_clock_contract_transfer
+#print axioms DetsimArchParity.sleep_advance_x86_eq_arm64
+#print axioms DetsimArchParity.sleep_advance_mono
+#print axioms DetsimArchParity.sleep_100ms_both
+#print axioms DetsimArchParity.getrandom_x86_eq_arm64
+#print axioms DetsimArchParity.cross_arch_rng_contract
+#print axioms DetsimArchParity.cross_arch_task_rng
+#print axioms DetsimArchParity.cross_arch_rng_observer
+#print axioms DetsimArchParity.sched_order_x86_eq_arm64
+#print axioms DetsimArchParity.fifo_order_both
+#print axioms DetsimArchParity.bucket_order_same_seed_both
+#print axioms DetsimArchParity.sched_order_deterministic_both
+#print axioms DetsimArchParity.covered_hooks_equal
+#print axioms DetsimArchParity.cross_arch_visible_equality
+#print axioms DetsimArchParity.clock_values_seed1
+#print axioms DetsimArchParity.gtod_value_seed1

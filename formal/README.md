@@ -169,12 +169,36 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Snapshot tree / QEMU bridge / IO: `Snapshot.lean` models capture/restore,
+savevm/loadvm roundtrip, branch replay (`branch_replay`,
+`time_travel_snapshot`), snapshot fork independence and a FIFO IO queue
+(`io_fifo_order`, `io_complete_deterministic`).
+
+Per-task/fork RNG: `RngTask.lean` mirrors the kernel A3 key and fork
+derivation (`taskKey`, `forkKey`) and proves `fork_parent_key`,
+`fork_parent_ctr`, `fork_parent_seq`, `fork_child_key`, `fork_child_ctr_zero`,
+`fork_streams_independent`, `next_ctr`, `arm64_x86_same_fill`,
+`arm64_x86_fill_length`, `arm64_x86_contract`.
+
+Custom oracle invariants: `OracleCustom.lean` models the 16-entry registry,
+report counting and lightweight exact/forbid decisions; proves
+`custom_report_ok`, `custom_report_fail`, `custom_register_cap`,
+`custom_register_add`, `custom_register_full`, `custom_report_member`,
+`custom_run_once`, `light_deterministic`, `light_expect_exit_mismatch`,
+`light_forbid_exit_hit`, `light_empty_passes`,
+`callback_observation_deterministic`.
+
 Fault semantics: `Fault.lean` models half-open windows (`inWindow`), seeded
 percentage rolls (`pctFires`), count lifetimes (`countAllows`), first/last
 active event selection (`firstActive`, `lastActive`) and proves
 `inWindow_iff`, `inWindow_excludes_closed`, `pctFires_zero`, `pctFires_100`,
 `countAllows_unlimited`, `countAllows_exhausted`, `countAllows_mono`,
-`firstActive_is_active`, `fault_decisions_deterministic`.
+`firstActive_is_active`, `lastActive_is_active`, `diskChoice_active`,
+`netLossChoice_active`, `netDelayChoice_active`,
+`per_kind_composition_deterministic`, `count_fires_once`, `countAfter_step`,
+`countAfter_stops`, `fault_decisions_deterministic`. `shared/fault_core.h` is
+used by `harness/src/detsim_ptrace.c` and CBMC-refined by
+`formal/cbmc/fault_refinement.cpp` (14/14).
 
 Multi-node lockstep: `Lockstep.lean` models the shared logical clock, seeded
 node RNG (`nodeRandom`), seeded link delay/drop, event ordering and `run`.
@@ -236,3 +260,245 @@ Mapping to source: `kernel/a4/src/detsim_eff.c` (clock/time hook),
 `kernel/a3/src/apply_rng_patch.py` (SplitMix64 per-task stream),
 `kernel/a2/src/detsched.bpf.c` + `kernel/laneA/src/fifo.bpf.c` (FIFO). Full
 contract tables and gaps: [`docs/interface-contracts.md`](../docs/interface-contracts.md).
+
+
+# Chaos Mesh compiler: totality + refinement (N-13)
+
+Added 2027-01-01. `wb seed from-chaosmesh` compiles a Chaos Mesh CR
+(`chaos-mesh.org/v1alpha1`) into a detsim-seed v1 file, or refuses it explicitly.
+`formal/ChaosMesh.lean` models the **decision function** (parsed CR → one
+canonical event | explicit `Refusal`), and `formal/ChaosVectors.lean` refines
+the real C++ decision path on generated CRs.
+
+| theorem | statement (informal) |
+|---|---|
+| `compile_outcome` | **totality**: every parsed CR either compiles or returns an explicit `Refusal` |
+| `refusal_reason_nonempty` | every refusal carries a non-empty reason string |
+| `compile_emit_wellformed` | every emitted event is a well-formed canonical seed event (known op, pct 0..100, ops ≥ 1, no whitespace path, kill signal 9/15, ...) |
+| `compile_emits_single` | a compiled seed carries exactly one canonical event |
+| `time_emit_mapping` / `net_emit_mapping` / `io_emit_mapping` / `pod_emit_mapping` | **supported fields map exactly**: the emitted event fields are exactly the parsed CR fields (`clock.jump.ms = parse(timeOffset)`, `net.loss.pct = spec.loss.loss`, IOChaos errno/ops/pct/path, PodChaos signal from gracePeriod, ...) |
+| `time_emits_of_valid` | the supported TimeChaos input always compiles (never spuriously refused) |
+| `io_unsupported_action_refused`, `io_latency_refused`, `io_attrOverride_refused`, `io_mistake_refused` | unsupported IOChaos actions refuse |
+| `io_missing_errno_refused`, `io_zero_errno_refused`, `io_bad_errno_refused` | bad errno refuses |
+| `io_methods_not_list_refused`, `io_methods_unsupported_refused` | methods not a list / unsupported-only methods refuse |
+| `io_percent_zero_refused`, `io_percent_range_refused`, `io_path_whitespace_refused` | percent 0 / out of range and whitespace paths refuse |
+| `net_unsupported_action_refused` + `net_partition_refused`, `net_duplicate_refused`, `net_corrupt_refused`, `net_bandwidth_refused` | NetworkChaos non-loss/delay actions refuse |
+| `net_loss_missing_refused`, `net_loss_bad_pct_refused`, `net_loss_range_refused` | loss without a 0..100 percentage refuses |
+| `net_delay_missing_refused`, `net_delay_bad_latency_refused` | delay without a parseable latency refuses |
+| `pod_unsupported_action_refused` | unsupported PodChaos actions refuse |
+| `time_bad_offset_refused`, `time_zero_offset_refused` | missing/zero/non-parseable timeOffset refuses |
+| `unknown_kind_refused` | any kind outside the four supported ones refuses |
+| `compileTime_duration_noted`, `compilePod_duration_noted` | dropped wall-clock `duration` is always recorded in the notes (no silent approximation) |
+| `chaos_vectors_ok` | `checkVectors chaosVectorsData = true` by `native_decide`: the Lean model matches the real `wb` outcome (compiled hash or exact refusal message) on all 141 generated vectors |
+
+**Refinement vectors.** `formal/gen_chaosmesh_vectors.py` generates 141 CRs
+covering all four kinds, annotation shapes, invalid/missing fields and every
+documented refusal class, writes each YAML, runs the FTLC-built
+`wb seed from-chaosmesh` and records the outcome (`ok` + canonical hash, or
+`refused` + exact message) as `formal/chaosmesh_vectors.txt`. `ChaosVectors.lean`
+embeds that table and proves `checkVectors chaosVectorsData = true` by
+`native_decide`. The world-balance CI job re-runs the generator with `--check`
+against the freshly built `wb`, so drift in the C++ decision path fails CI as
+well as the Lean build. (The YAML-subset reader itself is a total parser that
+returns a tree plus an optional error; any error exits 2 before the decision
+function runs, so the decision model starts at the parsed CR and still covers
+the top-level shape checks: missing kind/spec, bad `wb.dev/*` annotations,
+unknown kind.)
+
+Note on the v1.1 semantics: `percent: 50` now compiles to `pct=50` and a
+path filter to `path=...` (seed v1.1 has both fields); percent 0 / out of range
+and whitespace paths are the refusals, not `percent != 100`.
+---
+
+# Coverage-guided exploration vs blind exploration (Lean 4, COV-1..4 / N-10)
+
+`Cov.lean` models the `wb covloop` loop (`src/wb/cmd_covloop.cpp`): a finite
+deterministic mutation graph over seeds (`child : Seed -> List Seed`), a coverage
+function (`cov : Seed -> List Behav`), a state `{corpus, seen}` and the frontier
+`Behav \ seen`.
+
+| object | formal model |
+|---|---|
+| probe | `probe w c = w.cov c` — a function of the seed only (no corpus, no history) |
+| guided probe gate | `tryAccept w c st`: candidate joins the corpus iff `novelB w st.seen c` |
+| one sweep (guided budget unit) | `sweep w st`: probe every child of every corpus seed |
+| guided loop | `sweeps w d st` = `d` sweeps; `probeCount` counts the individual probes |
+| blind loop | `blindSeen w probe k`: `cov init` plus `cov` of `k` draws from `child init` |
+| depth | `Reach w d s` (d mutations from `init`), `Corpo w d s` = reachable within `d` |
+
+## Proved
+
+| theorem | statement (informal) |
+|---|---|
+| `blind_confined` | whatever probe stream blind uses (all draws from `child init`), every behaviour it ever sees lies in `blindCover w = cov init ++ (child init).flatMap cov` |
+| `blind_never_reaches` | **a target outside `blindCover` is not reached by blind at any budget `k`** (it needs an unbounded budget) |
+| `Reach_corpus` | after `d` sweeps every corpus seed is reachable from `init` in ≤ `d` mutations |
+| `seen_corpus_bound` | after `d` sweeps every seen behaviour is covered by a seed reachable in ≤ `d+1` mutations |
+| `unique_novel_visible` | a behaviour covered by exactly one seed `c`: after `j` sweeps either `c` is in the corpus or its behaviour is still unseen (invariant behind acceptance) |
+| `step_enters_corpus` | that seed enters the corpus on the sweep where it first appears as a child of the corpus |
+| `guided_chain_reaches` | **separation (guided side)**: a chain `ch 0 = init`, `ch (i+1) ∈ child (ch i)` with, for each step `i ≥ 1`, a witness behaviour `bh i ∈ cov (ch i)` covered by no other seed, is in the corpus after `d` sweeps |
+| `guided_reaches_target` | the chain target `bh d` is in `seen` after `d` sweeps |
+| `guided_probe_budget` | `d+1` sweeps cost exactly `|children (sweeps d)| + probeCount d` probes |
+| `witness_*` | a concrete depth-2 world: guided sees `103` in 5 probes (2+3), `103 ∉ blindCover`, so blind never sees it at any budget (**the separation is not vacuous**) |
+| `cov_probe_deterministic` | **COV-1**: `probe w c = w.cov c` — the outcome does not depend on corpus or feedback |
+| `accept_feedback_pure` | **COV-1**: same `seen` ⇒ same accept decision and same updated `seen`, independent of the corpus |
+| `seen_from_probes` | `(sweep w st).seen = st.seen ++ (children st).flatMap cov` — the bookkeeping is a fold over probe outcomes only |
+| `emp_guided_terminal_wins` | measured data (§7): `covbh` 38 > blind 33 coverage ids in all 5 reps |
+| `emp_blind_leads_shallow` | honest caveat: at iteration 10 blind is ahead (29.4 vs 26.4) |
+| `emp_blind_leads_at_100` | blind still ahead at 100 (33.0 vs 32.2) |
+| `emp_guided_not_below_late` | from iteration 200 onward guided ≥ blind at every recorded mark |
+| `emp_guided_terminal_traj` | at 2000 iterations guided 37.0 vs blind 33.0 |
+| `emp_behaviours_more` | distinct behaviours: `covbh` 12+11+14+13+15 = 65 vs blind 5×2.0 (≥ 6×) |
+
+`diff_cov_table.py` re-parses `covloop/README.md` §6–7 and fails if the literals in
+`Cov.lean` drift from the recorded measurements.
+
+## What is *not* proved (honest scope)
+
+- **Blind's "≥ B probes" is qualitative, not a numeric lower bound.** The theorem
+  says: for a target outside `blindCover`, blind needs *every* budget (never
+  reaches). There is no probabilistic bound of the form "blind hits with
+  probability ≤ …" — that would need a measure over the rng stream and is not
+  formalised.
+- **"Guided reaches within k steps" is a sweep bound, not a random-draw bound.**
+  The guided loop is modelled in sweep normal form (each sweep probes every child
+  of the current corpus). The real loop draws one random corpus seed and one
+  random mutation per probe, so the theorem applies only under the explicit
+  hypothesis that the probe stream is fair/exhaustive. Empirical sampling noise is
+  not modelled.
+- **The chain hypotheses are strong and explicit**: every step must carry a
+  witness behaviour covered by *no other seed*. A target whose depth-`d` path
+  shares behaviours with shallower seeds is not covered by the theorem (and the
+  measured shallow-depth advantage of blind is exactly that case).
+- **Finiteness / termination** of the loop (frontier shrinking to a fixed point)
+  is not proved; `sweep_*_mono` only gives monotonicity of corpus and seen.
+- The model is the mutation graph abstraction: it does not model the actual
+  mutation operator, the seed serialisation, or the rng draws of
+  `src/wb/cmd_covloop.cpp`; those are covered by the existing COV-1..4 code and
+  tests, not by this model.
+
+---
+
+# Seeded bucket scheduler and wait queue (Lean 4, SCH-2 / SCH-3 / N-6)
+
+`SchedBucket.lean` extends the FIFO proof in `Sched.lean` to the two scheduler
+pieces that were measured-only:
+
+**SCH-2 seeded bucket round-robin** (`kernel/arm64/src/detsched2.bpf.c` mode 2):
+tasks go to bucket `hash(seed, comm) & 3`, dispatch serves the next nonempty
+bucket from a rotating cursor. Model: `BState { buckets : List (Nat × List Task),
+dispatched }`, buckets ordered from the cursor; `dispatch` scans the list,
+skips empty buckets, pops the head of the first nonempty queue and rotates that
+bucket to the tail; `runD` = n dispatches; `bucketRun h seed ts` = enqueue `ts`
+then `ts.length` dispatches; `bucketOf h seed t = h seed t % 4`.
+
+| theorem | statement (informal) |
+|---|---|
+| `serveAux_perm` | a successful serve pops exactly one queued task; the remainder is a permutation of the queued tasks (plus the skipped buckets) |
+| `serveAux_total` | task-count accounting: popped + remaining = queued |
+| `dispatch_progress` | while a task is queued, a dispatch pops exactly one task and `qlen` drops by one |
+| `dispatch_preserves`, `runD_preserves` | no lost task: every queued/dispatched task stays queued or dispatched |
+| `dispatch_empty`, `runD_empty` | an empty queue is absorbing |
+| `enqAll_qlen`, `enqAll_mem`, `enqAll_preserve` | every arrival is queued in its seeded bucket and the queued count grows by the arrival count |
+| `bucket_deterministic`, `bucketOf_seed_deterministic` | **SCH-2 determinism**: the dispatch order and the bucket assignment are pure functions of `(seed, arrival sequence)` — no clock / CPU id enters |
+| `seed_changes_buckets`, `seed_changes_order` | the seed is a real input: on the model hash two seeds give a different bucket and a different dispatch order (`decide`) |
+| `drain_zero` | `qlen s` dispatches empty the queue (well-founded on `qlen`) |
+| `bucket_no_starvation`, `bucket_dispatches_all` | **no starvation**: after `ts.length` dispatches `qlen = 0` and every arrival is in the history |
+| `dispatch_head` | if the head bucket is nonempty, dispatch pops its head and rotates it to the tail (cursor = served bucket + 1, as `cfg[2] = (b+1) & 3`) |
+| `four_buckets_served_in_cycle` | with all four buckets nonempty, 4 dispatches serve the four buckets once each in cyclic order (`decide` on a concrete state) |
+
+**SCH-3 wait queue**: `WaitQueue { waiters }`, `park` appends at the tail,
+`wake n` returns the FIFO prefix. Proved: `wake_prefix` (woken list = `take n`,
+remaining = `drop n`), `wake_deterministic` (the wake sequence is a pure function
+of the queue and `n` — same seed ⇒ same wake-up sequence), `wake_all_eq` /
+`parkAll_waiters` / `park_then_wake` (parking N tasks then waking all returns
+them in arrival order), `wake_partition` (no waiter is lost by a partial wake:
+`woke++waiting = all`).
+
+**What is *not* proved (honest scope)**
+- The model is the DSQ bucket abstraction; the BPF program body
+  (`task_prio` FNV fold, `scx_bpf_dispatch`/`consume`) is not refined — the model
+  hash `seedHash` stands in for the kernel's `task_prio`.
+- The 4-vCPU SMP interplay / real preemption and the "100/100 digest" measurement
+  are not modelled: `select_cpu→0` and `SCX_SLICE_INF` make the scheduler serial,
+  and the model only covers the serial DSQ order.
+- `sched.pick` forcing (the userspace `wb run --sched` cursor in
+  `serial_pick`) is **not** modelled here; SCH-3's userspace round-robin
+  fairness remains open (a follow-up, not a claim of this file).
+- No claims about futex wake races (waiter parked concurrently with a wake).
+
+---
+
+# Userspace `sched.pick` cursor + `task_prio` fold (Lean 4, SCH-3; N-6 tail)
+
+`SchedPick.lean` closes the two tails left open by `SchedBucket.lean`.
+
+**SCH-3 userspace pick** (`serial_pick` in `harness/src/detsim_ptrace.c`): the
+ready ordinals are kept strictly ascending; `pickRR last s` is the smallest
+ready ordinal `> last` (head of `s.dropWhile (· ≤ last)`), else the smallest
+(`s.head?`); `pickF forced last s` returns the `sched.pick` forced actor when it
+is ready and otherwise falls through. `rrRot last s` is the circular rotation
+started after the cursor; `pickSeq s k last` = `k` picks.
+
+| theorem | statement (informal) |
+|---|---|
+| `pickRR_none_iff_empty`, `pickRR_some_mem` | pick returns `none` iff nothing is ready; a pick is a ready ordinal |
+| `pickRR_eq_rotation_head` | the pick is the head of the circular rotation after the cursor |
+| `rrRot_succ` | rotation successor: with `m` the head, the next rotation is the previous one left-shifted by one (`tail ++ [m]`) |
+| `rrRot_perm`, `rrRot_length` | the rotation is a permutation of the ready list, same length |
+| `pickSeq_eq_take` | after `k ≤ length` picks the picked sequence is the rotation prefix (`decide`-free induction) |
+| `rr_fair` | **cursor round-robin fairness**: `s.length` picks visit the ready set in rotation order |
+| `rr_fair_covers` | every ready ordinal is picked within `s.length` picks (no starvation of the cursor) |
+| `pickF_forced`, `pickF_falls_through`, `pickF_some_mem` | `sched.pick at= actor=` forces that actor when ready; an unavailable actor falls through to round-robin |
+| `pickRR_deterministic` | same ready list + cursor → same pick |
+| `rr_trace_example`, `rr_trace_wrap` | concrete traces: `{1,2,3}` cursor 0 → `[1,2,3,1]`; cursor 2 → `[3,1,2,3,1]` (`decide`) |
+
+**SCH-2 `task_prio` refinement**: `fnvFold`/`taskPrio` are the kernel fold
+(`0x14650fb0739d0383 ^ seed`, 16-byte comm, prime `1099511628211`, then
+`h ^= h >> 33; h *= 0xff51afd7ed558ccd; h ^= h >> 33`) in `UInt64`; `prioBucket
+= taskPrio & 3`. Five pinned vectors and three bucket vectors
+(`taskPrio_vec_*`, `prioBucket_vec_*`) are proved by `decide`, and
+`diff_task_prio.py` reads the constants out of `kernel/arm64/src/detsched2.bpf.c`
+and recomputes the values in Python, failing CI if the C source or the Lean
+literals drift (run from `verify.sh`).
+
+**What is *not* proved:** the model assumes the ready list is strictly ascending
+(the tracer assigns 1-based ordinals in creation order) — a renumbering change
+would need the sorting hypothesis re-checked; the C `serial_pick` loop itself is
+not refined (the model is the rule it implements); parking/wakeup of tracees and
+the real futex boundary are covered by `SchedBucket.lean`'s wait-queue model, not
+here; `sched.pick` events are treated as an external `forced` argument.
+
+
+# Cross-architecture parity: x86_64 ↔ arm64 (N-3)
+
+Added 2027-01-01. `formal/ArchParity.lean` puts both kernel routes' clock,
+RNG and scheduler wrappers into Lean and proves they present the same
+visible semantics. The equality is at the **visible-value layer**: for the
+same seed and virtual tick `n`, the value a hooked syscall writes/returns and
+the dispatch order are identical. Register offsets, vDSO mechanisms and
+syscall numbers are implementation detail and explicitly not part of the
+claim.
+
+| theorem | statement (informal) |
+|---|---|
+| `hook_nr_x86_ne_arm64` | every hooked syscall number differs between x86_64 and arm64 (228/113, 96/169, 318/278, 230/115, 35/101; time 201 vs times 153) and that difference is not observable |
+| `time_surface_target_differs`, `time_surface_not_covered` | the excluded `time`/`times` surface is a different kernel entry (`__x64_sys_time` vs `__arm64_sys_times`) and is outside the claim |
+| `clock_gettime_x86_eq_arm64`, `gettimeofday_x86_eq_arm64`, `timeval_of_vclock` | the clock wrappers return identical `timespec`/`timeval` values (both derive from the same virtual clock) |
+| `cross_arch_clock_contract`, `cross_arch_clock_contract_transfer` | both architecture clock wrappers satisfy `ClockContract` (via `vclock_contract`) and are interchangeable at contract level |
+| `sleep_advance_x86_eq_arm64`, `sleep_advance_mono`, `sleep_100ms_both` | relative/absolute sleep-skip ticks are identical on both routes, never go backwards, and a 100 ms relative sleep advances exactly 100 ticks |
+| `getrandom_x86_eq_arm64`, `cross_arch_rng_contract`, `cross_arch_task_rng`, `cross_arch_rng_observer` | both RNG wrappers and per-task fills produce identical bytes and satisfy `RandContract` |
+| `sched_order_x86_eq_arm64`, `fifo_order_both`, `bucket_order_same_seed_both`, `sched_order_deterministic_both` | FIFO and seeded-bucket dispatch orders are identical on both architectures; FIFO orders equal the enqueue order, bucket order depends only on `(seed, enqueue)` |
+| `covered_hooks_equal` | every hook with `coveredByClaim h = true` has a proved visible-value equality (`clock_gettime`, `gettimeofday`, `getrandom`, `clock_nanosleep`, `nanosleep`) |
+| `cross_arch_visible_equality` | **summary**: same seed/state gives equal clock, RNG, sleep advance and scheduler order on x86_64 and arm64; `time`/`times` excluded |
+| `clock_values_seed1`, `gtod_value_seed1` | concrete PREC0 values (`mono=1700001000.001`, `gtod=...003`) match on both architectures |
+
+Scope: covered hooks are `clock_gettime` (x86 raw tp 228 / arm64 113),
+`gettimeofday` (96/169), `getrandom` (318/278), `clock_nanosleep` (230/115)
+and `nanosleep` (35/101), plus the scheduler (FIFO and `detsched2` mode 2).
+The legacy `time()`/`times()` surface (x86 `__x64_sys_time` nr 201 vs arm64
+`__arm64_sys_times` nr 153), paths/PID/stat/ASLR outputs, timerfd/POSIX
+timers and compat/per-CPU paths are outside the claim. Measured backing:
+`docs/arm64-parity.md` (full trace hash `69e27bee710b00d1`, 10/10 runs on
+each architecture, per-category `h_order`/`h_clock`/`h_gtod`/`h_rand`/
+`h_sleep`/`h_cons` equal).

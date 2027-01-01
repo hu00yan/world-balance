@@ -1,0 +1,141 @@
+v000	IOChaos	=10	-	-	1	-	fault	=5	1	1	write,fsync	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	1	ok	e651df868b6fbd44
+v001	IOChaos	-	-	-	1	-	fault	=5	1	1	write,fsync	=50	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	8468417a059e1e55
+v002	NetworkChaos	=4	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	-	-	to	0		0		pod-kill	-	1	ok	5f885a7b16c9534e
+v003	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=25	-	0	-	-	-	to	0		0		pod-kill	-	1	ok	d9d269f4ef844e9c
+v004	TimeChaos	=12	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	2h45m	1	CLOCK_REALTIME	pod-kill	-	1	ok	c3e76dbed8698e10
+v005	PodChaos	=25	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	=0	0	ok	8bcad77c13953292
+v006	PodChaos	=6	=12	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-failure	-	1	ok	91fd7c2aea45bcb4
+v007	IOChaos	-	-	-	1	-	latency	=5	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos action 'latency' has no detsim-seed v1 event (only action: fault maps today; latency/attrOverride/mistake are refused rather than approximated)
+v008	IOChaos	-	-	-	1	-	attrOverride	=5	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos action 'attrOverride' has no detsim-seed v1 event (only action: fault maps today; latency/attrOverride/mistake are refused rather than approximated)
+v009	IOChaos	-	-	-	1	-	mistake	=5	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos action 'mistake' has no detsim-seed v1 event (only action: fault maps today; latency/attrOverride/mistake are refused rather than approximated)
+v010	IOChaos	-	-	-	1	-	invalid	=5	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos action 'invalid' has no detsim-seed v1 event (only action: fault maps today; latency/attrOverride/mistake are refused rather than approximated)
+v011	IOChaos	-	-	-	1	-		=5	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos action '' has no detsim-seed v1 event (only action: fault maps today; latency/attrOverride/mistake are refused rather than approximated)
+v012	IOChaos	-	-	-	1	-	fault	=5	1	1	write	-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	3d527488bf86f7aa
+v013	IOChaos	-	-	-	1	-	fault	=0	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos fault needs a numeric errno
+v014	IOChaos	-	-	-	1	-	fault	=-1	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	c29f23b9b9cbdbcf
+v015	IOChaos	-	-	-	1	-	fault	=abc	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos fault needs a numeric errno
+v016	IOChaos	-	-	-	1	-	fault	=0x10	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	ba4834549d077298
+v017	IOChaos	-	-	-	1	-	fault	=010	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	91cf4daa8ca312bf
+v018	IOChaos	-	-	-	1	-	fault	=	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos fault needs a numeric errno
+v019	IOChaos	-	-	-	1	-	fault	-	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos fault needs a numeric errno
+v020	IOChaos	-	-	-	1	-	fault	=5	1	1	write	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	3d527488bf86f7aa
+v021	IOChaos	-	-	-	1	-	fault	=5	1	1	fsync	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	3d5c9688bf8f85f5
+v022	IOChaos	-	-	-	1	-	fault	=5	1	1	open	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	3d482e88bf7e2c33
+v023	IOChaos	-	-	-	1	-	fault	=5	1	1	read	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	3d3a9688bf729f8f
+v024	IOChaos	-	-	-	1	-	fault	=5	1	1	write,fsync,open,read	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b9b1265d7203246b
+v025	IOChaos	-	-	-	1	-	fault	=5	1	1	mmap	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos methods [mmap] cannot be expressed in detsim-seed v1
+v026	IOChaos	-	-	-	1	-	fault	=5	1	1	write,mmap	=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	3d527488bf86f7aa
+v027	IOChaos	-	-	-	1	-	fault	=5	1	1		=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos methods [] cannot be expressed in detsim-seed v1
+v028	IOChaos	-	-	-	1	-	fault	=5	1	0		=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos methods must be a list
+v029	IOChaos	-	-	-	1	-	fault	=5	0	0		=100	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b9b1265d7203246b
+v030	IOChaos	-	-	-	1	-	fault	=5	0	0		=50	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	4f20692ca56b3c2c
+v031	IOChaos	-	-	-	1	-	fault	=5	0	0		=0	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos percent=0 injects nothing; omit the experiment instead
+v032	IOChaos	-	-	-	1	-	fault	=5	0	0		=101	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos percent must be 0..100
+v033	IOChaos	-	-	-	1	-	fault	=5	0	0		=-1	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos percent must be 0..100
+v034	IOChaos	-	-	-	1	-	fault	=5	0	0		=abc	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos percent must be 0..100
+v035	IOChaos	-	-	-	1	-	fault	=5	0	0		=	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos percent must be 0..100
+v036	IOChaos	-	-	-	1	-	fault	=5	0	0		-	=/data/x	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	28c26ca3ea57d1b9
+v037	IOChaos	-	-	-	1	-	fault	=5	0	0		-	=/a b	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos path='/a b' contains whitespace (not expressible in a seed)
+v038	IOChaos	-	-	-	1	-	fault	=5	0	0		-	=/a%09b	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	IOChaos path='/a%09b' contains whitespace (not expressible in a seed)
+v039	IOChaos	-	-	-	1	-	fault	=5	0	0		-	=	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b9b1265d7203246b
+v040	IOChaos	-	-	-	1	-	fault	=5	0	0		-	=/x/y/z	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	7973edd0e424f5e7
+v041	IOChaos	-	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	1	ok	b9b1265d7203246b
+v042	IOChaos	-	-	-	1	-	fault	=5	1	1	write,open,mmap	=50	=/data/p	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	1	ok	5f669b30c9720abf
+v043	IOChaos	=0	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b2dba1348bb63a7c
+v044	IOChaos	=10	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	bc28cf9ee59640bf
+v045	IOChaos	=abc	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	annotation wb.dev/at must be a non-negative integer
+v046	IOChaos	=-1	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	annotation wb.dev/at must be a non-negative integer
+v047	IOChaos	=0x10	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	c1778861af7719b5
+v048	IOChaos	-	=12	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	6cb7b290df3ea221
+v049	IOChaos	-	=0	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b9b1265d7203246b
+v050	IOChaos	-	=abc	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	annotation wb.dev/until must be an integer seq
+v051	IOChaos	-	=-3	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b9b1265d7203246b
+v052	IOChaos	-	-	=7	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	2d458dbaf8e77231
+v053	IOChaos	-	-	=abc	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b9b1265d7203246b
+v054	IOChaos	-	-	=-2	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	2d3f82ab584856ad
+v055	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	partition	1	=25	-	1	=90ms	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos action 'partition' is not modelled by detsim-seed v1
+v056	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	duplicate	1	=25	-	1	=90ms	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos action 'duplicate' is not modelled by detsim-seed v1
+v057	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	corrupt	1	=25	-	1	=90ms	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos action 'corrupt' is not modelled by detsim-seed v1
+v058	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	bandwidth	1	=25	-	1	=90ms	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos action 'bandwidth' is not modelled by detsim-seed v1
+v059	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	invalid	1	=25	-	1	=90ms	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos action 'invalid' is not modelled by detsim-seed v1
+v060	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	1	=25	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos delay needs spec.delay.latency (e.g. "90ms")
+v061	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=0	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b6d494fb4440c25d
+v062	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=25	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	d9d269f4ef844e9c
+v063	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=100	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	700e5c3b6c7e0038
+v064	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=101	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos loss needs a 0..100 percentage in spec.loss.loss
+v065	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=-1	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos loss needs a 0..100 percentage in spec.loss.loss
+v066	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=abc	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos loss needs a 0..100 percentage in spec.loss.loss
+v067	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos loss needs a 0..100 percentage in spec.loss.loss
+v068	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos loss needs a 0..100 percentage in spec.loss.loss
+v069	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos loss needs a 0..100 percentage in spec.loss.loss
+v070	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos loss needs a 0..100 percentage in spec.loss.loss
+v071	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=25	=0	0	-	-	-	to	0		0		pod-kill	-	0	ok	d9d269f4ef844e9c
+v072	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	loss	1	=25	=5	0	-	-	-	to	0		0		pod-kill	-	0	ok	d9d269f4ef844e9c
+v073	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	-	-	to	0		0		pod-kill	-	0	ok	4fd0714749484b2b
+v074	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=2h45m	-	-	to	0		0		pod-kill	-	0	ok	6c13fd05c4f680c6
+v075	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=1.5s	-	-	to	0		0		pod-kill	-	0	ok	d4de33d00ac1225a
+v076	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=300us	-	-	to	0		0		pod-kill	-	0	ok	64d03d5ee9b44d94
+v077	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=0s	-	-	to	0		0		pod-kill	-	0	ok	64d03d5ee9b44d94
+v078	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=	-	-	to	0		0		pod-kill	-	0	ok	64d03d5ee9b44d94
+v079	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=abc	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos delay needs spec.delay.latency (e.g. "90ms")
+v080	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=-5ms	-	-	to	0		0		pod-kill	-	0	ok	e760e3470dfd71d6
+v081	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=3000000ns	-	-	to	0		0		pod-kill	-	0	ok	64ccd75ee9b16a6b
+v082	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=100us	-	-	to	0		0		pod-kill	-	0	ok	64d03d5ee9b44d94
+v083	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=1.5h	-	-	to	0		0		pod-kill	-	0	ok	21a2d78e21733b79
+v084	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=+5ms	-	-	to	0		0		pod-kill	-	0	ok	64e13f5ee9c2c42d
+v085	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	NetworkChaos delay needs spec.delay.latency (e.g. "90ms")
+v086	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	-	=0ms	-	to	0		0		pod-kill	-	0	ok	64d03d5ee9b44d94
+v087	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	=5ms	-	to	0		0		pod-kill	-	0	ok	4fd0714749484b2b
+v088	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	=0ms	-	to	0		0		pod-kill	-	0	ok	4fd0714749484b2b
+v089	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	-	=true	to	0		0		pod-kill	-	0	ok	4fd0714749484b2b
+v090	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	-	=	to	0		0		pod-kill	-	0	ok	4fd0714749484b2b
+v091	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	-	-	from	0		0		pod-kill	-	0	ok	4fd0714749484b2b
+v092	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	-	-	to	1		0		pod-kill	-	0	ok	4fd0714749484b2b
+v093	NetworkChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	1	=90ms	-	-	to	0		0		pod-kill	-	1	ok	4fd0714749484b2b
+v094	NetworkChaos	=4	-	-	1	-	fault	-	0	0		-	-	loss	1	=100	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	7caa19ab55fe63c5
+v095	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	10s	0		pod-kill	-	0	ok	415fc4605a26e183
+v096	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	2h45m	0		pod-kill	-	0	ok	a4cae14ab59b75a0
+v097	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	500ms	0		pod-kill	-	0	ok	0b767410bac751ff
+v098	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	0s	0		pod-kill	-	0	refused	TimeChaos needs spec.timeOffset (e.g. "10s")
+v099	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	TimeChaos needs spec.timeOffset (e.g. "10s")
+v100	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	abc	0		pod-kill	-	0	refused	TimeChaos needs spec.timeOffset (e.g. "10s")
+v101	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	-10s	0		pod-kill	-	0	ok	e5d8ab38845434f0
+v102	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	100us	0		pod-kill	-	0	refused	TimeChaos needs spec.timeOffset (e.g. "10s")
+v103	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	3000000ns	0		pod-kill	-	0	ok	b7cd5f7c2c089f01
+v104	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	1.5h	0		pod-kill	-	0	ok	0762695ac65106c3
+v105	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	+5s	0		pod-kill	-	0	ok	425e4d6d6157c165
+v106	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	2h45m10ms	0		pod-kill	-	0	ok	ad746c4aba838f7b
+v107	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	1h30m	0		pod-kill	-	0	ok	0762695ac65106c3
+v108	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	TimeChaos needs spec.timeOffset (e.g. "10s")
+v109	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	10s	1	CLOCK_REALTIME	pod-kill	-	0	ok	415fc4605a26e183
+v110	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	10s	1	CLOCK_REALTIME,CLOCK_MONOTONIC	pod-kill	-	0	ok	415fc4605a26e183
+v111	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	10s	1	CLOCK_BOOTTIME	pod-kill	-	0	ok	415fc4605a26e183
+v112	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	10s	1	CLOCK_REALTIME,CLOCK_BOOTTIME	pod-kill	-	0	ok	415fc4605a26e183
+v113	TimeChaos	-	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	10s	0		pod-kill	-	1	ok	415fc4605a26e183
+v114	TimeChaos	=12	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0	10s	0		pod-kill	-	0	ok	65f1a60ce0f9f0f3
+v115	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	84cdd0df2071ca86
+v116	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		container-kill	-	0	ok	84cdd0df2071ca86
+v117	PodChaos	=3	=12	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-failure	-	0	ok	de21a16bab6f654f
+v118	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		invalid	-	0	refused	PodChaos action 'invalid' is not modelled
+v119	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0			-	0	refused	PodChaos action '' is not modelled
+v120	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	84cdd0df2071ca86
+v121	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	=0	0	ok	84cdd0df2071ca86
+v122	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	=5	0	ok	d6945123fa6910af
+v123	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	=-1	0	ok	d6945123fa6910af
+v124	PodChaos	=3	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	=abc	0	ok	84cdd0df2071ca86
+v125	PodChaos	=6	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-failure	-	0	refused	PodChaos pod-failure is a pause window: set the annotation wb.dev/until=<seq> (the tracer needs the window end to resume)
+v126	PodChaos	=6	=0	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-failure	-	0	refused	PodChaos pod-failure is a pause window: set the annotation wb.dev/until=<seq> (the tracer needs the window end to resume)
+v127	PodChaos	=6	=abc	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-failure	-	0	refused	annotation wb.dev/until must be an integer seq
+v128	PodChaos	=6	=-1	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-failure	-	0	refused	PodChaos pod-failure is a pause window: set the annotation wb.dev/until=<seq> (the tracer needs the window end to resume)
+v129	PodChaos	=6	=12	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-failure	-	1	ok	91fd7c2aea45bcb4
+v130	PodChaos	=25	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	1	ok	8bcad77c13953292
+v131	StressChaos	=5	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	kind 'StressChaos' is not compiled (TimeChaos, IOChaos fault, NetworkChaos loss/delay)
+v132	IOChaosX	=5	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	kind 'IOChaosX' is not compiled (TimeChaos, IOChaos fault, NetworkChaos loss/delay)
+v133	iochaos	=5	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	kind 'iochaos' is not compiled (TimeChaos, IOChaos fault, NetworkChaos loss/delay)
+v134		=5	-	-	1	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	not a Kubernetes object (no kind)
+v135	IOChaos	=5	-	-	0	-	fault	-	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	missing spec
+v136	IOChaos	=abc	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	annotation wb.dev/at must be a non-negative integer
+v137	IOChaos	=-1	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	annotation wb.dev/at must be a non-negative integer
+v138	IOChaos	=	-	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	annotation wb.dev/at must be a non-negative integer
+v139	IOChaos	-	=abc	-	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	refused	annotation wb.dev/until must be an integer seq
+v140	IOChaos	-	-	=abc	1	-	fault	=5	0	0		-	-	delay	0	-	-	0	-	-	-	to	0		0		pod-kill	-	0	ok	b9b1265d7203246b
