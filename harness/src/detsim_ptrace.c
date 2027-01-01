@@ -1400,29 +1400,6 @@ static long plan_pick_actor(ds_state_t *S, long pt) {
     return -1;
 }
 
-static int ds_is_blocking_syscall(long nr) {
-    switch (nr) {
-    case 0:   /* read */
-    case 7:   /* poll */
-    case 17:  /* pread64 */
-    case 19:  /* readv */
-    case 23:  /* select */
-    case 42:  /* connect */
-    case 43:  /* accept */
-    case 45:  /* recvfrom */
-    case 47:  /* recvmsg */
-    case 61:  /* wait4 */
-    case 232: /* epoll_wait */
-    case 247: /* waitid */
-    case 270: /* pselect6 */
-    case 271: /* ppoll */
-    case 281: /* epoll_pwait */
-    case 288: /* accept4 */
-        return 1;
-    }
-    return 0;
-}
-
 static int futex_would_block(ds_proc *ps, const unsigned long long *a) {
     if (ps->nr != DS_NR_futex) return 0;
     long op = (long)a[1] & 0x7f;
@@ -1439,14 +1416,6 @@ static int serial_pick(ds_state_t *S) {
     for (int i = 0; i < DS_MAX_PROCS; i++) {
         ds_proc *p = &S->procs[i];
         if (!p->used || p->state != PS_PARKED) continue;
-        if (p->park_reason == PARK_SLEEP) {
-            if (p->sleep_until <= S->virt_ns) {
-                p->sleep_ns = S->virt_ns - p->sleep_at;
-                p->park_reason = PARK_NONE;
-                p->state = PS_READY;
-            }
-            continue;
-        }
         if (p->park_reason == PARK_FUTEX) {
             unsigned v = 0;
             if (p->park_addr && read_mem(p->pid, p->park_addr, &v, 4) == 0 && v != p->park_val) {
@@ -1518,6 +1487,15 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                  * wall time paces the run and the virtual clock stays put. */
                 if (have_sleeper && !kernel_blocked) {
                     if (earliest > S->virt_ns) ds_time_advance(S, earliest - S->virt_ns);
+                    for (int i = 0; i < DS_MAX_PROCS; i++) {
+                        ds_proc *p = &S->procs[i];
+                        if (!p->used || p->state != PS_PARKED || p->park_reason != PARK_SLEEP) continue;
+                        if (p->sleep_until <= S->virt_ns) {
+                            p->sleep_ns = S->virt_ns - p->sleep_at;
+                            p->park_reason = PARK_NONE;
+                            p->state = PS_READY;
+                        }
+                    }
                     continue;
                 }
                 /* All tracees are parked on syscalls that the kernel owns (epoll_wait,
@@ -1638,15 +1616,6 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                     continue;
                 }
                 ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
-                /* A kernel syscall that can block on the external world: park it now
-                 * instead of racing the poll timeout, so the decision of whether a
-                 * sleeper wakes next never depends on wall-clock timing. */
-                if (ds_is_blocking_syscall(ps->nr)) {
-                    ps->state = PS_PARKED;
-                    ps->park_reason = PARK_KERNEL;
-                    S->running_pid = 0;
-                    continue;
-                }
             } else {
                 S->sched_pt++;
                 long actor = plan_pick_actor(S, S->sched_pt);
