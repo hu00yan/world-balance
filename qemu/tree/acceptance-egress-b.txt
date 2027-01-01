@@ -1,0 +1,44 @@
+detsim-tree acceptance on egress-b (2027-01-01)
+QEMU: /home/boxd/qemu-8.2.2/build/qemu-system-x86_64  (8.2.2 + qemu-8.2.2-detsim-b.patch)
+kernel: Alpine vmlinuz-virt, initrd: treeguest.go static Go /init (initramfs.cpio.gz)
+workdir: ~/detsim-tree, tree dir: eb-tree
+
+$ ./detsim-tree build eb-tree
+built tree in eb-tree: 4 nodes
+  boot     root     hash=9721294f6f3b984a307207b883c1003d3e63376420bf582294de2036dacc8f50
+  fork     snapshot hash=9721294f6f3b984a307207b883c1003d3e63376420bf582294de2036dacc8f50
+  leaf-a   leaf     hash=1471107946c400954845697a06fc5aab99bcacb6172ea707c6a86359a47b2332
+  leaf-b   leaf     hash=0116bf502d00827e689bc8d320d4f3ee81a4e2696fd0b52bc28d1db54cc7868c
+real 0m41.075s
+
+$ ./detsim-tree list eb-tree
+root boot  (4 nodes)
+boot     kind=root     parent=-     hash=9721294f6f3b984a307207b883c1003d3e63376420bf582294de2036dacc8f50
+fork     kind=snapshot parent=boot  hash=9721294f6f3b984a307207b883c1003d3e63376420bf582294de2036dacc8f50 edge="savevm fork"
+leaf-a   kind=leaf     parent=fork  hash=1471107946c400954845697a06fc5aab99bcacb6172ea707c6a86359a47b2332 edge={"input": "alpha", "op": "console"}
+leaf-b   kind=leaf     parent=fork  hash=0116bf502d00827e689bc8d320d4f3ee81a4e2696fd0b52bc28d1db54cc7868c edge={"input": "beta", "op": "console"}
+
+$ ./detsim-tree path eb-tree leaf-a
+boot -> fork -> leaf-a
+
+$ ./detsim-tree replay eb-tree leaf-a
+REPLAY leaf-a from snapshot fork with input='alpha' -> H=1471107946c400954845697a06fc5aab99bcacb6172ea707c6a86359a47b2332  MATCH
+$ ./detsim-tree replay eb-tree leaf-b
+REPLAY leaf-b from snapshot fork with input='beta' -> H=0116bf502d00827e689bc8d320d4f3ee81a4e2696fd0b52bc28d1db54cc7868c  MATCH
+
+$ ./detsim-tree direct eb-tree leaf-a
+DIRECT leaf-a cold boot, input='alpha' -> H0=9721294f6f3b984a H=1471107946c40095  MATCH
+real 0m42.402s
+$ ./detsim-tree direct eb-tree leaf-b
+DIRECT leaf-b cold boot, input='beta' -> H0=9721294f6f3b984a H=0116bf502d00827e  MATCH
+
+$ ./detsim-tree verify eb-tree
+boot     run1=9721294f6f3b984a run2=9721294f6f3b984a MATCH
+fork     run1=9721294f6f3b984a run2=9721294f6f3b984a MATCH
+leaf-a   run1=1471107946c40095 run2=1471107946c40095 MATCH
+leaf-b   run1=0116bf502d00827e run2=0116bf502d00827e MATCH
+VERIFY OK (4/4 identical)
+RC=0
+
+$ sha256sum eb-tree/tree.json
+8c208971a0ae12b172db73043b60598be2571047719cddd558353ada5678a2d8  eb-tree/tree.json
