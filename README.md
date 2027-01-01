@@ -519,6 +519,7 @@ templates, but no status check is a gate. The equivalent gates are local command
 | CBMC code-level refinement | `WB_REQUIRE_CBMC=1 bash formal/cbmc/run.sh` | 10 shared-core refinement harnesses | 10/10 `VERIFICATION SUCCESSFUL`, 238 assertions (measured on egress-a, cbmc 5.95.1; see acceptance table) |
 | userspace loop | `./demo.sh` | build + doctor + same-seed MATCH + fault + oracle + covloop, from a clean checkout | `demo: OK in 1s` (egress-a, 2027-01-01) |
 | harness regression | `bash harness/tests/sanity.sh` | 25 tests incl. seed v1.1, strict parser, C=Python=wb hash | 25 passed, 0 failed (acceptance table) |
+| observation-leak gate | `make leak-gate` | 10 minimal probes (PID/TID, `/proc`, random, clock, sockaddr, shm, pointers, cwd, threads, unused args): same seed twice | 10 passed, 0 failed (egress-a, 2027-01-01; `docs/leak-gate.md`) |
 | Raft demo | `make raft-demo` | 3-node real Raft baseline/crash/multiverse, 4 runs each | PASS (numbers above) |
 | acceptance | `docs/acceptance-v1.0.md` | spec §5 checked item by item | 10 PASS / 0 FAIL / 0 PARTIAL |
 

@@ -8,7 +8,7 @@ ORACLE_HDRS := oracle/src/inv.hpp oracle/src/inv.cpp
 MUTANTS := 0 1 2 3 4
 ORACLE_BINS := oracle/bin/logq $(addprefix oracle/bin/kvd2i_m,$(MUTANTS))
 
-.PHONY: all wb aux harness oracle linear-effect-test covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel cluster-raft-build cluster-raft-verify cluster-raft3-verify cluster-raft-multiverse raft-demo
+.PHONY: all wb aux harness oracle linear-effect-test covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel cluster-raft-build cluster-raft-verify cluster-raft3-verify cluster-raft-multiverse raft-demo leak-gate
 all: wb harness oracle covloop
 
 wb: $(WB_SRCS) $(WB_HDRS)
@@ -81,6 +81,9 @@ cluster-raft-multiverse: cluster-raft-build
 	cd cluster/raft && WB_KERNEL="$(WB_KERNEL)" python3 raft_clock_branch3.py --nodes 3 --runs $(RAFT_RUNS) --slice-ms 20 --max-virtual-ms 12000 --out "$(CURDIR)/cluster/out/raft3_branch" --kernel "$(WB_KERNEL)" --expect-a 13bf853ff64d96b6,9e490feaa16bbdf2,a8a2ea79068cdb4e --expect-b 4e543caff6c6ff3f,9bc848d8f8aa111d,a8a2ea79068cdb4e
 raft-demo: cluster-raft-build
 	cd cluster/raft && WB_KERNEL="$(WB_KERNEL)" python3 -u raft_demo.py --runs $(RAFT_RUNS) --slice-ms 20 --max-virtual-ms 12000 --out "$(CURDIR)/cluster/out/raft_demo" --kernel "$(WB_KERNEL)"
+
+leak-gate: all
+	FTLC="$(FTLC)" WB="$(CURDIR)/wb" bash harness/tests/leak_gate.sh
 
 clean:
 	rm -f wb
