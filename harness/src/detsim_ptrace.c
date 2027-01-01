@@ -1564,6 +1564,16 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 break;
             }
             if (!was_in) {
+                /* exit_group: release every other tracee held in a ptrace stop so the
+                 * group exit can complete (serial lane parks threads at syscall entry). */
+                if (ps->nr == 231 /*exit_group*/) {
+                    for (int i = 0; i < DS_MAX_PROCS; i++) {
+                        ds_proc *q = &S->procs[i];
+                        if (!q->used || q->pid == p) continue;
+                        kill(q->pid, SIGKILL);
+                        ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
+                    }
+                }
                 if (ps->act == ACT_SLEEP) {
                     ps->state = PS_PARKED;
                     ps->park_reason = PARK_SLEEP;
