@@ -167,3 +167,29 @@ TiDB/DuckDB pilots.
    attempt-counted, not clock-counted.
 4. **Scale of a BEAM boot under ptrace** — ~800k events and several minutes of wall time
    for an idle broker start under the plain lane.
+
+## Round 4 — re-run with the serial readiness-order model (2027-01-02)
+
+`egress-b`, `--sched --seed 7 --fresh-cwd --repeat 1`:
+
+```sh
+./wb run --seed 7 --sched --fresh-cwd --repeat 1 --trace-dir ~/runs/rmqdbg3 -- \
+  python3 /home/boxd/wb-apps/rabbitmq_driver.py 5680
+```
+
+Two findings, both recorded:
+
+1. **Deadlock at event 5841 (`exit 137`)** — the new submit-order rule waited for the
+   oldest outstanding syscall, which was the driver's `wait4` on the (stopped) Erlang node
+   (seq 5844), while the driver's own `poll` (seq 5851) had completed. Named gap in the
+   rule: a blocking wait on a stopped tracee can hold the head of the queue forever.
+   Fixed in the tracer with a 200 ms fallback that then services the next completed
+   syscall in submit order (this is why the etcd/CoreDNS pins were re-minted in round 4).
+2. **After the fallback: no deadlock, but a live-lock.** The BEAM scheduler thread loops on
+   `epoll_wait epfd=4 maxevents=512 timeout=4294967295 (-1) | 0` — 10,500+ events in 100 s
+   with `-1` (infinite) timeouts returning 0 immediately. That is an Erlang runtime
+   interaction with the serial lane, the same class as the MinIO Go spin, not an ordering
+   gap.
+
+Status: **DIVERGED / no progress (BEAM epoll spin), no pin.** The `--repeat 2` form also
+hangs after rep1 writes `sched.deadlock` (the wb process does not return).

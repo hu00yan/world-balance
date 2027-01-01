@@ -148,3 +148,23 @@ diverges at a Go thread start (`rseq` vs `clock_gettime`), not at a functional s
 4. **Port hygiene** — a previous traced run that is interrupted leaves its `minio server`
    alive on 127.0.0.1:9100; the next run's driver then talks to the stale (untraced)
    server (`BucketAlreadyOwnedByYou`) and the trace does not contain the S3 traffic.
+
+## Round 4 — re-run with the serial readiness-order model (2027-01-02)
+
+`egress-a`, `--sched --seed 7 --fresh-cwd --repeat 2`:
+
+```sh
+MINIO_BIN=$HOME/wb-apps/bin/minio ./wb run --seed 7 --sched --fresh-cwd --repeat 2 \
+  --trace-dir ~/runs/minionew3 -- python3 /home/boxd/wb-apps/minio_driver.py 9100
+```
+
+Still **not deterministic, and not for an ordering reason**: the Go runtime under `--sched`
+spins — 50,069 events in ~4 minutes, `epoll_pwait timeout=0` returned 0 in a tight loop
+while the virtual clock ran ahead by ~65 hours (`clock_gettime ts=1700236356`). The
+readiness-order model does not touch this: `epoll_pwait(0)` is a non-blocking poll by
+design, and the spin is the Go runtime's own retry loop reacting to the virtual clock. The
+plain (non-`--sched`) lane was also re-run (`--seed 7 --fresh-cwd --repeat 2`) and did not
+finish rep1 inside 200 s (35k events, still in the startup interleave).
+
+Named gap: **Go runtime spin under the virtual clock** — the same class as the RabbitMQ
+live-lock below, not the readiness class. Status: **not MATCH (no pin)**.

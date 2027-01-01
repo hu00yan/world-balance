@@ -217,9 +217,10 @@ with `--repeat 2`):
 
 | run | result | hash |
 |---|---|---|
-| normal put/get/watch (all ops ok, exit 0) | **MATCH** across 3 reps and across a second invocation: events=3408 | `311b05ddd00f4f97` |
-| seed 8 normal | **MATCH**, events=3440 | `4c98f1da0dceec9d` |
-| WAL EIO fault (`disk.errno at=1104 count=1 errno=5 ops=3`) | **MATCH**, exit 3 (`READY status=-1`, fatal `file sync error` log) | `7dca02be13491c75` (events=9128) |
+| normal put/get/watch (all ops ok, exit 0) | **MATCH** across 3 reps and across a second invocation: events=3408 | `0c8c7e84c33c39e3` |
+| seed 8 normal | **MATCH**, events=3441 | `99d2024075567800` |
+| WAL EIO fault (`disk.errno at=1104 count=1 errno=5 ops=3`) | **MATCH**, exit 3 (`READY status=-1`, fatal `file sync error` log) | `cc95ed81f9c83e51` (events=9128) |
 
 `harness/tests/sanity.sh`: 25 passed, 0 failed. Pins hold for a fixed commit + toolchain;
-a tracer change re-mints them.
+a tracer change re-mints them (the 200 ms stalled-syscall fallback added for the RabbitMQ
+re-run moved the seed-7/8 and fault hashes, hence the values above).
