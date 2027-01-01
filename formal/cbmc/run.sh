@@ -38,4 +38,5 @@ run_proof() {
 run_proof "inv.cpp" inv_refinement.cpp 7
 run_proof "seed_core.h" seed_core_refinement.cpp 8 --unwind 120
 run_proof "vclock_core.h" timer_refinement.cpp 17 --unwind 20
+run_proof "timerq_core.h" timerq_refinement.cpp 21 --unwind 12
 run_proof "fault_core.h" fault_refinement.cpp 14 --unwind 20
