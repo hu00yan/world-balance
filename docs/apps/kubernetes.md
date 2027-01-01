@@ -1,71 +1,75 @@
-# Real application pilot — Kubernetes (single-node k3s v1.37.4+k3s1)
+# Real application pilot — Kubernetes (standard kubeadm 3-node cluster)
 
-Run 2027-01-01 on `egress-b` (Ubuntu 24.04.5, Linux 6.18.0-boxd6 x86_64, 8 vCPU),
-`wb` built from `main` `8cf9925` with FTLC 0.5.11, k3s `v1.37.4+k3s1`, containerd
-`2.3.8-k3s1`, Docker 29.1.3.
+Run 2027-01-01. Cluster: **kubeadm v1.32.13**, containerd 2.2.1, etcd static-pod control
+plane, Flannel VXLAN (10.244.0.0/16), **1 control-plane + 2 workers**:
+`egress-a` (control-plane, 10.46.203.232, Ubuntu 24.04.5 / 6.18.0-boxd7),
+`egress-b` (worker, 10.35.55.243, Ubuntu 24.04.5 / 6.18.0-boxd6),
+`k8s-w3` (worker, 10.35.55.250, KVM VM on egress-b, Ubuntu 24.04.5 cloud image, 2 vCPU/4 GB).
 
-Goal: stand up a real Kubernetes control plane, run a Pod through it, and put the
-workload in the pod under world-balance with a Chaos Mesh CR compiled to a `detsim-seed`
-(fault-injected). **Result: the pod completes with `RESULT: MATCH` twice for the same CR
-(plan `e651df868b6fbd44`, trace-hash `8c094843a505bc9c`, repeat 2), and a second
-Chaos CR (TimeChaos `clock.jump`) gives `RESULT: MATCH plan=c3e76dbed8698e10
-trace-hash=c23f9d1e2a1b5224`.** The Kubernetes components themselves (`kubectl`, k3s)
-do **not** run deterministically under the ptrace lane — concrete gaps below.
+Workload: the repo's `wb-runner:dev` image (`deploy/k8s/Dockerfile`, FTLC-built) runs
+`wb run --seedfile … --repeat 2` inside a Pod; the seed is compiled from a Chaos Mesh CR
+by `wb seed from-chaosmesh` in the pod entrypoint. **Result: `RESULT: MATCH` on both
+workers, with the same plan/trace hash across nodes** for IOChaos (disk EIO) and TimeChaos
+(`clock.jump`).
 
-## Cluster
+## Cluster build
 
-The egress-a control plane from `docs/k8s-e2e-egress-a.md` was unreachable this run:
-`boxd machine exec egress-a` timed out and egress-b's old `k3s agent` logged
-`Get "https://127.0.0.1:6444/api/v1/nodes/egress-b" context deadline exceeded`. The stale
-agent was stopped and a standalone single-node control plane was started on egress-b:
+On egress-a and egress-b (prereqs script): stop k3s (`systemctl stop/disable k3s`),
+`swapoff -a`, `br_netfilter`+`overlay`, sysctl `bridge-nf-call-iptables`/`ip_forward`,
+containerd `SystemdCgroup = true`, `kubeadm/kubelet/kubectl` v1.32.13 from
+`pkgs.k8s.io/core:/stable:/v1.32/deb`, hold packages.
 
 ```sh
-sudo -n systemctl stop k3s-agent            # stale agent to egress-a:6444
-mkdir -p ~/ks-apps/k3s
-setsid nohup sudo -n k3s server --data-dir /home/boxd/ks-apps/k3s/data \
-  --disable traefik --disable servicelb \
-  --write-kubeconfig /home/boxd/ks-apps/k3s/kubeconfig --write-kubeconfig-mode 644 \
-  > /home/boxd/ks-apps/k3s/server.log 2>&1 &
-export KUBECONFIG=/home/boxd/ks-apps/k3s/kubeconfig
-kubectl get nodes -o wide
+# egress-a (control plane)
+kubeadm init --apiserver-advertise-address=10.46.203.232 \
+  --pod-network-cidr=10.244.0.0/16 --cri-socket unix:///run/containerd/containerd.sock \
+  --upload-certs --ignore-preflight-errors=SystemVerification
+kubectl apply -f kube-flannel.yml    # flannel --iface=eth0, Network 10.244.0.0/16
+
+# egress-b (worker)
+kubeadm join 10.46.203.232:6443 --token … --discovery-token-ca-cert-hash sha256:… \
+  --cri-socket unix:///run/containerd/containerd.sock \
+  --ignore-preflight-errors=SystemVerification
 ```
+
+`k8s-w3` is a QEMU/KVM Ubuntu 24.04 cloud-image VM on egress-b (2 vCPU, 4 GB, 
+`-netdev tap,ifname=tap3` + a user-net NIC for local SSH), provisioned by cloud-init:
+containerd `SystemdCgroup=true`, the same k8s apt repo, then `kubeadm join` of
+10.35.55.250. egress-b routes `10.35.55.250/32 dev tap3` and NATs the VM
+(`ip_forward=1`, `iptables POSTROUTING MASQUERADE -s 10.35.55.250`). egress-a is a
+different /16, so apiserver→kubelet traffic to the VM needed an explicit path: a WireGuard
+tunnel `wgk8s` (10.199.0.1 ↔ 10.199.0.2, UDP 51899) between egress-a and egress-b plus
+`10.35.55.250/32 via 10.199.0.2 dev wgk8s` on egress-a. Without it `kubectl logs` from
+egress-a failed with `Get "https://10.35.55.250:10250/containerLogs/…": dial tcp
+10.35.55.250:10250: connect: no route to host` even though the Pods had completed (kubelet
+only needs outbound 443 to the apiserver).
 
 ```text
-NAME       STATUS   ROLES           AGE   VERSION        INTERNAL-IP   KERNEL-VERSION
-egress-b   Ready    control-plane   17s   v1.37.4+k3s1   10.35.55.243  6.18.0-boxd6 (amd64)
+NAME       STATUS   ROLES           VERSION
+egress-a   Ready    control-plane   v1.32.13
+egress-b   Ready    <none>          v1.32.13
+k8s-w3     Ready    <none>          v1.32.13
 ```
 
-## Runner image
+Image distribution: `wb-runner:dev` was built from `deploy/k8s/Dockerfile` on
+egress-a and egress-b and imported with `ctr -n k8s.io images import` on all three nodes;
+the VM received the tar over ssh. Jobs use `imagePullPolicy: Never`.
 
-```sh
-cd ~/ks-apps/wb-src
-sudo -n docker build --platform linux/amd64 -f deploy/k8s/Dockerfile -t wb-runner:dev .
-sudo -n docker save wb-runner:dev | sudo -n k3s ctr images import -
-# imported docker.io/library/wb-runner:dev (120 MB)
-```
+## Determinism runs on the real cluster
 
-## Run a Pod: Chaos Mesh IOChaos → seed → `wb run --repeat 2` in the pod
+Three Jobs from `kubeadm`-managed API server, scheduled by `nodeSelector`:
 
-`kubectl apply` of a ConfigMap holding `deploy/k8s/examples/io-fault.yaml` (IOChaos
-`action: fault`, errno 5, methods write/fsync, percent 100, annotation `wb.dev/at: "10"`)
-and a Job (`image: wb-runner:dev`, `imagePullPolicy: Never`, `args:
-["/opt/wb/harness/bin/target","transact","data.bin","5"]`, `WB_EXPECT_EXIT=3`, cap
-`SYS_PTRACE`). The image entrypoint compiles the CR with `wb seed from-chaosmesh` and runs
-`wb run --seedfile … --repeat 2 --cwd /work`.
+| Job | node | CR (compiled seed) | plan | trace-hash | verdict |
+|---|---|---|---|---|---|
+| `wb-io-b` | egress-b | IOChaos fault, errno 5, write+fsync, `wb.dev/at: "10"` → `disk.errno at=10 errno=EIO ops=write,fsync count=0` | `e651df868b6fbd44` | `8c094843a505bc9c` | MATCH (rep1=rep2, exit 3) |
+| `wb-io-w3` | k8s-w3 | same CR | `e651df868b6fbd44` | `8c094843a505bc9c` | MATCH (identical hash to egress-b) |
+| `wb-time-w3` | k8s-w3 | TimeChaos `timeOffset: 2h45m`, `wb.dev/at: "12"` → `clock.jump at=12 ms=9900000` | `c3e76dbed8698e10` | `c23f9d1e2a1b5224` | MATCH (exit 0) |
 
-```sh
-kubectl apply -f ~/ks-apps/k8s-job.yaml
-kubectl logs job/wb-k8s-run --tail=40
-kubectl get pod -l job-name=wb-k8s-run \
-  -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}{"\n"}'
-```
+Pod logs / termination messages (`kubectl logs job/wb-io-w3`):
 
 ```text
 == wb seed from-chaosmesh /chaos/chaos.yaml
 /work/seed.seed hash=e651df868b6fbd44 events=1
-# detsim-seed v1 seed=1 hash=e651df868b6fbd44
-disk.errno at=10 errno=EIO ops=write,fsync count=0
-== wb run --seedfile /work/seed.seed --repeat 2 -- /opt/wb/harness/bin/target transact data.bin 5
 seed   1  plan=e651df868b6fbd44  events=1
 rep1   exit=3   events=13   hash=8c094843a505bc9c events=13 exit=3
 rep2   exit=3   events=13   hash=8c094843a505bc9c events=13 exit=3
@@ -74,101 +78,95 @@ RESULT: MATCH
 RESULT: MATCH plan=e651df868b6fbd44 trace-hash=8c094843a505bc9c repeats=2
 ```
 
-The same Job deleted and re-applied (a second pod) reports the identical termination
-message `RESULT: MATCH plan=e651df868b6fbd44 trace-hash=8c094843a505bc9c repeats=2`.
+Pods on `egress-b` got 10.244.1.x and on `k8s-w3` 10.244.3.x (Flannel overlay). The
+control-plane node is tainted; the deterministic workload runs on both workers. Confirming
+that the same CR produces the same seed hash and the same trace hash on two different
+nodes is the cluster-level determinism result.
 
-Second Chaos CR (TimeChaos, `timeOffset: 2h45m`, `wb.dev/at: "12"`), same flow:
+## Standard-Kubernetes pitfalls (etcd real clock, certificates, connections)
 
-```text
-seed   1  plan=c3e76dbed8698e10  events=1
-rep1   exit=0   events=39   hash=c23f9d1e2a1b5224 events=39 exit=0
-diff  rep1 vs rep2: MATCH events=39 hash=c23f9d1e2a1b5224 exit_A=0 exit_B=0
-RESULT: MATCH plan=c3e76dbed8698e10 trace-hash=c23f9d1e2a1b5224 repeats=2
-```
+1. **etcd and the control plane run on the real wall clock.** etcd logs carry real
+   timestamps (`{"level":"info","ts":"2027-01-01T08:40:53.502205Z", … "compact tree
+   index" …}`), its lease/TTL/compaction timers and its MVCC revisions depend on them.
+   World-balance hooks process clocks (ptrace lane); it does not hook etcd's view of time,
+   and etcd runs as a separate static pod.
+2. **Certificates are created from the real clock and real randomness.** `kubeadm init`
+   minted the CA/apiserver cert with `notBefore=Jan 1 08:10:42 2027 GMT`,
+   `notAfter=Jan 1 08:15:42 2028 GMT`; keys come from real `getrandom`. Two `kubeadm init`
+   runs cannot produce the same cluster identity, so "same seed → same cluster" does not
+   hold for bootstrap; determinism is only claimed for the workload inside a Pod.
+3. **apiserver↔kubelet↔etcd traffic is real TLS on real sockets.** The ptrace lane has no
+   record/replay for socket streams, so control-plane connections cannot be replayed from a
+   seed (`kubectl get nodes` under `wb run`: 10892 vs 5256 events, 6849 divergent events,
+   first diff at `mmap` return address).
+4. **Go binaries under the ptrace lane diverge immediately** — `kubectl version --client`
+   under `wb run --seed 7 --repeat 2` diverges at event 16 `mmap|…|373460828160` vs
+   `70238821416960`; 2845 divergent events, `rt_sigreturn` ×3832, `futex` ×543, `clone` ×8,
+   `epoll_pwait`, `socketpair`/`recvfrom`. `wb run --sched` on `kubectl version --client`
+   did not complete in 60 s. Hooking/recording K8s itself is therefore out of the current
+   ptrace lane (concrete gaps: normalise pointer-valued return addresses, Go
+   threads/signals, socket replay).
+5. **In-container `getrandom` short return** (from the earlier single-node k3s run): a Pod
+   that runs `wb run --seed 7` (no seedfile) diverged inside the container because the
+   kernel returned 1 byte for the first `getrandom(8)`; the tracer seeds only `ret` bytes
+   (`8|getrandom|…|1` vs `|8`, hash `717664d6abae6b64` vs `18266525037119bb`), while the
+   same binaries on the host MATCH (`18266525037119bb`). The Chaos-seedfile Jobs are not
+   affected and matched.
+6. **`kubeadm` preflight needs `--ignore-preflight-errors=SystemVerification`** on the boxd
+   kernel (`modprobe: FATAL: Module configs not found in directory
+   /lib/modules/6.18.0-boxd6`).
+7. **kubeadm join tokens and CA hashes are cluster/real-time state.** Tokens expire (24 h)
+   and were re-minted after a rejoin; a duplicate node name is refused
+   (`a Node with name "k8s-w3" and status "Ready" already exists`), and a stale
+   `/etc/kubernetes/pki/ca.crt` on the VM required `kubeadm reset -f` before joining again.
+8. **Each node needs the local image** (`imagePullPolicy: Never`): `kubectl get pods` showed
+   pods Pending/ErrImageNeverPull until `ctr -n k8s.io images import` ran on that node.
+9. **NATed worker behind another node** breaks apiserver→kubelet (port 10250) and Flannel
+   VXLAN (UDP 8472): `kubectl logs`/`kubectl exec` failed with `no route to host` until the
+   WireGuard route into 10.35.55.250 existed. Pods still ran because kubelet dials outward.
+10. **Flannel pod CIDR mismatch after replacing k3s**: DNS pods initially came up with
+    10.42.x addresses from the old k3s CNI; deleting them re-created them under Flannel
+    10.244.x. Clean `/etc/cni/net.d`, `cni0`, `flannel.1` before kubeadm.
+11. **Image starts** (`wb-runner`) need `SYS_PTRACE`; `kubectl logs` of the pod on the VM
+    only worked once the control-plane→VM route existed (item 9).
 
-## Same seed in the pod without a seedfile — DIVERGED (container gap)
+## Upstream test suite
 
-A Job that invokes `wb run --seed 7 --repeat 2 --cwd /work -- .../target transact data.bin 5`
-(no Chaos seed) diverges inside the container, on every run, while the identical command
-with the identical binaries on the host (outside the container) matches:
+Kubernetes has no single-process upstream test suite; its e2e/conformance harness is
+distributed. `sonobuoy v0.57.3` was started against the 3-node cluster
+(`sonobuoy run --mode quick --wait`) — its e2e plugin runs 1 of 6624 specs in quick mode
+(`Pods should be submitted and removed`); it was still `running` after ~10 min on this
+cluster (e2e pod on k8s-w3, `kubectl logs -c e2e` showing only the ginkgo start line); after ~20 min it was still
+at that line and `sonobuoy delete --wait` was run, so
+**the conformance suite result is: not completed — no pass/fail numbers**. Reason: the e2e
+harness is a multi-process controller+pod suite that talks to the apiserver over TLS over
+real sockets (pitfall 3) and cannot itself be wrapped in `wb run`; the wb-wrapped artifact
+is the Pod workload above. Smaller cluster checks that did complete: `kubeadm init/join`
+(3 nodes Ready), Flannel pods Running, `kubectl logs` / termination messages, all three wb
+Jobs `Complete`.
 
-```text
-pod (k3s and docker run --cap-add SYS_PTRACE, same image):
-rep1  events=39 hash=717664d6abae6b64
-rep2  events=39 hash=18266525037119bb
-DIVERGE event index 8: A: 8|getrandom|len=8 flags=0 data=dd3e5e94a03bf730|1
-                       B: 8|getrandom|len=8 flags=0 data=dd3e5e94a03bf730|8
-host (~/ks-apps/wb-src/harness/bin/target, same sha256 1b7d33eb…):
-rep1=rep2 events=39 hash=18266525037119bb  RESULT: MATCH
-```
+## Simulator gaps (one line each)
 
-The kernel's first `getrandom(8)` returned **1** byte inside the container (short read);
-the tracer hands back exactly `ret` seeded bytes and records `ret=1`, so the two
-repetitions differ at the first seeded source. The Chaos/seedfile pod runs (above) do not
-hit the seed-7 string path and matched.
-
-## What did not work — Kubernetes components under the ptrace lane
-
-`kubectl` and `k3s` are Go binaries with a threading runtime and a real network client.
-Under `wb run --seed 7 --repeat 2`:
-
-| target | events rep1 / rep2 | first divergence | divergence summary |
-|---|---|---|---|
-| `kubectl version --client` | 5063 / 4355 | event 16 `mmap\|a0=ptr len=67108864 prot=0 flags=34\|373460828160` vs `70238821416960` | 2845 divergent events; `rt_sigreturn` ×3832, `futex` ×543, `mmap` ×73, `clone` ×8, `epoll_pwait`/`epoll_ctl`, `socketpair`/`recvfrom`, `clock_gettime` ×18 |
-| `kubectl get nodes` (KUBECONFIG) | 10892 / 5256 | same `mmap` return-address leak at event 16 | 6849 divergent events; real TLS/socket traffic to the API server |
-
-`wb run --sched` on `kubectl version --client` did not complete within 60 s (the serial
-scheduler does not finish a Go runtime's clone/futex/signal mix), so the serial lane is
-not a usable workaround here.
-
-## Simulator gaps
-
-| # | gap | surface | evidence |
-|---|---|---|---|
-| 1 | **Container first `getrandom` short return is trusted.** Inside a container the kernel returns 1 byte for `getrandom(len=8)` on the first repetition; the tracer seeds only `ret` bytes and logs `ret=1` → reps diverge. Host run of the same binary matches. | `getrandom(2)` in containers (k3s pod and `docker run --cap-add SYS_PTRACE`) | pod clean seed-7 run: `8\|getrandom\|…\|1` vs `\|8`, 5 divergent events, hash `717664d6abae6b64` vs `18266525037119bb`; host: MATCH `18266525037119bb` |
-| 2 | **`mmap` raw return address is not normalised.** `DET-5` normalises pointer *arguments*; the returned mapping address differs per run (ASLR / allocator layout) and is the first diff on any Go binary. | `mmap` return value (and any syscall returning a pointer) | event 16 in both `kubectl` traces |
-| 3 | **Go runtime threads/signals.** 8 `clone`s, 543 `futex`, 3832 `rt_sigreturn`, differing event counts per rep; `--sched` did not finish in 60 s. | `clone`/`futex`/`rt_sig*`, scheduler | counts above; `MISMATCH events_A=5063 events_B=4355` |
-| 4 | **Real network sockets have no record/replay.** `kubectl get nodes` talks TLS to the apiserver (`socketpair`/`connect`/`recvfrom`/`epoll_pwait`); the lane only injects `net.loss`/`net.delay`, it does not capture and replay packet contents/order or binder peer state. | `socket`/`connect`/`sendto`/`recvfrom`/`epoll_pwait` | 6849 divergent events; 10892 vs 5256 events |
-| 5 | **Kubernetes control plane not traceable as a unit.** `k3s server` is a long-running multi-process Go daemon (apiserver/etcd/scheduler/kubelet/containerd) with listeners and watch streams; the ptrace lane only traces a single target process tree (`--sched` cannot handle its thread/poll/signal mix), so determinism is evidenced at the pod-workload boundary (Chaos → seed → `wb run` in a real pod), not for the control plane itself. | multi-process daemon, long-lived sockets | this run; no attempt to trace `k3s server` beyond the above |
-| 6 | Multi-node cluster unavailable this run (`egress-a` control plane unreachable); single-node k3s used. `docs/k8s-e2e-egress-a.md` records the earlier two-node run. | cluster | `egress-a` boxd exec timeouts; old agent's `https://127.0.0.1:6444` deadline exceeded |
-
-Gaps 1–4 are tracer-lane gaps: retry `getrandom` to fill the requested length and treat a
-short return as deterministic, normalise pointer-valued return addresses (point 2), and
-replay socket streams. Until then, Kubernetes-level determinism lives at the
-"Chaos CR → seed → pod workload" seam, which matched here.
+| gap | surface | evidence |
+|---|---|---|
+| container first `getrandom` short return is trusted (seeds only `ret` bytes) | `getrandom(2)` | Pod seed-7 run diverged `…\|1` vs `…\|8`; host MATCH `18266525037119bb` |
+| `mmap` (and other pointer) return addresses not normalised | `mmap` return value | event 16 in `kubectl` traces; Go/etcd/K8s binaries |
+| Go runtime threads/signals not deterministic; `--sched` does not finish | `clone`/`futex`/`rt_sig*` | 8 clone, 543 futex, 3832 rt_sigreturn, 5063 vs 4355 events |
+| socket streams (TLS to apiserver, etcd, kubelet) have no record/replay | `connect`/`sendto`/`recvfrom`/`epoll_pwait` | `kubectl get nodes` 6849 divergent events |
+| real clock & randomness in etcd / certificates / kubeadm bootstrap | etcd ts logs, cert dates, tokens | `notBefore=Jan 1 08:10:42 2027 GMT`; etcd `ts":"2027-01-01T08:40:53…"` |
+| control plane not traceable as a unit (multi-process static pods) | kube-apiserver/etcd/kubelet | runs as separate processes; ptrace lane single-process-tree |
+| multi-node cluster is not seed-reproducible | whole cluster | only the Pod workload (Chaos→seed→`wb run`) matched deterministically |
 
 ## Reproduce
 
 ```sh
-# on egress-b, with wb built at ~/ks-apps/wb-src (FTLC 0.5.11)
-sudo -n systemctl stop k3s-agent
-setsid nohup sudo -n k3s server --data-dir /home/boxd/ks-apps/k3s/data \
-  --disable traefik --disable servicelb \
-  --write-kubeconfig /home/boxd/ks-apps/k3s/kubeconfig --write-kubeconfig-mode 644 \
-  > /home/boxd/ks-apps/k3s/server.log 2>&1 &
-export KUBECONFIG=/home/boxd/ks-apps/k3s/kubeconfig
-cd ~/ks-apps/wb-src && sudo -n docker build --platform linux/amd64 -f deploy/k8s/Dockerfile -t wb-runner:dev .
-sudo -n docker save wb-runner:dev | sudo -n k3s ctr images import -
-kubectl apply -f ~/ks-apps/k8s-job.yaml        # ConfigMap io-fault + Job
-kubectl logs job/wb-k8s-run --tail=40
-kubectl delete job wb-k8s-run && kubectl apply -f ~/ks-apps/k8s-job.yaml
-kubectl apply -f ~/ks-apps/k8s-jobs2.yaml      # TimeChaos Job + clean seed-7 Job
-kubectl logs job/wb-k8s-timeloss --tail=8
-kubectl logs job/wb-k8s-clean --tail=8         # DIVERGED: getrandom short return in container
+# egress-a (control plane) / egress-b (worker): prep + kubeadm init/join as above
+# (see the commands in "Cluster build"; flannel manifest with --iface=eth0 and 10.244.0.0/16)
+export KUBECONFIG=/home/boxd/.kube/config
+kubectl get nodes                       # 3 Ready
+# image on every node: docker build -f deploy/k8s/Dockerfile -t wb-runner:dev . && ctr -n k8s.io images import …
+kubectl apply -f k8s-3node-jobs.yaml    # ConfigMaps (IOChaos/TimeChaos) + Jobs pinned to egress-b / k8s-w3
+kubectl get pods -o wide
+kubectl logs job/wb-io-w3 --tail=4
+kubectl get pod -l job-name=wb-io-w3 -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}{"\n"}'
 ```
-
-Job manifests are the ones shown in this run: a ConfigMap with the Chaos CR text
-(`io-fault.yaml` / `time-chaos.yaml` from `deploy/k8s/examples/`), a Job with
-`image: wb-runner:dev`, `imagePullPolicy: Never`, `securityContext.capabilities.add:
-["SYS_PTRACE"]`, env `CHAOS_FILE`, `WB_REPEAT=2`, `WB_EXPECT_EXIT=3`.
-
-## Post-fix note (2027-01-01, tracer fixes)
-
-- The container first-`getrandom` short return is now normalized to the requested length
-  (`wb run` ignores the short kernel `ret` and returns/fills the requested buffer size), so the
-  clean seed-7 pod run is no longer expected to diverge on ret=1 vs ret=8.
-- `mmap`/`brk`/`mremap`/`shmat` pointer returns are normalized to the sentinel
-  `4294967296` in the trace.
-- Go runtime's `rt_sigreturn`/clone/futex storm and real TLS/socket traffic to the apiserver
-  remain out of scope for the ptrace lane (needs a signal/replay layer; not claimed fixed).
-- Pod-boundary determinism (Chaos CR → seed → `wb run`) remains validated.

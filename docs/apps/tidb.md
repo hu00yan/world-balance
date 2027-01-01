@@ -1,0 +1,192 @@
+# Real application pilot — TiDB v8.5.8 (distributed SQL)
+
+Run 2027-01-01 on `egress-b` (x86_64, 8 vCPU, 31 GB, KVM). Installed with the
+standard TiUP distribution (`tiup` 1.17.2 + `tiup playground` components,
+v8.5.8):
+
+```sh
+curl -sSf https://tiup-mirrors.pingcap.com/install.sh | sh -s   # TIUP_HOME=~/wbapps-p1/tiup
+tiup playground v8.5.8 --db 1 --pd 1 --kv 1 --without-monitor --host 127.0.0.1
+# pd-server 138 MB, tikv-server 518 MB, tidb-server 294 MB (v8.5.8 linux/amd64)
+```
+
+Standard 3-node cluster (PD + TiKV + TiDB) with the real MySQL protocol on
+`127.0.0.1:4000`.
+
+**Result: the native cluster serves the workload deterministically (same seed
+twice, identical hash); the multi-node lockstep path (`cluster/` guest
+coordinator style, 4 QEMU guests on one shared virtual clock) boots and forms
+the cluster with tight gating (max skew 28 ms over 40 s virtual), but the SQL
+client guest could not reach the TiDB port inside the guest network, so no SQL
+result was produced there. The upstream Go test suite (`pkg/parser`, 125 tests)
+passes under `wb run` in both repetitions but the trace diverges (Go runtime
+threads + pointer-argument digests).**
+
+## Native 3-node cluster + SQL workload
+
+Workload `docs/apps/scripts/tidb-wbsql.go` (go-sql-driver/mysql): drop/create
+database, `CREATE TABLE t(id INT PRIMARY KEY, k VARCHAR(32), v BIGINT)`, 64
+rows from `splitmix64(seed+i)`, a transaction updating 16 rows, delete
+`id >= 56`, ordered scan FNV-1a, `SUM(v)` as string, `COUNT`.
+
+```sh
+./wbsql "root@tcp(127.0.0.1:4000)/?timeout=10s&readTimeout=20s&writeTimeout=20s" 7
+./wbsql "root@tcp(127.0.0.1:4000)/?timeout=10s&readTimeout=20s&writeTimeout=20s" 7
+./wbsql "root@tcp(127.0.0.1:4000)/?timeout=10s&readTimeout=20s&writeTimeout=20s" 8
+```
+
+```text
+SQL rows=56 sum=142407259995908931920 k0=38 hash=f374306a7193429b
+SQL rows=56 sum=142407259995908931920 k0=38 hash=f374306a7193429b
+SQL rows=56 sum=143139670996048256360 k0=38 hash=d53af8a83f015af6
+```
+
+Same seed → identical hash; seed 8 differs.
+
+## Multi-node lockstep path (`cluster/` guest coordinator, 4 QEMU guests)
+
+Built like the Raft demo (`cluster/raft/raft_clock_coord3.py`), extended to the
+real TiDB components:
+
+- `docs/apps/scripts/tidb-guestinit.go` — static Go `/init`: mounts
+  proc/sys/devtmpfs + tmpfs on `/data`, loads the Alpine 6.6.134 virtio-net
+  modules, sets `eth0` (10.0.0.1..4) + brings `lo` up, starts one **unmodified**
+  component (`pd-server`, `tikv-server`, `tidb-server`; `wbsql` on the client
+  guest), and runs the `/dev/ttyS1` governor JSON protocol
+  (`hello` / `sync` / `runto <ns>` / `done`) in a goroutine.
+- `docs/apps/scripts/tidb-clock-coord.py` — launches 4 QEMU guests
+  (pd 1 GB, tikv 4 GB, tidb 3 GB, client 512 MB), L2 socket-netdev relay,
+  advances a shared deadline `D` in 100 ms slices: `cont` every guest, send
+  `runto base+D`, QMP-`stop` it when the governor reports `done`.
+- per-role initrds: Alpine `vmlinuz-virt` 6.6.134 + modules + host glibc libs +
+  the component binary (`docs/apps/scripts/tidb-build-initrd.sh`).
+- QEMU: `-machine pc -accel tcg,thread=single -smp 1 -icount shift=0,sleep=on,align=off
+  -cpu Haswell-noTSX,-rdrand,-rdseed -rtc base=2000-01-01T00:00:00
+  -append "console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog role=… id=… ip=…"`.
+
+```sh
+cd ~/wbapps-p1/tidb-lockstep
+python3 tidb_clock_coord.py --out out/run_e --max-virtual-ms 40000 --slice-ms 100 --max-wall-s 600
+```
+
+Measured (run e, 2026-01-01):
+
+```text
+PROGRESS D=2000 wall_s=19.3 ats={0: 2000002500, 3: 2000002892, 2: 2000003592, 1: 2000003082}
+...
+PROGRESS D=40000 wall_s=384.9 ats={1: 40000003530, 3: 40000003511, 0: 40000003096, 2: 40000004612}
+GATED wall_s=384.9 virtual_ms=40000 max_skew_ms=28.41
+GATED_RESULT FAIL no SQL result
+```
+
+What did happen inside the gated guests:
+
+- PD: elected, etcd member list, `cluster is not bootstrapped` → serves :2379.
+- TiKV: connected to PD, created `/data/tikv` engines, `disk usage
+  Normal->AlmostFull` warning (tmpfs 6 GB) and kept running.
+- TiDB: `loaded config {"host":"0.0.0.0","advertise-address":"10.0.0.3","port":4000,…}`,
+  registered a TiKV store, ran DDL (`CREATE DATABASE IF NOT EXISTS mysql`,
+  `CREATE TABLE mysql.user …`, region splits) — all with virtual-clock log
+  timestamps (`2000/01/01 00:01:xx`).
+- Client: `wbsql` retried `10.0.0.3:4000` for the whole 40 s virtual budget.
+  PD's etcd health proxy also logged `dial tcp 10.0.0.3:4000 i/o timeout`
+  (20 times).  PD↔TiKV and TiDB→PD/TiKV traffic worked; traffic **to** the
+  TiDB guest did not.
+- A dial diagnostic in the client guest (probe 7, no client traffic) shows the
+  4th guest cannot reach any of the 3 cluster guests:
+
+```text
+DIAG dial 10.0.0.1:2379 ERR dial tcp 10.0.0.1:2379: i/o timeout
+DIAG dial 10.0.0.2:20160 ERR dial tcp 10.0.0.2:20160: i/o timeout
+DIAG dial 10.0.0.3:4000 ERR dial tcp 10.0.0.3:4000: connect: connection refused
+DIAG dial 10.0.0.2:2379 ERR dial tcp 10.0.0.2:2379: connect: no route to host
+icmp: detected local route for 10.0.0.4 during ICMP sending, src 10.0.0.1
+```
+
+  The relay is a plain L2 hub (`cluster/raft`'s Go relay, 4 netdev sockets);
+  the 3 cluster guests talk to each other, the 4th does not (stray ICMP from
+  other guests' source addresses). Root cause not found in this run.
+
+So the lockstep cluster comes up and is tightly gated, but the SQL workload
+never ran under it.
+
+### Gate / platform findings from the lockstep attempt
+
+1. **`-icount sleep=off` (the Raft demo's setting) is unusable for a busy
+   component.** Guests whose process is momentarily idle get their virtual clock
+   warped forward: at D = 50 ms, `at` was 3145 ms (tikv), 3608 ms (tidb),
+   27 708 ms (client) instead of 50 ms. With `sleep=on` the same run gives
+   100/100/100/103 ms (max skew 3 ms), and 40 s virtual in 400 slices keeps
+   max skew 28 ms.
+2. **`-cpu qemu64,-rdrand,-rdseed` (the Raft demo's CPU) kills TiKV**:
+   `tikv-server` dies with `signal: illegal instruction` (needs SSE4.2 /
+   POPCNT). `Haswell-noTSX,-rdrand,-rdseed` runs it; the CPU model must be
+   pinned for determinism.
+3. **Guest network:** `lo` must be brought up in the guest init (the Raft guest
+   never needed it); without it the PD → TiDB / client → TiDB dials time out
+   and nothing listens on the loopback side. Even with `lo` up the cross-guest
+   TiDB listener was unreachable — the remaining gap in this run.
+4. **Guest time is not a trace hash.** The lockstep lane reports only what the
+   guests print; there is no per-guest hash of the internal state of
+   PD/TiKV/TiDB (the Raft demo computes its own FSM hash in the workload).
+   Seed sensitivity would have to be checked through the SQL results.
+
+## Upstream test suite under world-balance
+
+TiDB's `pkg/parser` is its own Go module (`go 1.25.12`, 125 top-level tests).
+
+```sh
+cd ~/wbapps-p1/tidb-src/pkg/parser
+go test -v ./...                      # native
+go test -c -o ~/wbapps-p1/parser.test .
+```
+
+Native: `ok github.com/pingcap/tidb/pkg/parser 0.293s` — **125 PASS, 0 FAIL**.
+
+Under the ptrace lane (test binary run from the package dir so `testdata` is
+found):
+
+```sh
+cd ~/wbapps-p1
+~/wbapps/wb-src/wb run --seed 7 --repeat 2 \
+  --cwd ~/wbapps-p1/tidb-src/pkg/parser --trace-dir ~/wbapps-p1/ptrace3 -- \
+  ~/wbapps-p1/parser.test -test.v
+```
+
+```text
+rep1 PASS=125 FAIL=0   exit=0   events=3090 hash=f97e275316bdf32f
+rep2 PASS=125 FAIL=0   exit=0   events=3194 hash=3d0382a0dbff708c
+DIVERGE event index 39 (A seq 39, B seq 39)
+  A: 39|sched_getaffinity|a0=9c34b a1=20 a2=16dba30 a3=1|8
+  B: 39|sched_getaffinity|a0=9c357 a1=20 a2=16dba30 a3=1|8
+MISMATCH divergent_events=2975 events_A=3090 events_B=3194
+RESULT: DIVERGED
+```
+
+With `--sched` the same command produced a 250,159-event `rep1.trace` in 100 s
+and had not finished (killed at the timeout): the cooperative scheduler is
+correct but very slow on the Go test workload.
+
+### Gaps (upstream test suite)
+
+1. **Go runtime thread interleaving without `--sched`**: the test binary runs its
+   M threads untraced; the number of events differs (3090 vs 3194) and the
+   `runtime.sched_getaffinity`/poller traffic reorders — 2975 differing events.
+2. **Raw register arguments are digested for generic syscalls.** Event 39 is
+   `sched_getaffinity(pid, cpusetsize, mask=NULL)`; the tracer digests the whole
+   register file, so the Go heap-allocated mask pointer (`a0=0x9c34b` vs
+   `0x9c357`) is part of the digest although the syscall never dereferences it.
+   This is the very first divergence and would also hit any ASLR-off Go binary
+   whose arena base differs by allocation order.
+3. **`--sched` throughput**: 250k events in 100 s (≈2.5k events/s) on the Go
+   test binary because every non-futex blocking syscall is a 50 ms watchdog
+   park; full test suites are out of reach.
+4. **Full `go test ./pkg/...`** was not run: the parent module pulls in the whole
+   TiDB dependency graph and the first `go test ./pkg/util/...` attempt did not
+   finish within a 240 s budget (compile + module downloads on the loaded box).
+   Only the self-contained `pkg/parser` module was exercised.
+
+## Files
+
+- `docs/apps/scripts/tidb-wbsql.go`, `tidb-guestinit.go`,
+  `tidb-clock-coord.py`, `tidb-build-initrd.sh`

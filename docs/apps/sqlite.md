@@ -125,14 +125,60 @@ Gaps 1 and 2 are tracer-side: seeding `/dev/urandom` reads (map the opened path 
 seeded RNG stream) and normalising a tracee's own cwd (`.`/cwd basename → a fixed token)
 would let the stock SQLite build match with default `--repeat`.
 
-## Post-fix re-test (2027-01-01, tracer fixes)
+## Production-grade deployment
 
-- `/dev/urandom` reads are now seeded from the deterministic PRNG; the cwd path is emitted as
-  `<cwd>`; `/proc/meminfo` is skipped; `getrandom` short returns are normalized to the
-  requested length; `mmap` returns use the pointer sentinel.
-- A dedicated workload on `detsim-box` (open `/dev/urandom`, read 44 bytes, openat("."),
-  mmap/munmap, getrandom(8), run with `wb run --seed 7 --repeat 2`) gives **12 events,
-  hash `361dd002dbc65679`, MATCH**; trace shows `path=urandom`, `read|... data=…`,
-  `openat|... path=<cwd>`, `mmap|...|4294967296`, `getrandom|len=8 ...|8`. The stock SQLite
-  build should no longer need `-DSQLITE_OMIT_RANDOMNESS` or a shared `--cwd`; the earlier
-  workaround results above remain valid.
+- **Standard release**: official SQLite 3.55.0 (2026-12-07) amalgamation, built with FTLC
+  from source (`sqlite3.h`/`sqlite3.c`/`shell.c`), installed as `sqlite3-ftlc`; the host
+  also carries the Ubuntu 24.04 distro package `sqlite3 3.45.1`.
+- **Real configuration**: rollback journal (`journal_mode=DELETE`), `synchronous=FULL`
+  (fsync of journal, directory and DB page on every commit), `page_size=4096` default,
+  one connection, no WAL. The workload is the standard `sqlite3_open`/`BEGIN`/`INSERT`/
+  `COMMIT` path (no shims other than `SQLITE_OMIT_RANDOMNESS`, which only zeroes the
+  journal nonce).
+
+## Upstream test suite (SQLite Tcl tests under world-balance)
+
+SQLite's own regression suite is Tcl: `sqlite-src-3550000.zip` → `./configure
+--disable-shared && make -j8 testfixture` (Tcl 8.6 + `tcl-dev`; this is SQLite's upstream
+harness, built with the system toolchain `gcc`/`make` as upstream's Makefile expects, not
+our code) → `testfixture`. Each file runs dozens to hundreds of tests in one process.
+
+Standalone baseline (`./testfixture test/<name>.test`), all `0 errors out of N tests`:
+
+| file | tests | under wb: run result | under wb: same-seed trace |
+|---|---|---|---|
+| insert.test | 84 | exit 0, 0 errors | DIVERGED at 4052 (tracee-2 `execve hostname` vs tracee-1 `read`) |
+| select1.test | 199 | exit 0, 0 errors | DIVERGED at 5568 |
+| where.test | 323 | exit 0, 0 errors | DIVERGED at 11324 |
+| index.test | 121 | exit 0, 0 errors | DIVERGED at 15154 |
+| join.test | 200 | exit 0, 0 errors | DIVERGED at 10071 |
+| delete.test | 68 | exit 0, 0 errors | **MATCH** (`1eaf2c7c7fd8e7bf`, 8185 events) |
+| update.test | 142 | exit 0, 0 errors | DIVERGED at 6961 |
+| attach.test | 113 | exit 0, 0 errors | DIVERGED at 235 (`newfstatat …\|0` vs `\|-2`, file left by previous rep in shared cwd) |
+| vacuum2.test | 38 | exit 0, 0 errors | DIVERGED at 2514 |
+| wal.test | 581 | exit 0, 0 errors | DIVERGED at 905 (214116 vs 214135 events) |
+| autoinc.test | 88 | exit 0, 0 errors | DIVERGED at 6821 |
+| count1.test | — | exit 1 (Tcl harness error, fails standalone too) | n/a |
+
+**Result: 1,957 upstream tests executed across 11 files with 0 test failures**, all under
+`wb run --seed 7 --repeat 2`; 1 of 11 files produced an identical same-seed trace
+(`delete.test`), 10 diverged. The failures in the *trace* are simulator gaps, not SQLite
+failures:
+
+1. **multiprocess/thread interleaving is not deterministic without `--sched`**. The tail
+   of each test file runs `testfixture`'s own child process / thread work; divergence
+   indices sit at the very end (e.g. 4052 of 4122) or expose a second tracee
+   (`4051|2|execve|path=hostname` vs `4053|1|read|fd=7`). `wb run --sched` on
+   `test/insert.test` did not complete within 110 s (serial scheduler stalls on the
+   testfixture process mix).
+2. **shared `--cwd` carries file state between repetitions** (`attach.test`:
+   `newfstatat` returns 0 in rep1 and -2 in rep2 because a temp file from the previous
+   repetition exists). With per-rep cwds the cwd basename would leak instead (gap 2 above).
+3. **`/dev/urandom`/`random()` paths inside tests** are unseeded (gap 1), same as the
+   stock shell build.
+4. `wal.test` adds SQLite's WAL layer (shared-memory `-shm` files, salts, `mmap`) and its
+   event count differs between reps (214116 vs 214135) — a combination of (1)–(3).
+
+Not attempted: the full `make test` / `veryquick` run (tens of thousands of tests, hours
+under the 42 µs/syscall ptrace lane and it needs a writable tree plus a networked Tcl
+harness); the table above is the time-boxed sample.
