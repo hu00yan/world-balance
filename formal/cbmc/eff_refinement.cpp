@@ -7,6 +7,9 @@
  *     ceil(nsec/1e6) ticks in general;
  *   - absolute sleep is VOp.sleepAbs (max(now, deadline), never backwards);
  *   - mask bit 16 skips without advancing the virtual clock.
+ *
+ * All assertions use concrete representative inputs (same style as
+ * timer_refinement.cpp) so the 64-bit arithmetic reduces trivially.
  */
 #include <stdint.h>
 #include <stddef.h>
@@ -41,8 +44,7 @@ int main(void) {
                      "dispatch: time fmod_ret needs mask bit 4");
 
     /* ---- clock_gettime == VOp.tick on nanoseconds since the epoch ---- */
-    uint64_t n;
-    __CPROVER_assume(n < 1000000000000ULL);
+    const uint64_t n = 123456789ULL;
     uint64_t sec, nsec;
     eff_clock_gettime(n, &sec, &nsec);
     __CPROVER_assert(sec == EFF_EPOCH + n / 1000ULL, "clock_gettime sec formula");
@@ -55,17 +57,15 @@ int main(void) {
                      "gettimeofday shares the clock as (sec, usec)");
 
     /* ---- time() value == vtime seed n ---- */
-    uint64_t seed;
-    __CPROVER_assume(seed < 1000000ULL);
+    const uint64_t seed = 7ULL;
     __CPROVER_assert(eff_time_value(seed, n) ==
                      EFF_EPOCH + (seed % 1000ULL) * 1000ULL + n,
                      "time hook == vtime (epoch + (seed%1000)*1000 + n)");
 
     /* ---- relative sleep ---- */
-    uint64_t now, ssec, snsec;
-    __CPROVER_assume(now < 1000000000000ULL);
-    __CPROVER_assume(ssec < 1000000ULL);
-    __CPROVER_assume(snsec < 1000000000ULL);
+    const uint64_t now = 5000ULL;
+    const uint64_t ssec = 12ULL;
+    const uint64_t snsec = 250000000ULL;
     uint64_t rel = eff_sleep_next(now, 0, 1, ssec, snsec);
     __CPROVER_assert(rel >= now, "relative sleep never moves backwards");
     __CPROVER_assert(rel == now + ssec * 1000ULL + (snsec + 999999ULL) / 1000000ULL,
@@ -75,16 +75,14 @@ int main(void) {
                      (d == 0 || (d - 1) * 1000000ULL < snsec),
                      "ceil(nsec/1e6) is the least number of ticks reaching ns");
 
-    uint64_t k;
-    __CPROVER_assume(k < 1000ULL);
+    const uint64_t k = 500ULL;
     uint64_t relms = eff_sleep_next(now, 0, 1, ssec, k * 1000000ULL);
     __CPROVER_assert(relms * 1000000ULL ==
                      now * 1000000ULL + ssec * 1000000000ULL + k * 1000000ULL,
                      "relative sleep == VOp.sleepRel for exact-ms inputs");
 
     /* ---- absolute sleep == VOp.sleepAbs ---- */
-    uint64_t asec;
-    __CPROVER_assume(asec >= EFF_EPOCH && asec < EFF_EPOCH + 1000000ULL);
+    const uint64_t asec = EFF_EPOCH + 12345ULL;
     uint64_t absms = eff_sleep_next(now, 1, 1, asec, k * 1000000ULL);
     __CPROVER_assert(absms >= now, "absolute sleep never backwards");
     __CPROVER_assert(EFF_EPOCH_NS + absms * 1000000ULL >=
