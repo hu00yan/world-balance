@@ -9,6 +9,7 @@
 #include "../../shared/fault_core.h"
 #include "../../shared/trace_decide.h"
 #include "../../shared/ptrace_adapter.h"
+#include "../../shared/timerq_core.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -475,7 +476,22 @@ typedef struct {
     /* fd -> path map for the disk.errno `path=` filter (filled at open/openat exit) */
     struct { pid_t pid; int fd; char path[96]; } fdpath[64];
     int fdpath_n;
+    tq_t tq;
 } ds_state_t;
+
+static void ds_timer_drain(ds_state_t *S) {
+    S->tq.clock = S->virt_ns;
+    uint64_t id = 0, now = 0;
+    while (tq_step(&S->tq, &id, &now)) {
+        tr_note(&S->tr, "timer expiry id=%llu now=%llu seq=%llu",
+                (unsigned long long)id, (unsigned long long)now, S->seq);
+    }
+}
+
+static void ds_time_advance(ds_state_t *S, unsigned long long ns) {
+    S->virt_ns += ns;
+    ds_timer_drain(S);
+}
 
 static ds_proc *proc_find(ds_state_t *S, pid_t pid) {
     for (int i = 0; i < DS_MAX_PROCS; i++)
@@ -1000,7 +1016,8 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             r.rax = (unsigned long long)ret;
             need_setregs = 1;
             if (ps->sleep_ns) {
-                S->virt_ns += ps->sleep_ns;
+                tq_arm(&S->tq, (uint64_t)ps->pid, S->virt_ns + ps->sleep_ns, 0);
+                ds_time_advance(S, ps->sleep_ns);
                 det_cat(ps->detail, sizeof ps->detail, " advance_ns=%llu", ps->sleep_ns);
             }
         } else if (ps->act == ACT_CLOCK) {
@@ -1078,7 +1095,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         /* FLT-3: net.delay advances the virtual clock deterministically; no wall sleep */
         if (is_sockio(nr) && ps->net_delay_ms > 0) {
             unsigned long long dns = (unsigned long long)ps->net_delay_ms * VC_NS_PER_MS;
-            S->virt_ns = vc_advance_ms(S->virt_ns, (unsigned long long)ps->net_delay_ms);
+            ds_time_advance(S, (unsigned long long)ps->net_delay_ms * VC_NS_PER_MS);
             det_cat(ps->detail, sizeof ps->detail, " FAULT=net_delay advance_ns=%llu", dns);
         }
         tr_event(&S->tr, S->seq, ps->ord ? ps->ord : ps->pid, nm, ps->detail, logged_ret);
@@ -1274,6 +1291,7 @@ int ds_trace_run(char *const argv[], const ds_cfg *cfg, ds_result *res) {
     if (!S) return -1;
     S->cfg = *cfg;
     S->virt_ns = (unsigned long long)cfg->virt_epoch_sec * 1000000000ULL;
+    tq_init(&S->tq, S->virt_ns);
     ds_state = cfg->seed ? cfg->seed : 0x9e3779b97f4a7c15ULL;
     S->plan_n = cfg->plan_n;
     if (S->plan_n > DS_MAX_PLAN) S->plan_n = DS_MAX_PLAN;
