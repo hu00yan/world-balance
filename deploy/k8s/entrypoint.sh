@@ -12,6 +12,7 @@ CHAOS_FILE="${CHAOS_FILE:-/chaos/chaos.yaml}"
 SEED_FILE="${SEED_FILE:-/work/seed.seed}"
 WB_WORKDIR="${WB_WORKDIR:-/work}"
 WB_REPEAT="${WB_REPEAT:-2}"
+WB_EXPECT_EXIT="${WB_EXPECT_EXIT:-}"
 TERMINATION_LOG="${TERMINATION_LOG:-/dev/termination-log}"
 
 verdict() { printf '%s\n' "$1" > "$TERMINATION_LOG" 2>/dev/null || true; }
@@ -33,7 +34,11 @@ fi
 cat "$SEED_FILE"
 
 echo "== wb run --seedfile $SEED_FILE --repeat $WB_REPEAT -- $*"
-wb run --seedfile "$SEED_FILE" --repeat "$WB_REPEAT" --cwd "$WB_WORKDIR" -- "$@" > "$WB_WORKDIR/run.log" 2>&1
+if [ -n "$WB_EXPECT_EXIT" ]; then
+  wb run --seedfile "$SEED_FILE" --repeat "$WB_REPEAT" --cwd "$WB_WORKDIR" --expect-exit "$WB_EXPECT_EXIT" -- "$@" > "$WB_WORKDIR/run.log" 2>&1
+else
+  wb run --seedfile "$SEED_FILE" --repeat "$WB_REPEAT" --cwd "$WB_WORKDIR" -- "$@" > "$WB_WORKDIR/run.log" 2>&1
+fi
 rc=$?
 cat "$WB_WORKDIR/run.log"
 

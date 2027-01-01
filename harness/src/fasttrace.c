@@ -183,6 +183,15 @@ static void det_cat(char *d, size_t cap, const char *fmt, ...) {
     va_end(ap);
 }
 
+static const char *det_ptrword(unsigned long long v) { return v ? "ptr" : "null"; }
+
+static void det_cat_a(char *det, size_t cap, int idx, unsigned long long v, int *first) {
+    if (!*first) det_cat(det, cap, " ");
+    *first = 0;
+    if (ds_ptr_like(v)) det_cat(det, cap, "a%d=ptr", idx);
+    else det_cat(det, cap, "a%d=%llx", idx, v);
+}
+
 static void handle_notif(int lfd, struct seccomp_notif *req, int virtclock, pid_t *last_pid) {
     struct seccomp_notif_resp resp;
     memset(&resp, 0, sizeof resp);
@@ -240,6 +249,11 @@ static void handle_notif(int lfd, struct seccomp_notif *req, int virtclock, pid_
             emulated = 1;
             ret = 0;
             det_cat(det, sizeof det, "a0=%llu a1=%llu a2=%llu", a[0], a[1], a[2]);
+            if (nr == DS_NR_nanosleep) {
+                /* first arg is a timespec pointer; normalize it */
+                det[0] = 0;
+                det_cat(det, sizeof det, "a0=%s a1=%llu a2=%llu", det_ptrword(a[0]), a[1], a[2]);
+            }
             is_time = 1;
         }
     }
@@ -269,7 +283,8 @@ static void handle_notif(int lfd, struct seccomp_notif *req, int virtclock, pid_
         } else if (nr == DS_NR_close) {
             det_cat(det, sizeof det, "fd=%lld", (long long)a[0]);
         } else {
-            det_cat(det, sizeof det, "a0=%llx a1=%llx a2=%llx a3=%llx", a[0], a[1], a[2], a[3]);
+            int first = 1;
+            for (int i = 0; i < 4; i++) det_cat_a(det, sizeof det, i, a[i], &first);
         }
     }
 

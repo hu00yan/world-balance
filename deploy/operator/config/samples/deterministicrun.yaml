@@ -26,6 +26,7 @@ spec:
     image: wb-runner:dev
     command: ["/opt/wb/harness/bin/target", "transact", "data.bin", "5"]
   repeat: 2
+  expectExit: 3
   ttlSecondsAfterFinished: 600
   # nodeSelector:
   #   kubernetes.io/hostname: egress-a

@@ -124,8 +124,13 @@ int cmd_oracle(std::vector<std::string> args) {
        --args given and no explicit --ops, only your args are appended */
     if (!ops.empty() || extra_args.empty()) argv.push_back(opsp);
     for (const auto& a : extra_args) argv.push_back(a);
+    std::string run_cwd = mkdtemp_str(join_path(outdir, "cwd-"));
+    if (run_cwd.empty()) {
+        fprintf(stderr, "world-balance: cannot create fresh oracle cwd under %s\n", outdir.c_str());
+        return 2;
+    }
     std::string out;
-    int rc = run_capture(argv, out, outdir);
+    int rc = run_capture(argv, out, run_cwd);
     auto invs = inv_kinds_from_output(out);
     std::string stat = invstat_line(out);
     std::string bin_disp = starts_with(binp, root_dir())

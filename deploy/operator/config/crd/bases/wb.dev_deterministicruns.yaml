@@ -55,6 +55,10 @@ spec:
                   type: integer
                   minimum: 1
                   default: 2
+                expectExit:
+                  type: integer
+                  minimum: 0
+                  default: 0
                 ttlSecondsAfterFinished:
                   type: integer
                   minimum: 0

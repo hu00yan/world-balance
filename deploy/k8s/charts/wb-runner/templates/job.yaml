@@ -27,6 +27,8 @@ spec:
               value: /chaos/chaos.yaml
             - name: WB_REPEAT
               value: "{{ .Values.repeat }}"
+            - name: WB_EXPECT_EXIT
+              value: "{{ .Values.expectExit }}"
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           {{- with .Values.resources }}

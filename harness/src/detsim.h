@@ -9,6 +9,13 @@
 #include <stdio.h>
 #include <sys/types.h>
 
+/* Values >= 4 GiB are user-space pointers (stack/heap/mmap) on x86_64; trace
+ * detail formatting normalizes them to `ptr` so environment/stack layout does
+ * not change a same-seed trace hash. */
+static inline int ds_ptr_like(unsigned long long v) {
+    return v >= 0x100000000ULL;
+}
+
 /* x86_64 syscall numbers we name explicitly */
 #define DS_NR_read              0
 #define DS_NR_write             1

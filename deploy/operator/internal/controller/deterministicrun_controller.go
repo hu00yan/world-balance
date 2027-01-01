@@ -170,6 +170,7 @@ func (r *DeterministicRunReconciler) buildJob(run *wbv1a1.DeterministicRun, jobN
 						Env: []corev1.EnvVar{
 							{Name: "CHAOS_FILE", Value: "/chaos/chaos.yaml"},
 							{Name: "WB_REPEAT", Value: repeat},
+							{Name: "WB_EXPECT_EXIT", Value: fmt.Sprintf("%d", run.Spec.ExpectExit)},
 						},
 						SecurityContext: sc,
 						VolumeMounts: []corev1.VolumeMount{

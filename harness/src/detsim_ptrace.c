@@ -610,6 +610,15 @@ static void det_cat(char *det, size_t cap, const char *fmt, ...) {
     va_end(ap);
 }
 
+static const char *det_ptrword(unsigned long long v) { return v ? "ptr" : "null"; }
+
+static void det_cat_a(char *det, size_t cap, int idx, unsigned long long v, int *first) {
+    if (!*first) det_cat(det, cap, " ");
+    *first = 0;
+    if (ds_ptr_like(v)) det_cat(det, cap, "a%d=ptr", idx);
+    else det_cat(det, cap, "a%d=%llx", idx, v);
+}
+
 static unsigned long long digest_mem(pid_t pid, unsigned long addr, size_t len) {
     unsigned long long h = 0xcbf29ce484222325ULL;
     unsigned char buf[2048];
@@ -654,10 +663,10 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
         det_cat(ps->detail, sizeof ps->detail, "clk=%llu", a[0]);
         break;
     case DS_NR_gettimeofday:
-        det_cat(ps->detail, sizeof ps->detail, "tv=%llx tz=%llx", a[0], a[1]);
+        det_cat(ps->detail, sizeof ps->detail, "tv=%s tz=%s", det_ptrword(a[0]), det_ptrword(a[1]));
         break;
     case DS_NR_time:
-        det_cat(ps->detail, sizeof ps->detail, "tloc=%llx", a[0]);
+        det_cat(ps->detail, sizeof ps->detail, "tloc=%s", det_ptrword(a[0]));
         break;
     case DS_NR_getrandom:
         det_cat(ps->detail, sizeof ps->detail, "len=%llu flags=%llu", a[1], a[2]);
@@ -669,7 +678,7 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
             memcpy(&s, tsb, 8);
             memcpy(&ns, tsb + 8, 8);
             det_cat(ps->detail, sizeof ps->detail, "sec=%ld nsec=%ld", s, ns);
-        } else det_cat(ps->detail, sizeof ps->detail, "req=%llx", a[0]);
+        } else det_cat(ps->detail, sizeof ps->detail, "req=%s", det_ptrword(a[0]));
         break;
     }
     case DS_NR_clock_nanosleep: {
@@ -715,7 +724,7 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
         ps->buf_digest_at_exit = 2; /* buffer at args[1] length = ret */
         break;
     case DS_NR_sendmsg: case DS_NR_recvmsg:
-        det_cat(ps->detail, sizeof ps->detail, "fd=%lld msg=%llx flags=%llu", (long long)a[0], a[1], a[2]);
+        det_cat(ps->detail, sizeof ps->detail, "fd=%lld msg=%s flags=%llu", (long long)a[0], det_ptrword(a[1]), a[2]);
         break;
     case DS_NR_fsync: case DS_NR_fdatasync:
         det_cat(ps->detail, sizeof ps->detail, "fd=%lld", (long long)a[0]);
@@ -724,13 +733,13 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
         det_cat(ps->detail, sizeof ps->detail, "fd=%lld", (long long)a[0]);
         break;
     case DS_NR_munmap:
-        det_cat(ps->detail, sizeof ps->detail, "a0=%llx len=%llu", a[0], a[1]);
+        det_cat(ps->detail, sizeof ps->detail, "a0=%s len=%llu", det_ptrword(a[0]), a[1]);
         break;
     case DS_NR_mprotect:
-        det_cat(ps->detail, sizeof ps->detail, "a0=%llx len=%llu prot=%llu", a[0], a[1], a[2]);
+        det_cat(ps->detail, sizeof ps->detail, "a0=%s len=%llu prot=%llu", det_ptrword(a[0]), a[1], a[2]);
         break;
     case DS_NR_mmap:
-        det_cat(ps->detail, sizeof ps->detail, "a0=%llx len=%llu prot=%llu flags=%llu", a[0], a[1], a[2], a[3]);
+        det_cat(ps->detail, sizeof ps->detail, "a0=%s len=%llu prot=%llu flags=%llu", det_ptrword(a[0]), a[1], a[2], a[3]);
         break;
     case DS_NR_futex: {
         unsigned long long val = a[2];
@@ -738,7 +747,7 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
             ds_proc *cp = proc_find(S, (pid_t)val);
             if (cp && cp->ord) val = (unsigned long long)cp->ord;
         }
-        det_cat(ps->detail, sizeof ps->detail, "uaddr=%llx op=%llu val=%llu", a[0], a[1], val);
+        det_cat(ps->detail, sizeof ps->detail, "uaddr=%s op=%llu val=%llu", det_ptrword(a[0]), a[1], val);
         break;
     }
     case DS_NR_epoll_wait: case DS_NR_epoll_pwait:
@@ -755,9 +764,11 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
         read_cstr(pid, nr == DS_NR_unlink ? a[0] : a[1], tmp, sizeof tmp);
         det_cat(ps->detail, sizeof ps->detail, "path=%s", tmp);
         break;
-    default:
-        det_cat(ps->detail, sizeof ps->detail, "a0=%llx a1=%llx a2=%llx a3=%llx", a[0], a[1], a[2], a[3]);
+    default: {
+        int first = 1;
+        for (int i = 0; i < 4; i++) det_cat_a(ps->detail, sizeof ps->detail, i, a[i], &first);
         break;
+    }
     }
     (void)S; (void)ps; (void)r;
 }

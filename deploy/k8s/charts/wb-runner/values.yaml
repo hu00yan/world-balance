@@ -18,6 +18,10 @@ workload:
 # Same seed, this many runs: the Job prints RESULT: MATCH when every trace hash is identical.
 repeat: 2
 
+# Expected target exit status (0 by default). Set it when the injected fault is expected
+# to make the workload exit non-zero (e.g. IOChaos fault + target returns 3 on write EIO).
+expectExit: 0
+
 ttlSecondsAfterFinished: 600
 
 # The ptrace tracer needs SYS_PTRACE. Pod Security Admissions that enforce baseline or

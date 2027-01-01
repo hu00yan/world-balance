@@ -115,7 +115,7 @@ Expected output:
 
 ```
 seed   7  plan=5095a5745dece7e9  events=0
-outdir .../.wb/runs/run-YYYYMMDD-HHMMSS
+outdir .../.wb/runs/run-YYYYMMDD-HHMMSS-XXXXXX
 rep1  exit=0   events=39   hash=... events=39 exit=0
 rep2  exit=0   events=39   hash=... events=39 exit=0
 diff  rep1 vs rep2: MATCH events=39 hash=...
@@ -357,16 +357,16 @@ one-command installs:
 | `wb build [--ftlc PATH]` | build harness + oracle + covloop workloads with FTLC |
 | `wb seed new --seed N [--disk-errno …] [--clock-jump …] [--net-loss …] [--net-delay …] [--sched-pick …]` | create a seed file |
 | `wb seed show/hash/check/diff/mutate FILE` | inspect / validate / mutate seeds |
-| `wb run [--seed N \| --seedfile F] [--repeat K] [--cwd DIR] [--trace-dir DIR] [--sched] -- CMD…` | run CMD K times under the tracer, compare traces (`--sched` = deterministic serial scheduler for multithreaded targets) |
+| `wb run [--seed N \| --seedfile F] [--repeat K] [--cwd DIR] [--fresh-cwd] [--expect-exit N] [--trace-dir DIR] [--sched] -- CMD…` | run CMD K times under the tracer, compare traces (`--sched` = deterministic serial scheduler for multithreaded targets); unique outdir per invocation, `--fresh-cwd` gives each repetition a fresh cwd; non-zero target exit fails unless `--expect-exit N` declares it |
 | `wb diff A B [--first] [--ignore-pid]` | first divergence between two traces |
-| `wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K] [--print-output] [--args "…"] [--expect-exit N] [--expect-output TEXT] [--invariants FILE]` | run under a fault plan and report invariants (or lightweight output/exit assertions for targets without `inv.cpp`) |
+| `wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K] [--print-output] [--args "…"] [--expect-exit N] [--expect-output TEXT] [--invariants FILE]` | run under a fault plan in a fresh working directory each invocation and report invariants (or lightweight output/exit assertions for targets without `inv.cpp`) |
 | `wb scan --bin BIN [--ops FILE] [--n N] [--rng N] [--out FILE]` | random fault-plan scan, tallies invariant hits |
 | `wb covloop [--iters N] [--reps N] [--arms covbh,blind] [--target BIN] [--ops FILE]` | coverage-guided seed loop |
 | `wb install --into REPO [--with-skill] [--with-ci] [--force]` | vendor into another repo |
 
 ## Exact output contract (for scripts)
 
-- `wb run`: exit 0 = MATCH, 1 = DIVERGED, 2 = setup error. Last line `RESULT: MATCH|DIVERGED`.
+- `wb run`: exit 0 = MATCH, 1 = DIVERGED or unexpected target exit, 2 = setup error. Last line `RESULT: MATCH|DIVERGED|FAILED…`; pass `--expect-exit N` for targets that intentionally exit non-zero.
 - `wb oracle --expect K`: exit 0 = K fired, 3 = K did not fire, 2 = oracle missing.
 - `wb oracle --forbid K`: exit 0 = K did not fire, 3 = K fired.
 - `wb doctor`: exit 0 = READY, 1 = NOT READY.

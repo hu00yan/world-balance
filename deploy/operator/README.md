@@ -19,6 +19,7 @@ spec:
     image: wb-runner:dev
     command: ["/opt/wb/harness/bin/target", "transact", "data.bin", "5"]
   repeat: 2
+  expectExit: 3                    # IOChaos write EIO makes the example target exit 3
   nodeSelector: {kubernetes.io/hostname: egress-a}
 status:
   phase: Succeeded
@@ -40,7 +41,8 @@ status:
 4. `addSysPtrace` (default true) adds `CAP_SYS_PTRACE` to the runner container; set it to false
    in a namespace that enforces the Pod Security `baseline`/`restricted` profile only if you do
    not need the ptrace lane.
-5. `nodeSelector` pins the Job pod to matching nodes. Use it on multi-node clusters where a
+5. `expectExit` (default 0) is the target exit status that counts as success; `wb run` fails on unexpected non-zero exits, so set it when the injected fault is expected to make the target exit non-zero (the IOChaos sample uses 3).
+6. `nodeSelector` pins the Job pod to matching nodes. Use it on multi-node clusters where a
    locally built `wb-runner` image is imported node-by-node (e.g. `kubernetes.io/hostname:
    egress-a`) or the run must land on a specific host. The image must exist on the selected
    node; `imagePullPolicy: Never` makes a missing import fail fast.

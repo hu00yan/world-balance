@@ -59,14 +59,17 @@ int cmd_run(std::vector<std::string> args) {
             pre.push_back(a);
     }
     long long seed_n = 1, repeat = 2, timeout_s = 120;
+    long long expect_exit = 0;
+    bool have_expect_exit = false;
     std::string seedfile, trace_dir, cwd_opt, name;
     bool sched = false;
+    bool fresh_cwd = false;
     ArgParser ap;
     ap.args = pre;
     while (ap.has()) {
         std::string v;
         if (ap.take_flag("--fresh-cwd")) {
-            continue;
+            fresh_cwd = true;
         } else if (ap.take_flag("--sched")) {
             sched = true;
         } else if (ap.take_value("--seed", v)) {
@@ -83,6 +86,9 @@ int cmd_run(std::vector<std::string> args) {
             name = v;
         } else if (ap.take_value("--timeout", v)) {
             timeout_s = seed_num(v);
+        } else if (ap.take_value("--expect-exit", v)) {
+            expect_exit = seed_num(v);
+            have_expect_exit = true;
         } else {
             // first non-flag token starts the command
             cmd.insert(cmd.end(), ap.args.begin() + (long)ap.i, ap.args.end());
@@ -115,11 +121,19 @@ int cmd_run(std::vector<std::string> args) {
         seed.seed = seed_n;
     }
 
-    std::string outdir = trace_dir.empty()
-                             ? join_path(join_path(cwd_str(), ".wb/runs"),
-                                         (name.empty() ? "run" : name) + "-" + timestamp())
-                             : abspath(trace_dir);
-    make_dirs(outdir);
+    std::string outdir;
+    if (trace_dir.empty()) {
+        std::string runs = join_path(cwd_str(), ".wb/runs");
+        make_dirs(runs);
+        outdir = mkdtemp_str(join_path(runs, (name.empty() ? "run" : name) + "-" + timestamp() + "-"));
+        if (outdir.empty()) {
+            fprintf(stderr, "world-balance: cannot create run directory under %s\n", runs.c_str());
+            return 2;
+        }
+    } else {
+        outdir = abspath(trace_dir);
+        make_dirs(outdir);
+    }
     if (sf.empty()) {
         sf = join_path(outdir, "seed.seed");
         seed.save(sf);
@@ -142,9 +156,20 @@ int cmd_run(std::vector<std::string> args) {
         }
         rep_effects = EffectHandle::suspend(std::move(rep_effects));
         (void)rep_effects.next_index();
-        std::string rdir = cwd_opt.empty() ? join_path(outdir, "rep" + std::to_string(i))
-                                           : abspath(cwd_opt);
-        make_dirs(rdir);
+        std::string rdir;
+        if (fresh_cwd) {
+            std::string base = cwd_opt.empty() ? outdir : abspath(cwd_opt);
+            make_dirs(base);
+            rdir = mkdtemp_str(join_path(base, "cwd-rep" + std::to_string(i) + "-"));
+            if (rdir.empty()) {
+                fprintf(stderr, "world-balance: cannot create fresh cwd under %s\n", base.c_str());
+                return 2;
+            }
+        } else {
+            rdir = cwd_opt.empty() ? join_path(outdir, "rep" + std::to_string(i))
+                                   : abspath(cwd_opt);
+            make_dirs(rdir);
+        }
         std::string tr = join_path(outdir, "rep" + std::to_string(i) + ".trace");
         std::vector<std::string> argv = {tracesample_bin(), "--trace", tr, "--seedfile", sf,
                                          "--quiet"};
@@ -171,7 +196,7 @@ int cmd_run(std::vector<std::string> args) {
         read_trace_meta(traces[i], ev, hl);
         printf("rep%-3zu exit=%-3lld events=%-4lld %s\n", i + 1, exits[i], ev, hl.c_str());
     }
-    bool all_ok = true;
+    bool traces_ok = true;
     for (size_t i = 1; i < traces.size(); i++) {
         std::string msg;
         int rc = run_capture({tracediff_bin(), traces[0], traces[i]}, msg);
@@ -179,17 +204,37 @@ int cmd_run(std::vector<std::string> args) {
         if (rc == 0) {
             printf("diff  rep1 vs rep%zu: %s\n", i + 1, first.empty() ? "MATCH" : first.c_str());
         } else {
-            all_ok = false;
+            traces_ok = false;
             printf("diff  rep1 vs rep%zu: DIVERGED\n%s\n", i + 1, msg.c_str());
         }
     }
-    printf("RESULT: %s\n", all_ok ? "MATCH" : "DIVERGED");
-    if (!all_ok && !sched) {
-        std::string t0;
-        if (read_file(traces[0], t0) && t0.find("|clone|") != std::string::npos)
-            printf("hint: the target creates threads (clone) — retry with --sched for the deterministic serial scheduler\n");
+    bool exits_same = true;
+    for (size_t i = 1; i < exits.size(); i++)
+        if (exits[i] != exits[0]) exits_same = false;
+    bool exit_allowed = exits_same && exits[0] == expect_exit;
+    if (!traces_ok) {
+        printf("RESULT: DIVERGED\n");
+        if (!sched) {
+            std::string t0;
+            if (read_file(traces[0], t0) && t0.find("|clone|") != std::string::npos)
+                printf("hint: the target creates threads (clone) — retry with --sched for the deterministic serial scheduler\n");
+        }
+        return 1;
     }
-    return all_ok ? 0 : 1;
+    if (!exit_allowed) {
+        if (!exits_same) {
+            printf("RESULT: FAILED — traces match but exit codes differ across repetitions\n");
+        } else if (have_expect_exit) {
+            printf("RESULT: FAILED — traces match but target exit=%lld (expected %lld)\n",
+                   exits[0], expect_exit);
+        } else {
+            printf("RESULT: FAILED — traces match but target exit=%lld is non-zero (pass --expect-exit %lld to accept)\n",
+                   exits[0], exits[0]);
+        }
+        return 1;
+    }
+    printf("RESULT: MATCH\n");
+    return 0;
 }
 
 int cmd_diff(std::vector<std::string> args) {

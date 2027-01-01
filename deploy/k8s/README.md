@@ -57,6 +57,10 @@ helm template wb-run deploy/k8s/charts/wb-runner \
 The bundled workload binary is at `/opt/wb/harness/bin/target` inside the runner image
 (use that path in `spec.workload.command`; `/work` is an emptyDir).
 
+For the IOChaos fault example the target exits 3 (write EIO) by design; set
+`--set expectExit=3` (and `expectExit: 3` on a `DeterministicRun` CR) so `wb run`
+accepts that exit status. Without it a non-zero target exit fails the run.
+
 `RESULT: REFUSED` (exit 2) means the Chaos Mesh experiment named something the seed
 cannot express — e.g. `IOChaos action: latency` or `NetworkChaos` partition/duplicate.
 It is refused instead of approximated: a field with no exact seed event would otherwise

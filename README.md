@@ -103,7 +103,7 @@ $ ./wb doctor
 [OK  ] harness binaries                 harness/bin/{tracesample,tracediff,target,...}
 [OK  ] oracle workload                  oracle/bin/kvd2i_m0
 [OK  ] covloop workload                 covloop/bin/kvd3
-[OK  ] ptrace trace self-test           MATCH events=27 hash=9a5eaf3faf85b609 exit_A=0 exit_B=0
+[OK  ] ptrace trace self-test           MATCH events=27 hash=8da1e519112226d0 exit_A=0 exit_B=0
 [OK  ] qemu (optional, VM snapshot)     /usr/bin/qemu-system-x86_64 — QEMU emulator version 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20); time travel needs the patched 8.2.2 build (qemu/snapshot-time-travel.md)
 [OK  ] kernel caps (advanced, optional) btf=no tracefs=no sched_ext=no kcov=no  — vDSO/RNG patches, sched_ext and eBPF need the kernel work in kernel/
 
@@ -113,9 +113,9 @@ doctor: READY — run `wb run --seed 7 -- ./your-binary args`
 $ ./wb run --seed 7 -- ./harness/bin/target transact data.bin 5
 seed   7  plan=0b05667c08e0cfc2  events=0
 outdir /home/boxd/wb-v1-clean/.wb/runs/run-20270101-030708
-rep1   exit=0   events=39   hash=8f93828a8ec8dab1 events=39 exit=0
-rep2   exit=0   events=39   hash=8f93828a8ec8dab1 events=39 exit=0
-diff  rep1 vs rep2: MATCH events=39 hash=8f93828a8ec8dab1 exit_A=0 exit_B=0
+rep1   exit=0   events=39   hash=2a562a1013d99073 events=39 exit=0
+rep2   exit=0   events=39   hash=2a562a1013d99073 events=39 exit=0
+diff  rep1 vs rep2: MATCH events=39 hash=2a562a1013d99073 exit_A=0 exit_B=0
 RESULT: MATCH
 
 == [2/4] inject a fault: EIO on disk ops at syscall seq 10
@@ -461,7 +461,9 @@ above restores the HTTP 10× arm.
 - **Workload-owned paths outside the sandbox are the workload's responsibility.** A target
   that keeps state in an absolute path such as `/tmp/pcache-data` can still diverge between
   repetitions (pilot gap 9); `--cwd` only relocates relative paths, so the target must clean
-  up or place its files inside the run directory.
+  up or place its files inside the run directory. `wb run` now creates a unique outdir per
+  invocation and `--fresh-cwd` gives each repetition a fresh working directory; `wb oracle`
+  also runs each invocation in a fresh working directory.
 - **vDSO clock reads need a patched kernel.** eBPF has no vDSO hook: on a stock kernel a
   glibc binary keeps reading real time. The kernel patch (`arch_vdso_clocksource_ok -> false`)
   works but means building Linux 6.12.99 yourself. Same for `fmod_ret` on `ktime_*` /
