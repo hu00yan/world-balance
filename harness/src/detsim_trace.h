@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include "../../seed/seed_core.h"
 
 typedef struct {
     char op[40];
@@ -90,58 +91,35 @@ static long dt_sev_ops(const char *v) {
     return m ? m : 15;
 }
 
-/* canonical event line — must match ds_plan_canonical_line in detsim_ptrace.c */
+/* canonical event line — shared pure core (seed/seed_core.h), same as wb */
 static void dt_sev_line(const dt_sev *e, char *b, size_t cap) {
-    int n;
-    if (!strcmp(e->op, "clock.jump")) {
-        n = snprintf(b, cap, "clock.jump at=%ld ms=%ld", e->at, e->ms);
-        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
-    } else if (!strcmp(e->op, "disk.errno")) {
-        n = snprintf(b, cap, "disk.errno at=%ld count=%ld errno=%ld ops=%ld", e->at, e->count, e->err, e->ops);
-        if (e->path[0]) n += snprintf(b + n, cap - (size_t)n, " path=%s", e->path);
-        if (e->pct > 0) n += snprintf(b + n, cap - (size_t)n, " pct=%ld", e->pct);
-        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
-    } else if (!strcmp(e->op, "net.loss")) {
-        n = snprintf(b, cap, "net.loss at=%ld pct=%ld", e->at, e->pct);
-        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
-    } else if (!strcmp(e->op, "net.delay")) {
-        n = snprintf(b, cap, "net.delay at=%ld ms=%ld", e->at, e->ms);
-        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
-    } else if (!strcmp(e->op, "sched.pick")) snprintf(b, cap, "sched.pick actor=%d at=%ld", e->actor, e->at);
-    else if (!strcmp(e->op, "proc.kill")) snprintf(b, cap, "proc.kill at=%ld actor=%d count=%ld signal=%ld", e->at, e->actor, e->count, e->signal ? e->signal : 9);
-    else if (!strcmp(e->op, "proc.pause")) {
-        n = snprintf(b, cap, "proc.pause at=%ld actor=%d", e->at, e->actor);
-        if (e->until > 0) snprintf(b + n, cap - (size_t)n, " until=%ld", e->until);
-    }
-    else snprintf(b, cap, "%s at=%ld value=%s", e->op, e->at, e->value);
+    seed_core_event ce;
+    memset(&ce, 0, sizeof ce);
+    snprintf(ce.op, sizeof ce.op, "%s", e->op);
+    ce.at = e->at; ce.ms = e->ms; ce.pct = e->pct; ce.errno_v = e->err;
+    ce.ops = e->ops; ce.count = e->count; ce.actor = e->actor;
+    ce.until = e->until; ce.signal = e->signal;
+    snprintf(ce.path, sizeof ce.path, "%s", e->path);
+    snprintf(ce.value, sizeof ce.value, "%s", e->value);
+    seed_core_canon_line(&ce, b, cap);
 }
 
 static unsigned long long dt_seed_hash(const dt_seed *sd) {
-    static char lines[128][320];
-    int ord[128];
+    static char lines[SEED_CORE_MAX_EVENTS][SEED_CORE_LINE];
+    const char *ptrs[SEED_CORE_MAX_EVENTS];
+    long long ats[SEED_CORE_MAX_EVENTS];
+    int ord[SEED_CORE_MAX_EVENTS];
     int n = sd->n;
-    for (int i = 0; i < n; i++) { dt_sev_line(&sd->ev[i], lines[i], sizeof lines[i]); ord[i] = i; }
-    for (int i = 1; i < n; i++) {
-        int k = ord[i], j = i - 1;
-        while (j >= 0) {
-            int a = ord[j], b = k;
-            int c = sd->ev[a].at != sd->ev[b].at ? (sd->ev[a].at < sd->ev[b].at ? -1 : 1)
-                                                 : strcmp(lines[a], lines[b]);
-            if (c <= 0) break;
-            ord[j + 1] = ord[j]; j--;
-        }
-        ord[j + 1] = k;
-    }
-    unsigned long long h = 0xcbf29ce484222325ULL;
-    char hdr[48];
-    int hl = snprintf(hdr, sizeof hdr, "seed=%llu\n", sd->seed);
-    h = dt_fnv(h, hdr, (size_t)hl);
+    if (n > SEED_CORE_MAX_EVENTS) n = SEED_CORE_MAX_EVENTS;
     for (int i = 0; i < n; i++) {
-        const char *l = lines[ord[i]];
-        h = dt_fnv(h, l, strlen(l));
-        h = dt_fnv(h, "\n", 1);
+        dt_sev_line(&sd->ev[i], lines[i], sizeof lines[i]);
+        ptrs[i] = lines[i];
+        ats[i] = (long long)sd->ev[i].at;
     }
-    return h;
+    if (n > 0) seed_core_sort(ats, ptrs, n, ord);
+    const char *sorted[SEED_CORE_MAX_EVENTS];
+    for (int i = 0; i < n; i++) sorted[i] = lines[ord[i]];
+    return seed_core_hash(sd->seed, n, sorted);
 }
 
 /* Tokens each event op may carry (same rule as ds_plan_load_file): an unknown token or

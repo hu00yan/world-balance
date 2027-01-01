@@ -1,5 +1,6 @@
 import Detsim
 import Seed
+import SeedCore
 import Oracle
 import OracleCore
 import Clock
@@ -69,3 +70,7 @@ import Sched
 #print axioms DetsimOracle.cFireRecovery_refines
 #print axioms DetsimOracle.cFireMonotonicity_refines
 #print axioms DetsimOracle.cFireIdempotence_refines
+
+#print axioms DetsimSeed.coreCanonLine_refines
+#print axioms DetsimSeed.coreSort_refines
+#print axioms DetsimSeed.coreHash_refines

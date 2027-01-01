@@ -1,6 +1,7 @@
 // seed.cpp — detsim-seed v1 parser, canonical form, hash, diff, mutate.
 #include "seed.hpp"
 #include "util.hpp"
+#include "../../seed/seed_core.h"
 
 #include <algorithm>
 #include <cctype>
@@ -91,47 +92,16 @@ long long seed_ops(const std::string& v) {
 }
 
 std::string Event::canon() const {
-    char buf[256];
-    const long long sig = signal ? signal : 9;
-    if (op == "clock.jump") {
-        snprintf(buf, sizeof buf, "clock.jump at=%lld ms=%lld", at, ms);
-        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
-        return buf;
-    }
-    if (op == "disk.errno") {
-        snprintf(buf, sizeof buf, "disk.errno at=%lld count=%lld errno=%lld ops=%lld", at, count,
-                 errno_v, ops);
-        if (!path.empty())
-            snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " path=%s", path.c_str());
-        if (pct > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " pct=%lld", pct);
-        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
-        return buf;
-    }
-    if (op == "net.loss") {
-        snprintf(buf, sizeof buf, "net.loss at=%lld pct=%lld", at, pct);
-        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
-        return buf;
-    }
-    if (op == "net.delay") {
-        snprintf(buf, sizeof buf, "net.delay at=%lld ms=%lld", at, ms);
-        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
-        return buf;
-    }
-    if (op == "sched.pick") {
-        snprintf(buf, sizeof buf, "sched.pick actor=%lld at=%lld", actor, at);
-        return buf;
-    }
-    if (op == "proc.kill") {
-        snprintf(buf, sizeof buf, "proc.kill at=%lld actor=%lld count=%lld signal=%lld", at, actor,
-                 count, sig);
-        return buf;
-    }
-    if (op == "proc.pause") {
-        snprintf(buf, sizeof buf, "proc.pause at=%lld actor=%lld", at, actor);
-        if (until > 0) snprintf(buf + strlen(buf), sizeof buf - strlen(buf), " until=%lld", until);
-        return buf;
-    }
-    return op + " at=" + std::to_string(at) + " value=" + value;
+    seed_core_event ce{};
+    snprintf(ce.op, sizeof ce.op, "%s", op.c_str());
+    ce.at = at; ce.ms = ms; ce.pct = pct; ce.errno_v = errno_v;
+    ce.ops = ops; ce.count = count; ce.actor = actor;
+    ce.until = until; ce.signal = signal;
+    snprintf(ce.path, sizeof ce.path, "%s", path.c_str());
+    snprintf(ce.value, sizeof ce.value, "%s", value.c_str());
+    char buf[SEED_CORE_LINE];
+    int n = seed_core_canon_line(&ce, buf, sizeof buf);
+    return n < 0 ? std::string(buf) : std::string(buf, (size_t)n);
 }
 
 std::string Event::display() const {
@@ -391,22 +361,26 @@ Seed Seed::load(const std::string& path) {
 }
 
 std::string fnv1a_hex(const std::string& s) {
-    uint64_t h = 0xcbf29ce484222325ULL;
-    for (unsigned char c : s) {
-        h ^= c;
-        h *= 0x100000001b3ULL;
-    }
+    uint64_t h = seed_core_fnv(0xcbf29ce484222325ULL, s.data(), s.size());
     char buf[32];
     snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
     return buf;
 }
 
 std::string Seed::canonical() const {
-    std::vector<std::pair<long long, std::string>> lines;
-    for (const auto& e : events) lines.emplace_back(e.at, e.canon());
-    std::sort(lines.begin(), lines.end());
+    const int n = (int)events.size();
+    std::vector<std::string> lines;
+    lines.reserve((size_t)n);
+    std::vector<long long> ats;
+    ats.reserve((size_t)n);
+    for (const auto& e : events) { lines.push_back(e.canon()); ats.push_back(e.at); }
+    std::vector<const char*> ptrs;
+    ptrs.reserve((size_t)n);
+    for (auto& l : lines) ptrs.push_back(l.c_str());
+    std::vector<int> ord((size_t)n);
+    if (n > 0) seed_core_sort(ats.data(), ptrs.data(), n, ord.data());
     std::string body = "seed=" + std::to_string(seed) + "\n";
-    for (auto& l : lines) body += l.second + "\n";
+    for (int i = 0; i < n; i++) { body += lines[(size_t)ord[(size_t)i]]; body += "\n"; }
     return body;
 }
 

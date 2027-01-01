@@ -1,12 +1,15 @@
 name = "detsim_form"
 version = "0.1.0"
-defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "Clock", "Rand", "Sched", "seedhash", "oracle-verify", "contractsim"]
+defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "Clock", "Rand", "Sched", "seedhash", "oracle-verify", "contractsim"]
 
 [[lean_lib]]
 name = "Detsim"
 
 [[lean_lib]]
 name = "Seed"
+
+[[lean_lib]]
+name = "SeedCore"
 
 [[lean_lib]]
 name = "Oracle"
