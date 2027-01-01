@@ -146,19 +146,32 @@ go test -count=1 ./plugin/hosts/... ./plugin/file/... ./plugin/cache/... \
    exits before listening; the driver's subsequent blocking `connect` never completes and
    the trace ends with `sched.deadlock` (exit 137) rather than a clean connect error.
 
-## Round 2 — `1eb5d0b` (newer serial-lane commits)
+## Round 2 — tracer fixes on current main (2027-01-01)
 
-The measurements above are on `aa38077` + the two tracer normalizations. On `main`
-`1eb5d0b` the serial-lane commits (parking blocking syscalls at entry, event-loop
-poll parking, sleeper wake ordering) change the behaviour of the same driver:
+Two tracer fixes in the serial lane (same commit as the etcd round 2):
 
-- Without killing the child before exit the trace finishes at ~252–253 events with
-  `exit=0` but `tracesample` keeps waiting on the live CoreDNS child and the `wb run`
-  does not return within 60–150 s.
-- Adding `kill(pid, SIGKILL)` right before the driver's exit makes the run finish in
-  1.4 s, but the trace diverges at event 400
-  (`epoll_pwait timeout=0 | 0` vs `read fd=4 cnt=4091 | 0`), 1254 vs 1236 events
-  (`d47f99d2d63138ac` vs `812848ab3dcb6ec8`).
+1. **Teardown with a live traced child.** When the root tracee exits, the serial lane now
+   kills every remaining tracee (any thread group) before ending the trace. A live
+   CoreDNS child no longer keeps the captured stdout pipe open, so `wb run` returns
+   instead of hanging after the trace hash is written.
+2. **Finite epoll timeouts are virtual.** `epoll_pwait`/`epoll_wait` with a positive
+   timeout now pass an infinite wait to the kernel and keep the deadline on the virtual
+   clock; when the deadline passes the tracee is woken by a suppressed `SIGURG` and the
+   `-EINTR` return is turned into `0` (timeout). A poll timeout no longer races the
+   real-time arrival of an event from another tracee.
 
-So on the newest main the CoreDNS serving workload is back to DIVERGED and needs the
-same epoll-readiness / thread-teardown work as the etcd pilot.
+Re-run on main `20d32e1` + these fixes (`GOMAXPROCS=1 --sched --seed 7 --repeat 2`):
+
+| run | result | hash |
+|---|---|---|
+| serving workload | completes in 1.4 s, both reps exit 0, all 6 answers printed, **DIVERGED** at event 1006 (`A: recvmsg fd=7 ... -11` vs `B: epoll_pwait timeout=0 \| 2`; 1244 vs 1248 ev); another run at event 736 (`epoll_pwait timeout=0 \| 0` vs `accept4 ... -11`, 941 vs 938 ev) | `4eabd3970d2ff750` vs `4982eaa82280ef2b` |
+| zone-read EIO fault | **MATCH** events=8583 exit=3 (driver returns 3 cleanly; no `sched.deadlock`) | `c99a8b2321f0b06c` |
+
+**Residual limitation (named).** The serial lane parks blocking syscalls at entry and only
+reaps kernel completions by wall-time polling when no tracee is ready. With several Go
+runtime threads issuing short non-blocking syscalls (`epoll_pwait(0)`, non-blocking
+`read`/`accept4`), the pick order between two tracees whose syscalls completed in the
+kernel is wall-time dependent. The divergence index moves between runs (7 … ~1650) even
+though the workload output is identical. Repro: the serving command above; rep1 vs rep2.
+Closing it needs a deterministic kernel-completion/readiness order model, not a driver
+change.

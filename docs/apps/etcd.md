@@ -170,11 +170,30 @@ cd ../server && go test -count=1 ./storage/... ./mvcc/... ./etcdserver/api/v3rpc
    did not finish within 90 s), while the fault run — where etcd dies first — completes
    in 12 s; the `SIGKILL`-before-exit variant completes in ~1.4 s (see CoreDNS round 2).
 
-## Round 2 — `1eb5d0b` (newer serial-lane commits)
+## Round 2 — tracer fixes on current main (2027-01-01)
 
-Re-ran on `main` `1eb5d0b` (rebuilt wb+harness with the two tracer normalizations):
+Two serial-lane tracer fixes (same commit as the CoreDNS round 2):
+
+1. **Teardown with a live traced child** — on root exit every remaining tracee (any thread
+   group) is killed before the trace ends; `wb run` returns instead of blocking on the
+   live etcd child.
+2. **Finite epoll timeouts are virtual** — `epoll_pwait`/`epoll_wait` with a positive
+   timeout wait infinitely in the kernel and time out on the virtual clock (suppressed
+   `SIGURG` wake, `-EINTR` → `0`).
+
+Re-run on main `20d32e1` + these fixes, `GOMAXPROCS=1 GOGC=off GODEBUG=asyncpreemptoff=1
+--sched --seed 7 --repeat 2`:
 
 | run | result | hash |
 |---|---|---|
-| normal workload, `GOMAXPROCS=1 --sched --repeat 2` | did not finish in 90 s (live etcd child at teardown) | — |
-| WAL EIO fault (`at=1104 ops=3`), same flags | **MATCH** events=9141 exit=3 | `fec8a901138e9a38` |
+| normal put/get/watch | completes in 3.9–14 s (was 2m10s), both reps exit 0 with all ops ok, **DIVERGED** at event 1456 (`A: read fd=13 ... \| 142` vs `B: epoll_pwait timeout=0 \| 1`; 3184 vs 3307 ev); earlier at event 1509/1648, and one run at event 7 (right after `clone`) | `bda7af05025b0ab5` vs `59a4acaa18b8f521` |
+| WAL EIO fault (`at=1104 ops=3`) | **MATCH** events=9141 exit=3 | `e523d9b6ee4b36e4` |
+
+**What closed:** the event-1450 divergence (`epoll_pwait timeout=68` returning 0 vs 1) is
+gone — no finite-timeout epoll races the kernel any more. **What remains:** the serial
+lane parks blocking syscalls at entry and reaps kernel completions by wall-time polling
+when no tracee is ready; between Go runtime threads that issue short non-blocking syscalls
+(`epoll_pwait(0)`, non-blocking `read`, `accept4`), the pick order is wall-time dependent.
+The divergence index moves between runs (7 … ~1650) while the workload output is
+identical. Named limitation; closing it needs a deterministic kernel-completion/readiness
+order model.
