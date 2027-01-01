@@ -539,8 +539,8 @@ static int set_regs(pid_t pid, ds_regs *r) {
     return ds_ptrace(DS_PTRACE_SETREGS, pid, NULL, r) == 0 ? 0 : -1;
 }
 
-/* ---------- vDSO patch: force clock_gettime/gettimeofday/time through the kernel ---------- */
-static int auxv_ehdr(pid_t pid, unsigned long *out) {
+/* ---------- vDSO + auxv helpers: deterministic clock and AT_RANDOM ---------- */
+static int auxv_get(pid_t pid, unsigned long want, unsigned long *out) {
     char path[64], buf[4096];
     snprintf(path, sizeof path, "/proc/%d/auxv", (int)pid);
     FILE *f = fopen(path, "rb");
@@ -551,10 +551,29 @@ static int auxv_ehdr(pid_t pid, unsigned long *out) {
         unsigned long type, val;
         memcpy(&type, buf + i, 8);
         memcpy(&val, buf + i + 8, 8);
-        if (type == DS_AT_SYSINFO_EHDR) { *out = val; return 0; }
+        if (type == want) { *out = val; return 0; }
         if (type == 0) break;
     }
     return -1;
+}
+
+static int auxv_ehdr(pid_t pid, unsigned long *out) {
+    return auxv_get(pid, DS_AT_SYSINFO_EHDR, out);
+}
+
+static void patch_at_random(pid_t pid, unsigned long long seed, int ord) {
+    unsigned long ptr = 0;
+    if (auxv_get(pid, 25 /*AT_RANDOM*/, &ptr) != 0 || !ptr) return;
+    unsigned char b[16];
+    unsigned long long z = seed ^ ((unsigned long long)(ord ? ord : 1) * 0x9e3779b97f4a7c15ULL);
+    for (int i = 0; i < 16; i++) {
+        z += 0x9e3779b97f4a7c15ULL;
+        unsigned long long x = z;
+        x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+        b[i] = (unsigned char)(x ^ (x >> 31));
+    }
+    write_mem(pid, ptr, b, 16);
 }
 
 static int vdso_patch_one(pid_t pid, unsigned long ehdr, unsigned long symtab,
@@ -766,6 +785,20 @@ static void build_entry_detail(ds_state_t *S, ds_proc *ps, const ds_regs *r,
     case DS_NR_clock_gettime:
         det_cat(ps->detail, sizeof ps->detail, "clk=%llu", a[0]);
         break;
+    case DS_NR_clock_getres:
+        if (a[0] <= 15)
+            det_cat(ps->detail, sizeof ps->detail, "clk=%llu res=%s", a[0], det_ptrword(a[1]));
+        else
+            det_cat(ps->detail, sizeof ps->detail, "clk=opaque res=%s", det_ptrword(a[1]));
+        break;
+    case 203 /* sched_setaffinity */:
+    case 204 /* sched_getaffinity */: {
+        long long pv = (long long)a[0];
+        ds_proc *cp = S ? proc_find(S, (pid_t)a[0]) : NULL;
+        if (cp && cp->ord) pv = cp->ord;
+        det_cat(ps->detail, sizeof ps->detail, "pid=%lld len=%llu mask=%s", pv, a[1], det_ptrword(a[2]));
+        break;
+    }
     case DS_NR_gettimeofday:
         det_cat(ps->detail, sizeof ps->detail, "tv=%s tz=%s", det_ptrword(a[0]), det_ptrword(a[1]));
         break;
@@ -1474,6 +1507,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 }
             }
         } else if (sig == SIGTRAP && ev == DS_PTRACE_EVENT_EXEC) {
+            patch_at_random(p, S->cfg.seed, ps->ord);
             if (S->cfg.virtclock && !ps->vdso_tried) {
                 ps->vdso_tried = 1;
                 patch_vdso(p);
@@ -1576,6 +1610,7 @@ int ds_trace_run(char *const argv[], const ds_cfg *cfg, ds_result *res) {
             }
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
         } else if (sig == SIGTRAP && ev == DS_PTRACE_EVENT_EXEC) {
+            patch_at_random(p, cfg->seed, ps->ord);
             if (cfg->virtclock && !ps->vdso_tried) {
                 ps->vdso_tried = 1;
                 if (patch_vdso(p) == 0) S->tr.events += 0;
