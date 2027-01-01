@@ -22,8 +22,8 @@ the default kernel is not already cached, pass `WB_KERNEL=/path/to/vmlinuz-virt`
 
 ## Actual output
 
-The last run on Tenghu's MacBook Pro (QEMU 11.1.2 TCG, seed=7, N=20, 20 ms slices)
-finished with:
+The last run on Tenghu's MacBook Pro (QEMU 11.1.2 TCG, seed=7, N=20, 20 ms slices,
+2027-01-01) finished with:
 
 ```text
 RAFT DEMO — 3 nodes, unmodified HashiCorp Raft v1.7.2, default config, seed=7, N=20
@@ -33,15 +33,15 @@ leader crash at k8          4    1,2  4e543caff6c6ff3f   9bc848d8f8aa111d   a8a2
 multiverse branch A         4  0,1,2  13bf853ff64d96b6   9e490feaa16bbdf2   a8a2ea79068cdb4e
 multiverse branch B         4    1,2  4e543caff6c6ff3f   9bc848d8f8aa111d   a8a2ea79068cdb4e
 
-raft-demo: PASS  wall=333.0s
+raft-demo: PASS  wall=337.3s
 ```
 
 Representative branch progress lines:
 
 ```text
-BRANCH_SNAPSHOT virtual_ms=2180 wall_s=6.37
-BRANCH_ROLLBACK virtual_ms=2480 wall_s=8.47
-BRANCH_CRASH_FROZEN id=0 virtual_ms=2500 wall_s=9.42
+BRANCH_SNAPSHOT virtual_ms=2240 wall_s=11.82
+BRANCH_ROLLBACK virtual_ms=2500 wall_s=13.38
+BRANCH_CRASH_FROZEN id=0 virtual_ms=2520 wall_s=14.38
 BRANCH_A 13bf853ff64d96b6 9e490feaa16bbdf2 a8a2ea79068cdb4e
 BRANCH_B 4e543caff6c6ff3f 9bc848d8f8aa111d a8a2ea79068cdb4e
 BRANCH_RESULT PASS branchA=3 branchB=2
@@ -51,7 +51,7 @@ BRANCH_EXPECT PASS
 
 ## Time
 
-Total wall time was **333.0 s (5 min 33 s)** on the local MacBook Pro, including
+Total wall time was **337.3 s (5 min 37 s)** on the local MacBook Pro, including
 building the guests and all 12 cluster runs (4 baseline + 4 crash + 4 multiverse
 replays). Individual branch replays took ~11–16 s wall each.
 

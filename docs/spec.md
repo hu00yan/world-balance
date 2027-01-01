@@ -362,8 +362,10 @@ restoration, `no5lvl` + patched 5-level boot, `apache-fastpath` 17.36–17.67× 
   `seedhash`, `oracle-verify`, `contractsim`, axiom audit (no `sorryAx`, only
   `propext`/`Quot.sound`/`Classical.choice`), oracle witnesses, C/Python/Lean
   hash differential, and the semantic differential.
-- CI (formal + world-balance + arm64) is green; the installed CI template fails
-  until the repo's own build/target replaces the placeholder.
+- GitHub Actions are disabled by the owner; the same gates run as local commands
+  (`make formal`, `WB_REQUIRE_CBMC=1 bash formal/cbmc/run.sh`, `./demo.sh`,
+  `harness/tests/sanity.sh`). The installed CI template fails until the repo's own
+  build/target replaces the placeholder.
 - `docs/spec.md` (this file) is the source of truth; §4.3 is the tracked list of
   unproved obligations and is updated with every change that adds or removes a
   proof.
