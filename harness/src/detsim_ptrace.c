@@ -1047,7 +1047,16 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         }
 
         if (cfg->virtclock) {
-            if (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause) {
+            int real_sleep = 0;
+            if (!cfg->serial &&
+                (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause)) {
+                int nproc = 0;
+                for (int i = 0; i < DS_MAX_PROCS; i++) if (S->procs[i].used) nproc++;
+                /* concurrent lane with threads: a skipped sleep becomes a busy loop
+                   (memcached's clock thread), so leave the sleep to the kernel */
+                if (nproc > 1) real_sleep = 1;
+            }
+            if (!real_sleep && (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause)) {
                 ps->act = ACT_SKIP; ps->fake_ret = 0; strcpy(ps->fault, "virt_sleep");
                 /* virtual time advances to the requested deadline (TTL timers work) */
                 if (nr == DS_NR_nanosleep && a[0]) {
@@ -1081,7 +1090,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                     ps->sleep_until = S->virt_ns + ps->sleep_ns;
                     ps->sleep_ns = 0; /* granted amount is recorded at wake */
                 }
-            } else {
+            } else if (!real_sleep) {
                 int va = td_vclock_action(1, (int)nr);
                 if (va == TD_ACT_CLOCK) ps->act = ACT_CLOCK;
                 else if (va == TD_ACT_GTOD) ps->act = ACT_GTOD;
