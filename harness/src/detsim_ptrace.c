@@ -940,7 +940,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             if (pe->kind != DS_PEV_DISK_ERRNO || pe->err == 0) continue;
             if (!ds_window_active(pe, S->seq)) continue;
             if (!fc_count_allows((unsigned long long)pe->fired, (unsigned long long)pe->count)) continue;
-            if (!fc_pct_fires((unsigned long long)pe->pct, S->cfg.seed, S->seq)) continue;
+            if (pe->pct > 0 && !fc_pct_fires((unsigned long long)pe->pct, S->cfg.seed, S->seq)) continue;
             int is_stdio = (nr == DS_NR_read || nr == DS_NR_write || nr == DS_NR_pread64 ||
                             nr == DS_NR_pwrite64 || nr == DS_NR_fsync || nr == DS_NR_fdatasync ||
                             nr == DS_NR_fsync_range) && (long)a[0] >= 0 && (long)a[0] <= 2;
