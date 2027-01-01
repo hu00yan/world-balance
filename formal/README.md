@@ -236,3 +236,51 @@ Mapping to source: `kernel/a4/src/detsim_eff.c` (clock/time hook),
 `kernel/a3/src/apply_rng_patch.py` (SplitMix64 per-task stream),
 `kernel/a2/src/detsched.bpf.c` + `kernel/laneA/src/fifo.bpf.c` (FIFO). Full
 contract tables and gaps: [`docs/interface-contracts.md`](../docs/interface-contracts.md).
+
+
+# Chaos Mesh compiler: totality + refinement (N-13)
+
+Added 2027-01-01. `wb seed from-chaosmesh` compiles a Chaos Mesh CR
+(`chaos-mesh.org/v1alpha1`) into a detsim-seed v1 file, or refuses it explicitly.
+`formal/ChaosMesh.lean` models the **decision function** (parsed CR → one
+canonical event | explicit `Refusal`), and `formal/ChaosVectors.lean` refines
+the real C++ decision path on generated CRs.
+
+| theorem | statement (informal) |
+|---|---|
+| `compile_outcome` | **totality**: every parsed CR either compiles or returns an explicit `Refusal` |
+| `refusal_reason_nonempty` | every refusal carries a non-empty reason string |
+| `compile_emit_wellformed` | every emitted event is a well-formed canonical seed event (known op, pct 0..100, ops ≥ 1, no whitespace path, kill signal 9/15, ...) |
+| `compile_emits_single` | a compiled seed carries exactly one canonical event |
+| `time_emit_mapping` / `net_emit_mapping` / `io_emit_mapping` / `pod_emit_mapping` | **supported fields map exactly**: the emitted event fields are exactly the parsed CR fields (`clock.jump.ms = parse(timeOffset)`, `net.loss.pct = spec.loss.loss`, IOChaos errno/ops/pct/path, PodChaos signal from gracePeriod, ...) |
+| `time_emits_of_valid` | the supported TimeChaos input always compiles (never spuriously refused) |
+| `io_unsupported_action_refused`, `io_latency_refused`, `io_attrOverride_refused`, `io_mistake_refused` | unsupported IOChaos actions refuse |
+| `io_missing_errno_refused`, `io_zero_errno_refused`, `io_bad_errno_refused` | bad errno refuses |
+| `io_methods_not_list_refused`, `io_methods_unsupported_refused` | methods not a list / unsupported-only methods refuse |
+| `io_percent_zero_refused`, `io_percent_range_refused`, `io_path_whitespace_refused` | percent 0 / out of range and whitespace paths refuse |
+| `net_unsupported_action_refused` + `net_partition_refused`, `net_duplicate_refused`, `net_corrupt_refused`, `net_bandwidth_refused` | NetworkChaos non-loss/delay actions refuse |
+| `net_loss_missing_refused`, `net_loss_bad_pct_refused`, `net_loss_range_refused` | loss without a 0..100 percentage refuses |
+| `net_delay_missing_refused`, `net_delay_bad_latency_refused` | delay without a parseable latency refuses |
+| `pod_unsupported_action_refused` | unsupported PodChaos actions refuse |
+| `time_bad_offset_refused`, `time_zero_offset_refused` | missing/zero/non-parseable timeOffset refuses |
+| `unknown_kind_refused` | any kind outside the four supported ones refuses |
+| `compileTime_duration_noted`, `compilePod_duration_noted` | dropped wall-clock `duration` is always recorded in the notes (no silent approximation) |
+| `chaos_vectors_ok` | `checkVectors chaosVectorsData = true` by `native_decide`: the Lean model matches the real `wb` outcome (compiled hash or exact refusal message) on all 141 generated vectors |
+
+**Refinement vectors.** `formal/gen_chaosmesh_vectors.py` generates 141 CRs
+covering all four kinds, annotation shapes, invalid/missing fields and every
+documented refusal class, writes each YAML, runs the FTLC-built
+`wb seed from-chaosmesh` and records the outcome (`ok` + canonical hash, or
+`refused` + exact message) as `formal/chaosmesh_vectors.txt`. `ChaosVectors.lean`
+embeds that table and proves `checkVectors chaosVectorsData = true` by
+`native_decide`. The world-balance CI job re-runs the generator with `--check`
+against the freshly built `wb`, so drift in the C++ decision path fails CI as
+well as the Lean build. (The YAML-subset reader itself is a total parser that
+returns a tree plus an optional error; any error exits 2 before the decision
+function runs, so the decision model starts at the parsed CR and still covers
+the top-level shape checks: missing kind/spec, bad `wb.dev/*` annotations,
+unknown kind.)
+
+Note on the v1.1 semantics: `percent: 50` now compiles to `pct=50` and a
+path filter to `path=...` (seed v1.1 has both fields); percent 0 / out of range
+and whitespace paths are the refusals, not `percent != 100`.
