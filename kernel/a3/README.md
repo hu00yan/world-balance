@@ -8,7 +8,7 @@ generated inside the kernel from a per-task stream.
 Everything ran on the boxd machine `egress-a` in `/home/boxd/detsimA` (the lane A patched
 6.12.99 tree; vDSO/timekeeping patches already applied) and `/home/boxd/detsimA3`.
 
-## Design (files patched by `src/apply_rng_patch.py`)
+## Design (files patched by `src/apply_rng_patch.cpp`)
 
 - `include/linux/sched.h`: adds opaque per-task state to `task_struct`:
   `detsim_rng_key`, `detsim_rng_ctr`, `detsim_rng_fork_seq`, `detsim_rng_active`.
@@ -80,7 +80,7 @@ cycles vs baseline 2037–2162. In-scope optin `getrandom(16)` = 1554–1584, ma
 
 ## Files
 
-- `src/apply_rng_patch.py` — idempotent kernel patch script (all 5 files above).
+- `src/apply_rng_patch.cpp` — idempotent kernel patch script (all 5 files above).
 - `src/t_detrng.c` — guest test/benchmark binary (`global`, `optin`, `bench [N] [scope]`),
   built with `~/ftlc -O2`.
 - `src/detrng_bech.c` — kernel module benchmark for `get_random_u64/u32/bytes` (built with
@@ -93,12 +93,12 @@ cycles vs baseline 2037–2162. In-scope optin `getrandom(16)` = 1554–1584, ma
 
 ```sh
 # from this handoff directory, push sources to egress-a once:
-for f in apply_rng_patch.py t_detrng.c detrng_bech.c init build_initrd_a3.sh; do
+for f in apply_rng_patch.cpp t_detrng.c detrng_bech.c init build_initrd_a3.sh; do
   boxd machine cp src/$f egress-a:/home/boxd/detsimA3/$f
 done
 
 # on egress-a:
-cd /home/boxd/detsimA && python3 /home/boxd/detsimA3/apply_rng_patch.py
+cd /home/boxd/detsimA && /home/boxd/detsimA3/apply_rng_patch
 cd /home/boxd/detsimA/linux-6.12.99 && make -j8 bzImage        # ~4 min (sched.h touch)
 cd /home/boxd/detsimA3
 ~/ftlc -O2 -o t_detrng t_detrng.c

@@ -8,7 +8,7 @@ same per-node trace hash, on every arm.
   one process under one virtual-nanosecond event heap (FoundationDB-style).
 - **Arm A — socket lockstep** (`multid coord` + N × `multid node`): a shared
   logical-clock coordinator drives separate node processes over a Unix socket.
-- **QEMU arm** (`cmd/guestd` + `scripts/coord_qemu.py`): the same node code as
+- **QEMU arm** (`cmd/guestd` + `scripts/coord_qemu.cpp`): the same node code as
   `/init` inside real QEMU TCG guests, gated step-by-step with QMP `stop`/`cont`.
 - **Control** (`wallmulti`): wall clock + real UDP; same protocol, diverges.
 
@@ -56,15 +56,15 @@ probability (`100` = link down).
 ./bin/multid sim --nodes 2 --seed 7 --end-ms 100 \
   --fault-node 1 --fault-pct 100 --fault-from-ms 20 --fault-to-ms 40
 
-# QEMU arm (identical flags on coord_qemu.py / scale.py / verify.py)
-python3 scripts/coord_qemu.py --nodes 2 --seed 7 --end-ms 100 \
+# QEMU arm (identical flags on coord_qemu.cpp / scale.cpp / verify.cpp)
+./bin/coord_qemu --nodes 2 --seed 7 --end-ms 100 \
   --fault-node 1 --fault-pct 100 --fault-from-ms 20 --fault-to-ms 40
 ```
 
 Measured (seed=7, N=2, 100 ms, node 1 link down 20–40 ms):
 `sent=311 delivered=231 dropped=78`, node0 `57fa697f43296147` (784 events),
 node1 `f0d8b8ad6cee1c3c` (822 events) — QEMU and sim hashes are byte-identical.
-Verified on egress-a with `scripts/verify.py --nodes 2 --seed 7 --end-ms 100
+Verified on egress-a with `scripts/verify.cpp --nodes 2 --seed 7 --end-ms 100
 --fault-node 1 --fault-pct 100 --fault-from-ms 20 --fault-to-ms 40` (sim1 =
 sim2 = qemu1 = qemu2 for both nodes, RESULT: PASS).
 
@@ -79,7 +79,7 @@ with each other and with the straight-through run (the simulator baseline).
 
 ```sh
 # one arm directly
-cd cluster && python3 scripts/coord_qemu.py --nodes 2 --seed 7 --end-ms 100 \
+cd cluster && ./bin/coord_qemu --nodes 2 --seed 7 --end-ms 100 \
   --kernel .cache/vmlinuz-virt --snapshot-step 200
 # or with the baseline + double-run check
 make cluster-time-travel
@@ -119,14 +119,14 @@ make cluster               # build + tests
 # larger / longer runs
 cd cluster
 ./bin/multid sim --nodes 8 --seed 7 --end-ms 1000 --out out/sim8_1000
-python3 scripts/scale.py --nodes 8 --seed 7 --end-ms 1000 --out out/scale8_1000 --kernel .cache/vmlinuz-virt
+./bin/scale --nodes 8 --seed 7 --end-ms 1000 --out out/scale8_1000 --kernel .cache/vmlinuz-virt
 # time travel (also `make cluster-time-travel` from repo root)
-python3 scripts/verify.py --nodes 2 --seed 7 --end-ms 100 --kernel .cache/vmlinuz-virt --time-travel-step 200
+./bin/verify --nodes 2 --seed 7 --end-ms 100 --kernel .cache/vmlinuz-virt --time-travel-step 200
 ```
 
 `scripts/get_kernel.sh` downloads Alpine `vmlinuz-virt` (6.6.x, ~10.8 MB) into
 `cluster/.cache/` if missing; `WB_KERNEL` overrides the path. CI runs
-`.github/workflows/cluster.yml` (Go tests + QEMU N=2 10 ms verify on
+`.github/workflows/cluster.yml` (C++ lockstep_test + QEMU N=2 10 ms verify on
 ubuntu-latest, QEMU + cpio installed).
 
 ## Files
@@ -136,8 +136,8 @@ ubuntu-latest, QEMU + cpio installed).
 - `internal/sim/` — shared-clock event scheduler + fault plan + tests
 - `cmd/multid/` — `sim`, `coord`, `node`, `wallmulti` modes
 - `cmd/guestd/` — linux/amd64 `/init` guest actor (serial JSON over ttyS1)
-- `scripts/coord_qemu.py` — QEMU guest coordinator (QMP stop/cont, shared clock, faults)
-- `scripts/verify.py`, `scripts/scale.py` — hash comparison and scale/memory runner
+- `scripts/coord_qemu.cpp` — QEMU guest coordinator (QMP stop/cont, shared clock, faults)
+- `scripts/verify.cpp`, `scripts/scale.cpp` — hash comparison and scale/memory runner
 - `scripts/run_lockstep.sh`, `scripts/matrix.sh`, `scripts/run_wall.sh` — local helpers
 - `scripts/get_kernel.sh` — Alpine kernel fetcher
 - `.github/workflows/cluster.yml` — CI minimal scale (N=2, 10 ms)

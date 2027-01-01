@@ -72,7 +72,7 @@ are observationally interchangeable. Repeats are allowed (no uniqueness is
 promised by `getrandom(2)` either); freshness is tracked at the counter level.
 
 **Implementation model** (`detsim_mix64`, `detsim_rng_next64`, `detsim_rng_fill`
-in `kernel/a3/src/apply_rng_patch.py`): `next64 key ctr = mix64(key ^
+in `kernel/a3/src/apply_rng_patch.cpp`): `next64 key ctr = mix64(key ^
 (ctr * 0xD6E8FEB86659FD93))`, little-endian bytes, up to 8 bytes per
 counter increment (per-task counter starts at 0 and is pre-incremented).
 
@@ -128,7 +128,7 @@ kernel route are instances of the same `SchedContract` with equal order.
 `formal/ContractSim.lean` (`contractsim`) emits the **same JSON schema** from
 the Lean models (virtual clock, seed-derived RNG stream, FIFO scheduler).
 
-`formal/diff/semantic_diff.py` checks each arm against the contract:
+`formal/diff/semantic_diff.cpp` checks each arm against the contract:
 valid timespecs, per-clock monotonicity, step bound, granularity (virtual),
 epoch floor, realtime ≥ monotonic, exact RNG lengths, scheduler liveness (all
 enqueued tasks ran, no duplicate), FIFO order and same-seed determinism, and a

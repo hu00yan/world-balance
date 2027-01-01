@@ -11,11 +11,8 @@ ln -sf busybox initrd/bin/sh
 cp src/init initrd/init
 cp detsim_eff workload workload_ttl workload_faults initrd/
 cp src/faults/*.seed initrd/ 2>/dev/null || true
-cp ~/detsimA/a2/detsched.bpf.o ~/detsimA/a2/src/scxrun.py initrd/
+cp ~/detsimA/a2/detsched.bpf.o ~/detsimA/a2/src/scxrun initrd/
 mkdir -p initrd/usr/bin initrd/usr/lib
-cp /usr/bin/python3.12 initrd/usr/bin/python3
-ln -sf python3 initrd/usr/bin/python3.12
-cp -a /usr/lib/python3.12 initrd/usr/lib/
 mkdir -p initrd/lib/x86_64-linux-gnu initrd/lib64
 for l in libc.so.6 libm.so.6 libz.so.1 libexpat.so.1 libbpf.so.1 libelf.so.1 libzstd.so.1 libffi.so.8; do
   cp /lib/x86_64-linux-gnu/$l initrd/lib/x86_64-linux-gnu/ 2>/dev/null || echo "missing $l"

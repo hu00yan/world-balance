@@ -27,19 +27,19 @@ the crashed leader is frozen with QMP.
 make cluster-raft-multiverse RAFT_RUNS=4   # 3 guests, savevm/loadvm, 4 runs
 ```
 
-Implementation: `raft_clock_branch3.py` snapshots at `FAULT_READY`, replays
+Implementation: `raft_branch3.cpp` snapshots at `FAULT_READY`, replays
 branch A/B from the same checkpoint, and compares against the two baselines;
-`raft_clock_coord3.py` and `main.go` carry the 3-node/fault protocol. See
+`raft_coord3.cpp` and `main.cpp` carry the 3-node/fault protocol. See
 `docs/raft-demo.md` for the one-command demo record and narration script.
 
-`main.go` is a guest `/init` that links unmodified `github.com/hashicorp/raft
+`main.cpp` is a guest `/init` that links unmodified `github.com/hashicorp/raft
 v1.7.2` with **default Raft config** (no timeout overrides) over a TCP relay
 between two QEMU TCG guests. It loads the Alpine `vmlinuz-virt` 6.6.134 kernel
 modules, brings up virtio-net, bootstraps a 2-node cluster, and applies 20 fixed
 `set k<i> <splitmix64(seed,i)>` commands from the leader.
 
 A `governor` goroutine in the guest opens `/dev/ttyS1` (a QEMU chardev socket).
-`raft_clock_coord.py` drives both guests against one shared virtual timeline:
+`raft_coord.cpp` drives both guests against one shared virtual timeline:
 
 1. stop both VMs with QMP;
 2. advance a global deadline `D` by `--slice-ms` (20 ms);
@@ -69,7 +69,7 @@ clock root cause.
 
 ## 3-node cluster + deterministic leader crash (4/4)
 
-`main.go` accepts `nodes=N` and `fault_k=K`; `raft_clock_coord3.py` gates three
+`main.cpp` accepts `nodes=N` and `fault_k=K`; `raft_coord3.cpp` gates three
 QEMU guests against one shared deadline and relays their TCP frames. With
 `--fault --fault-k 8`, the bootstrap leader (node 0) prints `FAULT_READY` after
 the eighth applied command, calls `r.Shutdown()` on its Raft instance, and the
@@ -108,11 +108,11 @@ and extracts failover, net_failover and virtio_net modules for the guest.
 
 ## Files
 
-- `main.go` — Raft guest driver + governor (Go, default Raft config)
+- `main.cpp` — Raft guest driver + governor (Go, default Raft config)
 - `relay/` — pure-Go TCP Ethernet relay used as QEMU socket netdev switch
-- `raft_clock_coord.py` — shared-clock QMP/chardev coordinator for 2 nodes (uses `../scripts/coord_qemu.py` transports)
-- `raft_clock_coord3.py` — 3-node coordinator with optional deterministic leader crash
-- `raft_clock_branch3.py` — 3-node savevm/loadvm multiverse replay: branch A vs branch B
+- `raft_coord.cpp` — shared-clock QMP/chardev coordinator for 2 nodes (uses `../scripts/coord_qemu.cpp` transports)
+- `raft_coord3.cpp` — 3-node coordinator with optional deterministic leader crash
+- `raft_branch3.cpp` — 3-node savevm/loadvm multiverse replay: branch A vs branch B
 - `build_initrd.sh` — guest initramfs builder
 - `go.mod`, `go.sum` — hashicorp/raft v1.7.2
 

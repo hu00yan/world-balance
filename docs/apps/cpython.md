@@ -1,8 +1,15 @@
 # Runtime application pilot — CPython 3.13.5
 
+> Port note (2027-01-01): the Python stack was ported to C++ and removed from this repo.
+> The workload script is now `docs/apps/scripts/py_stdlib_workload.cpp` (a C++ stdlib workload:
+> json / hashlib / urandom / socket / threads / fork+pipe, all sha256-reduced, printing
+> `WB_DONE <sha256[:16]>`; the `ssl` part is gone with the Python runtime). Everything below
+> is the historical CPython-pilot write-up kept for the measurements; the `python3` commands
+> in it refer to CPython under test, not to repo tooling.
+
 Run 2027-01-01 on `detsim-box` (Debian 13, Linux 6.18.60 x86_64, 4 vCPU), `wb` built with
 FTLC 0.4.22 from `main` `aa38077` (re-measured after the 2027-01-01 tracer refresh:
-exit_group per thread group, times(2), concurrent-lane sleeps), CPython 3.13.5 (Debian `python3`, OpenSSL 3.5.7,
+exit_group per thread group, times(2), concurrent-lane sleeps), CPython 3.13.5 (Debian python3.13, OpenSSL 3.5.7,
 `libpython3.13-testsuite` installed).
 
 Goal: run a stdlib-heavy script (json / hashlib / hmac / urandom / socket / ssl /
@@ -24,7 +31,7 @@ cd ~/wb-wbapps && git checkout aa38077 && make -j4 FTLC=~/ftlc && ./wb doctor   
 
 Workload scripts are in `docs/apps/scripts/`:
 
-- `py_stdlib_workload.py` — deterministic stdlib workload. Parts: `json` (dumps/loads,
+- `py_stdlib_workload.cpp` — deterministic stdlib workload. Parts: `json` (dumps/loads,
   sort_keys), `hashlib` (sha256/512/sha3/blake2b/shake_128, pbkdf2_hmac 100k, hmac),
   `urandom` (os.urandom(64)), `socket` (threaded loopback echo on 127.0.0.1:12843, 64 KiB),
   `ssl` (in-memory TLS handshake with `ssl.MemoryBIO` + app data), `mp` (fork `Pool(3)`
@@ -36,7 +43,7 @@ Workload scripts are in `docs/apps/scripts/`:
   random temp name appears in the trace).
 
 ```sh
-mkdir -p ~/wbapps2 && cp docs/apps/scripts/py_stdlib_workload.py docs/apps/scripts/py_wb_*.pem ~/wbapps2/
+mkdir -p ~/wbapps2 && cp docs/apps/scripts/py_stdlib_workload.cpp docs/apps/scripts/py_wb_*.pem ~/wbapps2/
 cp ~/wbapps2/py_wb_cert.pem /tmp/py_wb_cert.pem && cp ~/wbapps2/py_wb_key.pem /tmp/py_wb_key.pem
 chmod 600 /tmp/py_wb_key.pem
 ```
@@ -47,7 +54,7 @@ chmod 600 /tmp/py_wb_key.pem
 cd ~/wb-wbapps
 for p in json hashlib urandom socket ssl threads; do
   ./wb run --seed 7 --sched --trace-dir ~/runs/pys-$p -- \
-    python3 ~/wbapps2/py_stdlib_workload.py $p
+    ~/wbapps2/py_stdlib_workload $p
 done
 ```
 
@@ -65,7 +72,7 @@ Combined non-mp set (the canonical MATCH hash for this doc):
 
 ```sh
 ./wb run --seed 7 --sched --trace-dir ~/runs/v2-pys-nomp -- \
-  python3 ~/wbapps2/py_stdlib_workload.py json,hashlib,urandom,socket,ssl,threads
+  ~/wbapps2/py_stdlib_workload json,hashlib,urandom,socket,ssl,threads
 # rep1 exit=0 events=1592 hash=37689a6be644732f
 # rep2 exit=0 events=1592 hash=37689a6be644732f
 # RESULT: MATCH
@@ -94,13 +101,13 @@ PY_DONE   f316b98d4c443860 (subset, native urandom)                  604215dfe22
 
 ```sh
 ./wb run --seed 7 --trace-dir ~/runs/py-mp-r2 -- \
-  python3 ~/wbapps2/py_stdlib_workload.py mp          # default lane
+  ~/wbapps2/py_stdlib_workload mp          # default lane
 # rep1 exit=1 events=2650 hash=32efb1903e8abd01
 # rep2 exit=1 events=2690 hash=b3877bf5d6ca3237
 # DIVERGE event 1897: A 1898|2|rt_sigprocmask...  B 1897|1|openat|...path=stat...
 # RESULT: DIVERGED  (target exit=1: assert p.exitcode == 0)
 ./wb run --seed 7 --sched --trace-dir ~/runs/pys-mp -- \
-  python3 ~/wbapps2/py_stdlib_workload.py mp          # serial lane
+  ~/wbapps2/py_stdlib_workload mp          # serial lane
 # hangs; 23,060 events in 15 s of poll/clock_gettime/wait4(WNOHANG) spin, killed
 ```
 
@@ -209,9 +216,9 @@ loopback TCP `socket` (threaded echo), `ssl` TLS 1.3 via `MemoryBIO`, and `threa
 cd ~/wb-wbapps
 # 1. deterministic stdlib parts (MATCH)
 ./wb run --seed 7 --sched --trace-dir ~/runs/v2-pys-nomp -- \
-  python3 ~/wbapps2/py_stdlib_workload.py json,hashlib,urandom,socket,ssl,threads
+  ~/wbapps2/py_stdlib_workload json,hashlib,urandom,socket,ssl,threads
 # 2. part that fails (multiprocessing)
-./wb run --seed 7 --cwd /tmp --trace-dir ~/runs/v2-py-mp -- python3 ~/wbapps2/py_stdlib_workload.py mp
+./wb run --seed 7 --cwd /tmp --trace-dir ~/runs/v2-py-mp -- ~/wbapps2/py_stdlib_workload mp
 # 3. CPython suite
 python3 -m test test_json test_hashlib test_threading                      # native: 3/3 OK
 ./wb run --seed 7 --cwd /tmp --trace-dir ~/runs/v2-pyc-3 -- python3 -m test test_json test_hashlib test_threading

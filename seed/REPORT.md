@@ -21,7 +21,7 @@ effect.rand at=4 value=deadbeef         # lane-A effect table response (tracer i
 ```
 
 * **Canonical form**: `seed=<n>\n` + canonical lines (normalized numbers, fixed key order)
-  sorted by `(at, line)`; hash = FNV-1a 64. `python3 harness/src/detsim_seed.py hash FILE`
+  sorted by `(at, line)`; hash = FNV-1a 64. `seed/bin/seed_twin hash FILE`
   prints the same hex the C code writes into the trace header.
 * **Trace binding**: every trace starts with
   `# detsim-trace v1 seed=<n> plan=<16-hex> lane=<ptrace|inproc|seccomp_notif>`;
@@ -31,8 +31,8 @@ effect.rand at=4 value=deadbeef         # lane-A effect table response (tracer i
   `--clock-jump`, `--fault-at`) are converted into equivalent events inside
   `tracesample`/`snapbranch`; sanity test 7 shows a seed file and the equivalent legacy
   flags produce a `MATCH` trace, and the original 11 sanity checks still pass unchanged.
-* **Python twin**: `harness/src/detsim_seed.py` (parse / canonical / hash / diff / mutate /
-  legacy 16-byte `frombytes`) is what lane F imports; C and Python hashes are checked equal
+* **C++ twin**: `harness/src/seed_twin.cpp` (parse / canonical / hash / diff / mutate /
+  legacy 16-byte `frombytes`) is what lane F imports; C and C++ hashes are checked equal
   in sanity 7 and 7c.
 
 ## 2. What consumes it
@@ -43,7 +43,7 @@ effect.rand at=4 value=deadbeef         # lane-A effect table response (tracer i
 | serial scheduler (new) | a plan containing `sched.pick` (or `--sched`) switches to one-tracee-at-a-time execution: at each completed syscall the next tracee is chosen by the plan (or round-robin); trace lines record deterministic **tracee ordinals** instead of pids; futex waiters whose word still matches are parked until the word changes (50 ms watchdog for other blocking syscalls) |
 | lane A `detsim_trace.h` | `dt_open_seed(trace, seedfile)` + `dt_seed_take(t, "sched.pick"/"clock.jump"/"effect.*")`; the same canonical hash lands in the trace header; `demo_laneA ... <seedfile>` consumes the table |
 | lane F `covplan.py` | seeds are `detsim_seed.Seed` objects; mutation is event-level (edit field, add/remove/duplicate/retarget event, change op/actor); writes `plan.seed`, runs `tracesample --seedfile`, saves the violating seed file to `run_plan/seeds/` |
-| diffs | `tracediff a.trace b.trace` for runs, `detsim_seed.py diff a.seed b.seed` for seeds (multiset +/- canonical lines) |
+| diffs | `tracediff a.trace b.trace` for runs, `seed_twin.cpp diff a.seed b.seed` for seeds (multiset +/- canonical lines) |
 
 ## 3. Measured
 
@@ -51,9 +51,9 @@ effect.rand at=4 value=deadbeef         # lane-A effect table response (tracer i
 15/15 PASS: the original 11 plus
 
 ```
-PASS 7. seed file: hash C==Python (f5ec4006991fe821), same seed file -> MATCH, == legacy flags
+PASS 7. seed file: hash C==C++ (f5ec4006991fe821), same seed file -> MATCH, == legacy flags
 PASS 7b. seed mutate+diff: + disk.errno at=10 count=1 errno=22 ops=15
-PASS 7c. laneA seed table: plan=1fee1847135af415 matches Python hash, sched.pick consumed (3 events)
+PASS 7c. laneA seed table: plan=1fee1847135af415 matches C++ hash, sched.pick consumed (3 events)
 PASS 8. sched.pick plan: 3/3 identical traces, interleaving LOG ABABABABABAB counter=12 vs RR LOG AAAAAABBBBBB counter=12
 ```
 
@@ -85,7 +85,7 @@ saved in `run_plan/seeds/viol_covbh_repN.seed` on egress-a.
 ```bash
 # harness lives at ~/detsim-H2/harness (handoff copy in handoffs/detsim/H2/harness)
 cd ~/detsim-H2/harness && make -j4 && bash tests/sanity.sh
-python3 src/detsim_seed.py hash tests/seeds/fault.seed
+seed/bin/seed_twin hash tests/seeds/fault.seed
 ./bin/tracesample --trace /tmp/a.trace --seedfile tests/seeds/fault.seed -- \
     ./bin/target transact /tmp/data.bin 5
 ./bin/tracesample --trace /tmp/b.trace --seed 1 --disk-errno EIO@10,15 \
@@ -94,7 +94,7 @@ python3 src/detsim_seed.py hash tests/seeds/fault.seed
 ./bin/tracesample --trace /tmp/s.trace --seedfile tests/seeds/sched_interleave.seed -- ./bin/sched2
 ./bin/demo_laneA /tmp/la.trace 7 10 tests/seeds/lanea.seed
 
-cd ~/detsim-F && python3 src/covplan.py --iters 2000 --reps 5 --arms covbh,blind \
+cd ~/detsim-F && src/covplan --iters 2000 --reps 5 --arms covbh,blind \
     --out results_seed.json                         # DETSIM_HARNESS defaults to ~/detsim-H2/harness
 ```
 

@@ -24,7 +24,7 @@ threads + pointer-argument digests).**
 
 ## Native 3-node cluster + SQL workload
 
-Workload `docs/apps/scripts/tidb-wbsql.go` (go-sql-driver/mysql): drop/create
+Workload `docs/apps/scripts/tidb-wbsql.cpp` (go-sql-driver/mysql): drop/create
 database, `CREATE TABLE t(id INT PRIMARY KEY, k VARCHAR(32), v BIGINT)`, 64
 rows from `splitmix64(seed+i)`, a transaction updating 16 rows, delete
 `id >= 56`, ordered scan FNV-1a, `SUM(v)` as string, `COUNT`.
@@ -45,16 +45,16 @@ Same seed → identical hash; seed 8 differs.
 
 ## Multi-node lockstep path (`cluster/` guest coordinator, 4 QEMU guests)
 
-Built like the Raft demo (`cluster/raft/raft_clock_coord3.py`), extended to the
+Built like the Raft demo (`cluster/raft/raft_coord3.cpp`), extended to the
 real TiDB components:
 
-- `docs/apps/scripts/tidb-guestinit.go` — static Go `/init`: mounts
+- `docs/apps/scripts/tidb-guestinit.cpp` — static Go `/init`: mounts
   proc/sys/devtmpfs + tmpfs on `/data`, loads the Alpine 6.6.134 virtio-net
   modules, sets `eth0` (10.0.0.1..4) + brings `lo` up, starts one **unmodified**
   component (`pd-server`, `tikv-server`, `tidb-server`; `wbsql` on the client
   guest), and runs the `/dev/ttyS1` governor JSON protocol
   (`hello` / `sync` / `runto <ns>` / `done`) in a goroutine.
-- `docs/apps/scripts/tidb-clock-coord.py` — launches 4 QEMU guests
+- `docs/apps/scripts/tidb-clock-coord.cpp` — launches 4 QEMU guests
   (pd 1 GB, tikv 4 GB, tidb 3 GB, client 512 MB), L2 socket-netdev relay,
   advances a shared deadline `D` in 100 ms slices: `cont` every guest, send
   `runto base+D`, QMP-`stop` it when the governor reports `done`.
@@ -66,7 +66,7 @@ real TiDB components:
 
 ```sh
 cd ~/wbapps-p1/tidb-lockstep
-python3 tidb_clock_coord.py --out out/run_e --max-virtual-ms 40000 --slice-ms 100 --max-wall-s 600
+docs/apps/scripts/tidb-clock-coord --out out/run_e --max-virtual-ms 40000 --slice-ms 100 --max-wall-s 600
 ```
 
 Measured (run e, 2026-01-01):
@@ -188,8 +188,8 @@ correct but very slow on the Go test workload.
 
 ## Files
 
-- `docs/apps/scripts/tidb-wbsql.go`, `tidb-guestinit.go`,
-  `tidb-clock-coord.py`, `tidb-build-initrd.sh`
+- `docs/apps/scripts/tidb-wbsql.cpp`, `tidb-guestinit.cpp`,
+  `tidb-clock-coord.cpp`, `tidb-build-initrd.sh`
 
 ## Round 2 re-test of `pkg/parser` under wb (main `105f9bc`, 2027-01-01, egress-b)
 

@@ -1,6 +1,6 @@
 > **world-balance layout.** The seed-event loop is now C++23 inside `wb` (`src/wb/cmd_covloop.cpp`;
-> `wb covloop`), with `workload/kvd3.cpp` and `seeds/ops.seed`. `src/covloop.py` is the older
-> DynamoRIO drcov loop (needs DynamoRIO installed — see section 1 below) and `src/analyze.py`
+> `wb covloop`), with `workload/kvd3.cpp` and `seeds/ops.seed`. `src/covloop.cpp` is the older
+> DynamoRIO drcov loop (needs DynamoRIO installed — see section 1 below) and `src/analyze.cpp`
 > parses its JSON. From the repo root:
 >
 > ```sh
@@ -24,7 +24,7 @@ measured against a no-feedback baseline.
 | **FTLC sancov** | **not available**: `ftlc -fsanitize-coverage=trace-pc-guard` -> `ftlc: error: '-fsanitize-coverage=trace-pc-guard' is not supported by FTLC yet` |
 | **perf branch stack** | perf not installed; `perf_event_paranoid=2` |
 | **QEMU plugin** | no qemu-user; qemu-system TCG plugin path exists but no drcov plugin .so shipped; QEMU user mode would be a second backend |
-| **DynamoRIO drcov** | **works** with FTLC static binaries (no clang/sancov needed). Installed at `~/detsim-F/tools/DynamoRIO-Linux-11.92.20811`; `drrun -c .../libdrcov.so -dump_text -- <binary>` writes `drcov.<name>.<pid>.0000.proc.log` with a Module Table + `module[id]: 0xoffset, size` basic-block list; parsed in `src/covloop.py` (243 blocks on the initial kvd seed, 97 on the vm seed) |
+| **DynamoRIO drcov** | **works** with FTLC static binaries (no clang/sancov needed). Installed at `~/detsim-F/tools/DynamoRIO-Linux-11.92.20811`; `drrun -c .../libdrcov.so -dump_text -- <binary>` writes `drcov.<name>.<pid>.0000.proc.log` with a Module Table + `module[id]: 0xoffset, size` basic-block list; parsed in `src/covloop.cpp` (243 blocks on the initial kvd seed, 97 on the vm seed) |
 
 Caveat found: `drrun -follow_children` on the ptrace-based `tracesample` harness does NOT
 instrument the traced child (the child's drcov log is empty). So coverage currently comes
@@ -32,7 +32,7 @@ from a workload run under DR directly, not from the detsim ptrace tracer path.
 
 ## 2. Loop
 
-`src/covloop.py`: seed bytes -> write seed file -> `drrun -c libdrcov.so -dump_text -- target seed`
+`src/covloop.cpp`: seed bytes -> write seed file -> `drrun -c libdrcov.so -dump_text -- target seed`
 -> parse blocks for the target module -> if new blocks: append candidate to corpus -> mutate
 (havoc: bitflip, set-byte, add-byte, insert, delete, duplicate, splice, truncate, extend)
 -> next round. Records per iteration: cumulative block count, new-block count, workload
@@ -87,9 +87,9 @@ cd ~/detsim-F
 # (download: https://github.com/DynamoRIO/dynamorio/releases/download/cronbuild-11.92.20811/DynamoRIO-Linux-11.92.20811.tar.gz)
 ~/ftlc -O2 -o kvd workload/kvd.c
 ~/ftlc -O2 -o vm  workload/vm.c
-python3 src/covloop.py --target vm  --iters 1000 --reps 5 --arms cov,blind,mixcand --out results_vm.json
-python3 src/covloop.py --target kvd --iters 2000 --reps 4 --arms cov,blind,mixcand --out r2000.json
-python3 src/analyze.py results_vm.json   # kvd json is the older format, see report
+ftlc -O2 -o bin/covloop src/covloop.cpp && bin/covloop --target vm  --iters 1000 --reps 5 --arms cov,blind,mixcand --out results_vm.json
+ftlc -O2 -o bin/covloop src/covloop.cpp && bin/covloop --target kvd --iters 2000 --reps 4 --arms cov,blind,mixcand --out r2000.json
+covloop/bin/analyze results_vm.json   # kvd json is the older format, see report
 ```
 
 ## 5. What this can / cannot find

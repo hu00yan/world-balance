@@ -7,7 +7,7 @@ record → replay×2 arm for the device faces that need replay.
 
 Guest workload = a 20-line `/bin/sh` script (`src/init.sh`) selecting a mode on the
 kernel command line: `mode=timers|block|net|serial|kbd`.  `timers` runs the existing
-Go probe binary (`~/detsim-b/probe.go`, clocks + rdtsc + getrandom + 4-thread mix).
+Go probe binary (`~/detsim-b/probe.cpp`, clocks + rdtsc + getrandom + 4-thread mix).
 
 ## TL;DR — what each device face needs
 
@@ -133,7 +133,7 @@ qrun.sh net n_rep1.log 120 $NET -icount shift=auto,rr=replay,rrfile=n.rr -serial
 ## 4. Serial input (ttyS0) — automatic in rr, no filter
 
 Host side: QEMU `-chardev socket,id=c0,host=127.0.0.1,port=NNN,server=on,wait=off
--serial chardev:c0`; `serq.py` connects, waits for guest `stty -F /dev/ttyS0 raw`
+-serial chardev:c0`; `serq.cpp` connects, waits for guest `stty -F /dev/ttyS0 raw`
 (`stty_ok`), sends `ABCDEFGHIJKLMNOPQRST`.  Guest `dd if=/dev/ttyS0 bs=1 count=20`,
 hashes the bytes.
 
@@ -146,7 +146,7 @@ With `shift=10,sleep=off` + rr=record: `nbytes=0` (input never reaches the guest
 With plain icount (no rr) the same input yields `nbytes=20 serial_in=4080c4dc…` — serial
 input is inherently nondeterministic without record, which is why rr records it.
 
-Commands: `python3 serq.py s_rec.log ABCDEFGHIJKLMNOPQRST 60 -icount shift=auto,rr=record,rrfile=s.rr`
+Commands: `./serq s_rec.log ABCDEFGHIJKLMNOPQRST 60 -icount shift=auto,rr=record,rrfile=s.rr`
 then replay with `""` as input and `rr=replay`.
 
 ## 5. Keyboard (PS/2 → evdev) — automatic in rr, no filter
@@ -164,7 +164,7 @@ With `shift=10,sleep=off` + rr=record the guest blocks forever on read (0 events
 `shift=10,sleep=on` record works (`kbd=de4d2a7d…`).  Plain icount (no rr) works
 (`kbd=d909df93…`) but is not replayable.
 
-Command: `python3 kbdq.py k_rec.log 90 --send -icount shift=auto,rr=record,rrfile=k.rr`
+Command: `./kbdq k_rec.log 90 --send -icount shift=auto,rr=record,rrfile=k.rr`
 
 ## 6. What QEMU refuses outright (measured/heard)
 
@@ -176,7 +176,7 @@ Command: `python3 kbdq.py k_rec.log 90 --send -icount shift=auto,rr=record,rrfil
 ## Files
 
 - `src/init.sh` — guest init (all modes); `src/qrun.sh`, `src/b3_run.sh` — run helpers
-  (start qemu, wait for `INIT_DONE`, kill); `src/serq.py`, `src/kbdq.py` — socket-chardev
+  (start qemu, wait for `INIT_DONE`, kill); `src/serq.cpp`, `src/kbdq.cpp` — socket-chardev
   and QMP-sendkey drivers.
 - `logs/` — 31 raw serial logs referenced above (`*.log`).
 - `b3-logs.tgz` — same logs, packed.

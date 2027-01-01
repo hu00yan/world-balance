@@ -1,6 +1,6 @@
 #!/bin/sh
 # Fetch the pinned eBPFOS CLI and the v0.1.0 release bundle used by this kit.
-# Requirements: git, python3 (>=3.12) with venv, network access to GitHub.
+# Requirements: git, an existing eBPFOS CLI (ebpfos or $EBPFOS) and network access to GitHub.
 # Installs nothing outside $EBPFOS_HOME (default ~/ebpfos-kit).
 set -eu
 ROOT=$(cd "$(dirname "$0")" && pwd)
@@ -19,12 +19,16 @@ if [ "$(git -C "$REPO" rev-parse HEAD 2>/dev/null || true)" != "$CLI_PIN" ]; the
   git -C "$REPO" fetch --depth 1 origin "$CLI_PIN"
   git -C "$REPO" checkout -q FETCH_HEAD
 fi
-if [ ! -x "$REPO/.venv/bin/ebpfos" ]; then
-  python3 -m venv "$REPO/.venv"
-  "$REPO/.venv/bin/pip" install -q -e "$REPO"
+EBPFOS_CLI=${EBPFOS:-$REPO/.venv/bin/ebpfos}
+if [ ! -x "$EBPFOS_CLI" ]; then
+  EBPFOS_CLI=$(command -v ebpfos || true)
+fi
+if [ -z "$EBPFOS_CLI" ] || [ ! -x "$EBPFOS_CLI" ]; then
+  echo "ebpfos CLI not found; install it in the external eBPFOS checkout or set EBPFOS=/path/to/ebpfos" >&2
+  exit 1
 fi
 if [ ! -f "$BUNDLE/manifest.json" ]; then
-  "$REPO/.venv/bin/ebpfos" --bundle "$BUNDLE" fetch
+  "$EBPFOS_CLI" --bundle "$BUNDLE" fetch
 fi
 (cd "$BUNDLE" && sha256sum -c "$ROOT/expected/bundle.sha256")
 echo "EBPFOS_HOME=$EBPFOS_HOME"

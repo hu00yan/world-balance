@@ -49,8 +49,8 @@ Measured on QEMU 8.2.2, single-vCPU Alpine guest (`b2/README.md`):
 
 Directories:
 
-- `b/` — lane B experiments (`exp*.py`, `exp*.sh`, `probe.go`): the first QEMU TCG
-  determinism probes and the snapshot/time-travel work (`exp3h.py`,
+- `b/` — lane B experiments (`exp*.py`, `exp*.sh`, `probe.cpp`): the first QEMU TCG
+  determinism probes and the snapshot/time-travel work (`exp3.cpp`,
   `qemu-8.2.2-detsim-b.patch`, see `report.md` §4).
 - `b2/` — lane B2: bench/matrix harness (`src/`), raw JSON results (`results/`), and the
   full write-up of the numbers above (`b2/README.md`).
@@ -68,12 +68,12 @@ and receives a different console input over the unix-socket serial chardev.
 
 `tree/` holds:
 
-- `detsim-tree` — the manager CLI (Python stdlib): `build | list | show | path | replay | direct | verify`.
+- `detsim-tree` — the manager CLI (C++): `build | list | show | path | replay | direct | verify`.
   Tree is `tree.json` (nodes carry `kind/parent/edge/hash`); the snapshot lives in `disk.qcow2`.
   Leaves are named with repeatable `--leaf NAME=INPUT` (default `leaf-a=alpha`, `leaf-b=beta`).
-- `treeguest.go` — static Go `/init`: prints `TREE_READY H0=<sha256>`, reads one line from
+- `treeguest.cpp` — static Go `/init`: prints `TREE_READY H0=<sha256>`, reads one line from
   `/dev/ttyS0`, prints `TREE_LEAF input=<line> H=<sha256(H0+input)>`, powers off.
-- `build-initramfs.sh` — builds `initramfs.cpio.gz` from `treeguest.go` and fetches `vmlinuz-virt`.
+- `build-initramfs.sh` — builds `initramfs.cpio.gz` from `treeguest.cpp` and fetches `vmlinuz-virt`.
 - `acceptance-egress-b.txt` — the clean-build transcript from egress-b.
 
 Run (needs Go + `cpio` + `curl`, and the patched QEMU 8.2.2 built from

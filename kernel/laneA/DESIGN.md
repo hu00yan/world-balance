@@ -189,7 +189,7 @@ project code). Config: DEBUG_INFO_BTF, SCHED_CLASS_EXT, FUNCTION_ERROR_INJECTION
 BPF_SYSCALL/JIT, FTRACE, DEBUG_FS.
 
 ### Step 1 — vDSO routed to the virtual clock (patch + measured)
-Patches (src/apply_patches.py):
+Patches (src/apply_patches.cpp):
 - `arch/x86/include/asm/vdso/gettimeofday.h`: `arch_vdso_clocksource_ok()` returns `false`
   → do_hres returns -1 → `__cvdso_clock_gettime`/`gettimeofday` take
   `clock_gettime_fallback` (raw syscall). This is the switch the clocksource alone could

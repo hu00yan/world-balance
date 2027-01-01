@@ -5,7 +5,7 @@ Everything here was run on the boxd machine `egress-a` (same filesystem as
 
 ## boxd kernel capability probe
 
-`probe3.py` (run as root: `sudo python3 probe3.py`) loads a 2-instruction BPF program with every
+`probe3.cpp` (run as root: `sudo ./probe3`) loads a 2-instruction BPF program with every
 program type via the raw `bpf()` syscall and prints the resulting fd or errno.
 
 Observed on 6.18.0-boxd6:

@@ -67,26 +67,26 @@ lake env lean Axioms.lean  # axiom audit: no sorryAx, only propext / Quot.sound
 # Seed: parser, canonicaliser and hash contract (Lean 4)
 
 Added 2026-12-31. `Seed.lean` formalises the detsim-seed v1 front end shared
-by `seed/detsim_seed.py` (Python) and `harness/src/detsim_ptrace.c` /
+by `seed/seed_twin.cpp` (C++) and `harness/src/detsim_ptrace.c` /
 `detsim_trace.h` (C). Everything is proved against the Lean kernel (no
 `sorry`; axioms are Lean's standard `propext`, `Quot.sound`,
 `Classical.choice` — see `Axioms.lean`).
 
 | theorem | statement (informal) |
 |---|---|
-| `fnv1a_toNat` | **hash = Python formula**: the `UInt64` (C `unsigned long long`) FNV-1a fold equals the Python `((h ^ b) * PRIME) & MASK64` `Nat` computation |
-| `fnv_chunks_eq` | **chunked = whole**: hashing header/line/newline as separate chunks (C) equals hashing their concatenation (Python) |
-| `cSort_eq_pySort` | **sort agreement**: the C insertion sort over `(at, canon line)` returns the same order as Python `sorted()` (`mergeSort`) — same canonical text in both twins |
+| `fnv1a_toNat` | **hash = C++ formula**: the `UInt64` (C `unsigned long long`) FNV-1a fold equals the C++ `((h ^ b) * PRIME) & MASK64` `Nat` computation |
+| `fnv_chunks_eq` | **chunked = whole**: hashing header/line/newline as separate chunks (C) equals hashing their concatenation (C++) |
+| `cSort_eq_pySort` | **sort agreement**: the C insertion sort over `(at, canon line)` returns the same order as the C++ sorted() (`mergeSort`) — same canonical text in both twins |
 | `pyCanon_perm` | **order independence**: permuting the events does not change the canonical order (hence not the hash) |
-| `seedHashC_eq` | **C hash = Python hash**: the C chunked hash equals the Python single-buffer hash over the canonical text |
+| `seedHashC_eq` | **C hash = C++ hash**: the C chunked hash equals the C++ single-buffer hash over the canonical text |
 | `parseLines_total` | **parsing terminates**: `parseLines` is structural recursion on the line list, total for every input |
 | `tokenAt_some_lt` | **no out-of-bounds token read**: any token returned by the guarded lookup exists in the token list |
 | `cTokensOf_len`, `cParse_events_len` | **C buffer contracts**: at most 16 tokens per line (`char *tok[16]`) and at most 128 events (`DS_MAX_PLAN = 128`) |
 | `snprintfWrite_lt`, `canonLine_fits_160` | **line buffer fits**: `snprintf` truncation is bounded by `cap`; for in-range fields (op ≤ 39, value ≤ 63, decimal fields ≤ 20 chars) the 160-byte canonical line is never truncated |
 
 **Executable bridge.** `SeedMain.lean` builds `seedhash hash|show FILE` from
-the same Lean model. `diff_seed_hash.py` compares it against
-`seed/detsim_seed.py` (both canonical text and hash) on every text seed in
+the same Lean model. `diff_seed_hash.cpp` compares it against
+`seed/seed_twin.cpp` (both canonical text and hash) on every text seed in
 the repo plus 150 mutated and 40 legacy `frombytes` seeds — currently
 **199 agree, 0 mismatch**.
 
@@ -124,12 +124,12 @@ cd formal && bash verify.sh    # or directly
 
 `verify.sh` runs `lake build` (all three libraries + `seedhash` +
 `oracle-verify`), prints the axiom audit and fails on `sorryAx`, runs the
-oracle witnesses, and runs the Lean↔Python differential. The GitHub Actions
+oracle witnesses, and runs the Lean↔C++ differential. The GitHub Actions
 workflow `.github/workflows/formal.yml` runs the same script on every push
 and pull request with the pinned toolchain from `lean-toolchain`.
 
 Files added: `Seed.lean`, `SeedMain.lean`, `Oracle.lean`, `OracleCore.lean`, `OracleMain.lean`,
-`diff_seed_hash.py`, `verify.sh`; `lakefile.toml` builds `Detsim`, `Seed`,
+`diff_seed_hash.cpp`, `verify.sh`; `lakefile.toml` builds `Detsim`, `Seed`,
 `Oracle`, `seedhash`, `oracle-verify`.
 
 ---
@@ -214,11 +214,11 @@ Proved: `node_random_deterministic`, `link_delay_deterministic`,
 `link_drop_deterministic`, `step_deterministic`, `run_same_seed`,
 `run_same_seed_state`, `run_step_comm`, `run_add`, `time_travel_replay`,
 `time_travel_first_step`, `deliver_after_send`, `same_seed_same_drop`.
-The constants in `lockstep_vector_*` are mirrored by the Go test
-`cluster/internal/node/lockstep_vectors_test.go` (RNG stream, link delay/drop
+The constants in `lockstep_vector_*` are mirrored by `cluster/bin/lockstep_test`
+`cluster/internal/node/lockstep_test.cpp` (RNG stream, link delay/drop
 and deterministic step), so a change on either side breaks CI. `NodeModel.lean`
 models the full node state machine (`init/timer/msg/stop`) with vectors
-`node_vector_*`, also mirrored by the Go test.
+`node_vector_*`, also mirrored by `cluster/bin/lockstep_test`.
 
 Linear effect handle: `EffectHandle.lean` defines the handle operations behind
 `src/wb/effect_handle.hpp` (`consume`, `suspend`, `fork`, `rollback`,
@@ -277,12 +277,12 @@ violation counters equal those decisions for all inputs (CBMC, 7/7 assertions).
 Differential test: `diff/probe.c` (FTLC-built) runs a fixed real-API call
 sequence (clock_gettime monotonic/realtime, time, getrandom/getentropy lengths
 1..33, 4-thread liveness) and prints JSON; `ContractSim.lean` (`contractsim`)
-emits the same schema from the Lean models; `diff/semantic_diff.py` checks both
+emits the same schema from the Lean models; `diff/semantic_diff.cpp` checks both
 arms against the contracts and compares the observable semantics. `verify.sh`
 runs it after the Lean build.
 
 Mapping to source: `kernel/a4/src/detsim_eff.c` (clock/time hook),
-`kernel/a3/src/apply_rng_patch.py` (SplitMix64 per-task stream),
+`kernel/a3/src/apply_rng_patch.cpp` (SplitMix64 per-task stream),
 `kernel/a2/src/detsched.bpf.c` + `kernel/laneA/src/fifo.bpf.c` (FIFO). Full
 contract tables and gaps: [`docs/interface-contracts.md`](../docs/interface-contracts.md).
 
@@ -316,7 +316,7 @@ the real C++ decision path on generated CRs.
 | `compileTime_duration_noted`, `compilePod_duration_noted` | dropped wall-clock `duration` is always recorded in the notes (no silent approximation) |
 | `chaos_vectors_ok` | `checkVectors chaosVectorsData = true` by `native_decide`: the Lean model matches the real `wb` outcome (compiled hash or exact refusal message) on all 141 generated vectors |
 
-**Refinement vectors.** `formal/gen_chaosmesh_vectors.py` generates 141 CRs
+**Refinement vectors.** `formal/gen_chaosmesh_vectors.cpp` generates 141 CRs
 covering all four kinds, annotation shapes, invalid/missing fields and every
 documented refusal class, writes each YAML, runs the FTLC-built
 `wb seed from-chaosmesh` and records the outcome (`ok` + canonical hash, or
@@ -375,7 +375,7 @@ function (`cov : Seed -> List Behav`), a state `{corpus, seen}` and the frontier
 | `emp_guided_terminal_traj` | at 2000 iterations guided 37.0 vs blind 33.0 |
 | `emp_behaviours_more` | distinct behaviours: `covbh` 12+11+14+13+15 = 65 vs blind 5×2.0 (≥ 6×) |
 
-`diff_cov_table.py` re-parses `covloop/README.md` §6–7 and fails if the literals in
+`diff_cov_table.cpp` re-parses `covloop/README.md` §6–7 and fails if the literals in
 `Cov.lean` drift from the recorded measurements.
 
 ## What is *not* proved (honest scope)
@@ -483,8 +483,8 @@ started after the cursor; `pickSeq s k last` = `k` picks.
 `h ^= h >> 33; h *= 0xff51afd7ed558ccd; h ^= h >> 33`) in `UInt64`; `prioBucket
 = taskPrio & 3`. Five pinned vectors and three bucket vectors
 (`taskPrio_vec_*`, `prioBucket_vec_*`) are proved by `decide`, and
-`diff_task_prio.py` reads the constants out of `kernel/arm64/src/detsched2.bpf.c`
-and recomputes the values in Python, failing CI if the C source or the Lean
+`diff_task_prio.cpp` reads the constants out of `kernel/arm64/src/detsched2.bpf.c`
+and recomputes the values in C++, failing CI if the C source or the Lean
 literals drift (run from `verify.sh`).
 
 **What is *not* proved:** the model assumes the ready list is strictly ascending
@@ -617,7 +617,7 @@ the extracted pure decision logic: the BPF bytecode bodies themselves and the
 `VdsoRng.lean` makes the three N-7 residuals explicit on top of `RngTask.lean`:
 
 **1. arm64 vDSO `vgetrandom` dispatch** (`arch/arm64/kernel/vdso/vgetrandom.c`,
-`apply_arm64_vdso_patch.py`). `vdispatch hasFpsimd opaqueAllOnes noArgs`:
+`apply_arm64_vdso_patch.cpp`). `vdispatch hasFpsimd opaqueAllOnes noArgs`:
 `ARM64_HAS_FPSIMD` → `cvdso` (opaque vDSO state, bypasses the seeded syscall
 table); else the `opaque_len == ~0UL && !buffer && !len && !flags` probe → `-ENOSYS`;
 else `syscall`. `vdispatchPatched` always `syscall`.

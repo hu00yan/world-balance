@@ -7,11 +7,11 @@ Q="qemu-system-x86_64 -machine pc -accel tcg,thread=single -smp 1 -m 512 -displa
 A="console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog rdinit=/init -- 1000000"
 mode="$1"
 if [ "$mode" = "det" ]; then
-  for i in 1 2 3 4 5; do timeout 60 python3 runmeas.py $Q -append "$A" -icount shift=0,sleep=off,align=off 2>&1 | grep -E 'WALL_BENCH|TSC |MONO |REAL |BENCH_END'; done
+  for i in 1 2 3 4 5; do timeout 60 ./runmeas $Q -append "$A" -icount shift=0,sleep=off,align=off 2>&1 | grep -E 'WALL_BENCH|TSC |MONO |REAL |BENCH_END'; done
 elif [ "$mode" = "raw" ]; then
-  for i in 1 2 3; do timeout 60 python3 runmeas.py $Q -append "$A" 2>&1 | grep -E 'WALL_BENCH|TSC |MONO |REAL |BENCH_END'; done
+  for i in 1 2 3; do timeout 60 ./runmeas $Q -append "$A" 2>&1 | grep -E 'WALL_BENCH|TSC |MONO |REAL |BENCH_END'; done
 elif [ "$mode" = "speed" ]; then
   for cfg in "" "-icount shift=0,sleep=off,align=off"; do
-    timeout 300 python3 runmeas.py $Q -append "console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog rdinit=/init -- 50000000" $cfg 2>&1 | grep -E 'WALL_BENCH|TSC |MONO |REAL |BENCH_END'
+    timeout 300 ./runmeas $Q -append "console=ttyS0 panic=-1 nokaslr random.trust_cpu=off clocksource=tsc nowatchdog rdinit=/init -- 50000000" $cfg 2>&1 | grep -E 'WALL_BENCH|TSC |MONO |REAL |BENCH_END'
   done
 fi

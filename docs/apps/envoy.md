@@ -96,7 +96,7 @@ thread interleaving above.
 ## Route 2 — kernel lane (egress-a, `bzImage.rng2`, `ds.wl=`)
 
 Guest initrd = the A4 initrd tree (`~/detsimA4/initrd`: busybox, python3,
-`scxrun.py`, `detsched.bpf.o`, `detsim_eff`, the A4 `init`) plus `envoy`,
+`scxrun.cpp`, `detsched.bpf.o`, `detsim_eff`, the A4 `init`) plus `envoy`,
 `upstream`, `client`, `envoy.yaml` and the driver `/workload_envoy` (a shell
 script that creates `/dev/shm`, brings up `lo`, starts upstream + envoy, waits
 for the listener in `/proc/net/tcp` (`:7148` = 29000), prints `date +%s` and

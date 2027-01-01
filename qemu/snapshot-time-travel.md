@@ -61,7 +61,7 @@ $QEMU $COMMON -icount shift=10,sleep=off,align=off,rr=record,rrfile=r3.log,rrsna
       -serial file:rec.log
 # guest prints PROBE_START ... H=<hash>; stop the VM when done
 
-# 2) replay with -S (paused), then drive with QMP (see b/exp3h.py for the full driver):
+# 2) replay with -S (paused), then drive with QMP (see b/exp3.cpp for the full driver):
 #    cont
 #    wait for PROBE_START, sleep a bit
 #    stop                  (required before savevm/loadvm)
@@ -86,7 +86,7 @@ QMP commands used:
 {"execute":"cont"}
 ```
 
-`qemu/b/exp3h.py` is the working driver (it uses `QEMU_BIN`, `-drive file=disk3.qcow2,...`,
+`qemu/b/exp3.cpp` is the working driver (it uses `QEMU_BIN`, `-drive file=disk3.qcow2,...`,
 `-icount shift=10,sleep=off,align=off,rr=...` and asserts H equality).
 
 ## Measured result (egress-b, 2026-12-31)

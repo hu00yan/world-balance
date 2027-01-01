@@ -1,8 +1,8 @@
 // cmd_ext.cpp — `wb multi` (multi-node lockstep) and `wb tree` (QEMU snapshot tree).
 //
-// The implementations live in cluster/ (Go simulator + socket/QMP lockstep) and
-// qemu/tree/detsim-tree (snapshot-tree manager); these commands are the CLI entry
-// points from the single wb binary.
+// The implementations live in cluster/bin (C++ simulator + socket/QMP lockstep)
+// and qemu/tree/bin/detsim-tree (C++ snapshot-tree manager); these commands are
+// the CLI entry points from the single wb binary.
 #include "commands.hpp"
 #include "paths.hpp"
 #include "util.hpp"
@@ -104,9 +104,9 @@ int cmd_multi(std::vector<std::string> args) {
         return run_inherit({"bash", root + "/cluster/scripts/run_lockstep.sh", seed, nodes, endms, out});
     }
     if (arm == "verify") {
-        const std::string bin = root + "/cluster/bin/multid";
+        const std::string bin = root + "/cluster/bin/verify";
         if (!need(bin, "make cluster-build")) return 2;
-        std::vector<std::string> argv{"python3", root + "/cluster/scripts/verify.py"};
+        std::vector<std::string> argv{bin};
         argv.insert(argv.end(), pass.begin(), pass.end());
         return run_inherit(argv);
     }
@@ -115,9 +115,9 @@ int cmd_multi(std::vector<std::string> args) {
 }
 
 int cmd_tree(std::vector<std::string> args) {
-    const std::string script = root_dir() + "/qemu/tree/detsim-tree";
-    if (!need(script, "git checkout qemu/tree/detsim-tree")) return 2;
-    std::vector<std::string> argv{"python3", script};
+    const std::string bin = root_dir() + "/qemu/tree/bin/detsim-tree";
+    if (!need(bin, "make qemu-tree")) return 2;
+    std::vector<std::string> argv{bin};
     argv.insert(argv.end(), args.begin(), args.end());
     return run_inherit(argv);
 }

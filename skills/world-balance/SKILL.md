@@ -304,7 +304,7 @@ installs FTLC for either `x86_64` or `aarch64` and gates the x86_64-only tracer 
 The repo ships machine-checked proofs for three things: the deterministic effect semantics
 (`formal/Detsim.lean`: same-seed determinism, suspend/resume, rollback without leaks,
 fork-branch independence), the **detsim-seed v1 parser/canonicaliser/FNV-1a hash**
-(`formal/Seed.lean`, proved equal to the Python twin), and the **five oracle invariants**
+(`formal/Seed.lean`, proved equal to the C++ twin), and the **five oracle invariants**
 (`formal/Oracle.lean`, each checker proved iff its invariant + a firing witness per mutant).
 Run the whole gate with:
 
@@ -312,7 +312,7 @@ Run the whole gate with:
 make formal                    # = cd formal && bash verify.sh
 ```
 
-It fails on any ``sorryAx``, false witness, or Lean↔Python hash/canonical mismatch
+It fails on any ``sorryAx``, false witness, or Lean↔C++ hash/canonical mismatch
 (`diff_seed_hash: 199 agree, 0 mismatch` on the current corpus). The dedicated workflow is
 `.github/workflows/formal.yml` (installs elan, the pinned toolchain, runs `verify.sh`).
 The invariant ↔ `inv.cpp` mapping is `docs/oracle-invariants.md`.

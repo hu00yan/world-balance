@@ -35,7 +35,7 @@ Everything lives in `~/b2` on egress-b (QEMU already installed; `vmlinuz-virt` a
 copied from egress-a). Guest is a single static FTLC binary used as `/init` (PID 1) in an
 initramfs; it prints `BENCH_START`, does the workload, prints `BENCH_END` + guest
 `rdtsc`/`CLOCK_MONOTONIC`/`CLOCK_REALTIME` readings, then powers off with
-`syscall(reboot, ...)`. Host-side wall time is taken by `runmeas.py` between the
+`syscall(reboot, ...)`. Host-side wall time is taken by `runmeas.cpp` between the
 `BENCH_START` and `BENCH_END` serial lines, so kernel boot is excluded from the compute
 numbers (boot is measured separately).
 
@@ -60,11 +60,11 @@ bash mkinitrd.sh                                        # bench -> initrd.cpio.g
 ./proto.sh speed                                        # native/TCG/icount table (below)
 ./proto.sh det                                          # 5x determinism check
 ./proto.sh raw                                          # 3x no-icount (nondeterminism check)
-python3 matrix.py speed                                 # incl. nochain + guest clocks
-python3 matrix.py shift                                 # shift sweep 0..10 + auto
-python3 shapes_run.py                                   # tiny / wide loop
-python3 misc_run.py                                     # clock_gettime syscall / memcpy
-python3 extra.py                                        # boot wall + 5x determinism
+./matrix speed                                 # incl. nochain + guest clocks
+./matrix shift                                 # shift sweep 0..10 + auto
+./shapes_run                                   # tiny / wide loop
+./misc_run                                     # clock_gettime syscall / memcpy
+./extra                                        # boot wall + 5x determinism
 ```
 
 ## 2. Results
@@ -178,8 +178,8 @@ deterministic clock and is fine, as long as you don't use `sleep=on`.)
   prints work hash, guest TSC/MONO/REAL via `syscall(169)` poweroff.
 - `src/shapes.c` — tiny-TB vs wide-TB loops.
 - `src/misc.c`, `src/rep.c` — syscall / memcpy / `rep movsb` probes.
-- `src/runmeas.py`, `src/matrix.py`, `src/shapes_run.py`, `src/misc_run.py`,
-  `src/rep_run.py`, `src/extra.py`, `src/proto.sh` — host-side harnesses.
+- `src/runmeas.cpp`, `src/matrix.cpp`, `src/shapes_run.cpp`, `src/misc_run.cpp`,
+  `src/rep_run.cpp`, `src/extra.cpp`, `src/proto.sh` — host-side harnesses.
 - `src/mkinitrd*.sh` — cpio.gz builders.
 - `results/matrix_speed.json`, `results/matrix_shift.json` — raw JSON from the runs.
 

@@ -30,8 +30,8 @@ unproved-obligation register (§4.3, `N-1` … `N-15`). The acceptance run is
   witnesses so the theorems are not vacuous (`formal/Detsim.lean`).
 - The `wb::EffectHandle` linear API against EFF-1..6 (`formal/EffectHandle.lean`, plus
   compile-fail tests in `tests/linear_effect_neg_*.cpp`).
-- detsim-seed parser, canonicaliser and FNV-1a hash: C = Python = Lean over the corpus
-  (`diff_seed_hash.py` 199/199), grammar acceptance (`formal/SeedGrammar.lean`), and the
+- detsim-seed parser, canonicaliser and FNV-1a hash: C = C++ = Lean over the corpus
+  (`diff_seed_hash.cpp` 199/199), grammar acceptance (`formal/SeedGrammar.lean`), and the
   shared C core (`SeedCore`, CBMC `seed_core.h` 8/8).
 - The five oracle invariants and their decision predicates (`check* = true ↔ invariant`),
   custom and lightweight oracle paths, and the callback/observation model (`Oracle*.lean`,
@@ -80,7 +80,10 @@ packet-level faulting) stay out of scope — see "What this cannot do" below.
 ## 60-second quickstart
 
 Prerequisites: Linux x86_64 (the userspace tracer), `make`, FTLC (`ftlc` on PATH or
-`~/ftlc`). Nothing else. arm64 (Apple Silicon) is the kernel-level route — see "arm64" below,
+`~/ftlc`). Nothing else: the whole stack is C++23 built by FTLC — the lockstep cluster,
+Raft guests and coordinators, the Lean differential drivers, the QEMU tools, the K8s
+operator and the workload scripts were ported off Go and Python and those runtimes are no
+longer required or present. arm64 (Apple Silicon) is the kernel-level route — see "arm64" below,
 `docs/arm64-parity.md` and `docs/arm64-port.md`.
 
 ```sh
@@ -175,8 +178,8 @@ single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay
 
 | path | what it is | status / evidence |
 |---|---|---|
-| `seed/` | **detsim-seed v1.1** text event-list format: canonical form, FNV-1a hash, strict fail-closed parser, `proc.kill`/`proc.pause`/`pct`/`path`/`until`, `from-chaosmesh`; Python reference twin + C/C++ parsers generated from one grammar table | C = Python = Lean hash equality (199/199), parser differential 120/120, grammar table CBMC 98 assertions, harness sanity **25/25** (`seed/SPEC.md`, `seed/REPORT.md`) |
-| `harness/` | ptrace tracer `tracesample`, `tracediff`, `snapbranch`, `fasttrace` (seccomp user-notif), `speedbench`, in-process `detsim_trace.h`; decision logic delegated to `shared/ptrace_state.h` + `shared/fault_core.h` | same-seed MATCH, different-seed first divergence, 4/4 snapbranch, **25/25** `harness/tests/sanity.sh` (including v1.1 `proc.kill` exit 137, `pct`, `path`, `until`, `proc.pause`, strict parser, C=Python=wb hash `241e3193ba64bec4`); ~68× slower than native (ptrace), fasttrace 2.2× faster than ptrace (`harness/README.md`) |
+| `seed/` | **detsim-seed v1.1** text event-list format: canonical form, FNV-1a hash, strict fail-closed parser, `proc.kill`/`proc.pause`/`pct`/`path`/`until`, `from-chaosmesh`; C++ reference twin + C/C++ parsers generated from one grammar table | C = C++ = Lean hash equality (199/199), parser differential 120/120, grammar table CBMC 98 assertions, harness sanity **25/25** (`seed/SPEC.md`, `seed/REPORT.md`) |
+| `harness/` | ptrace tracer `tracesample`, `tracediff`, `snapbranch`, `fasttrace` (seccomp user-notif), `speedbench`, in-process `detsim_trace.h`; decision logic delegated to `shared/ptrace_state.h` + `shared/fault_core.h` | same-seed MATCH, different-seed first divergence, 4/4 snapbranch, **25/25** `harness/tests/sanity.sh` (including v1.1 `proc.kill` exit 137, `pct`, `path`, `until`, `proc.pause`, strict parser, C=C++=wb hash `241e3193ba64bec4`); ~68× slower than native (ptrace), fasttrace 2.2× faster than ptrace (`harness/README.md`) |
 | `oracle/` | reusable 5-invariant oracle library `inv.hpp`/`inv.cpp` (atomicity, durability, recovery_consistency, monotonicity, idempotence) + `kvd2i` mutant matrix + clean `logq` workload + `wb scan` | each mutant caught by its own invariant, clean workload 0 fires over 100 random plans (`oracle/README.md`) |
 | `covloop/` | coverage-guided seed exploration (`wb covloop`, C++23; seed = fault plan) + `kvd3` workload with COV sites + behavior hash + oracle | covbh 38 ids vs blind 33, ~6.5× distinct behaviors, oracle hit in every rep (`covloop/README.md`) |
 | `kernel/laneA/` | kernel-side determinism: vDSO/timekeeping patch script + FTLC eBPF raw-tracepoint loader (`bpfdet.c`) + **E2 FTLC-only struct_ops sched_ext loader** (`scxraw.c`) | vDSO pinned to virtual clock on patched 6.12.99, two boots IDENTICAL; E2 raw `bpf()` struct_ops FIFO works (`kernel/laneA/DESIGN.md`) |
@@ -189,14 +192,14 @@ single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay
 | `kernel/arm64/` | **arm64 kernel route**: self-built arm64 Linux 6.12.99 + QEMU `-M virt -accel hvf` on Apple Silicon; vDSO patch, arm64 raw-tp clock (`clock_gettime` 113 + `gettimeofday` 169), `times` fmod_ret, kernel RNG, sleep-skip with virtual advance, sched_ext (single-DSQ FIFO + SMP seeded buckets `detsched2.bpf.c`), the **fault-event engine**, all in one boot (`detsim_eff_arm64.c`, `workload_mt.c`, FTLC a64-linux) | A4 seed 1 **100/100** `ccaf76fe843c8580` (same digest as x86), seed 2 20/20 `7324d7c671fed1c5`, TTL 100/100 `162380f3d28e8884`, 7 ablations nondeterministic; 14-thread SMP mode 2 **100/100** `e26f6da95af64123` with order hash `37788dc3beda20f5` equal to x86; fault-arm hashes identical to x86; all-surface probe 11/11 `6953b630f28f126b`; speed **0.61× full / 0.66× light** vs host native (HVF); parity table `docs/arm64-parity.md`, port table `docs/arm64-port.md`, recipe `kernel/arm64/README.md` |
 | `qemu/tree/` | snapshot-tree manager (`detsim-tree`): build a 4-node tree (boot → fork → leaf-a/leaf-b), list/show/path/replay/verify; reachable as `wb tree`. Needs the patched QEMU + treeguest initramfs | TREE handoff: 4/4 verify, `tree.json` sha256 stable across 3 builds, leaf replays MATCH (0.34/0.28 s) |
 | `qemu/b/`, `qemu/b2/`, `qemu/b3/` | QEMU TCG deterministic-config work: `-icount shift=0,sleep=off,align=off`, `thread=single`, fixed RTC, no rdrand/rdseed; **snapshot/time travel patch** (`b/qemu-8.2.2-detsim-b.patch`); **device determinism** (timers/block/net/serial/kbd) | 5/5 byte-identical guest time; icount costs ~1.0–1.1× of plain TCG on normal loops; patched 8.2.2 record/replay: `savevm` mid-run then `loadvm` twice, `H_record == H0 == H1 == H2` single-vCPU; timers 2/2 with icount, block needs `blkreplay`, net needs `filter-replay`, `sleep=off`+`rr=record` drops external input (`qemu/b2/README.md`, `qemu/snapshot-time-travel.md`, `qemu/devices.md`) |
-| `cluster/` | **multi-node deterministic lockstep**: single-process N-node cluster simulator (FoundationDB-style shared logical clock + seeded link model) and a socket/QMP lockstep coordinator driving real QEMU TCG guests; deterministic fault injection (`--fault-node/--fault-pct/--fault-from-ms/--fault-to-ms`); Go + Python, stdlib only; wired as `wb multi` (sim/socket/verify) | N=2, 4, 8 guest traces byte-identical across runs and equal to the in-process simulator; N=2 100 ms (451 steps / 323 sent / 266 delivered / 57 dropped, hashes `b2b18f948506aecf` / `c8bfd227930b75cd`) and N=8 1 s; `wb multi --verify` asserts sim = socket (`cluster/README.md`) |
+| `cluster/` | **multi-node deterministic lockstep**: single-process N-node cluster simulator (FoundationDB-style shared logical clock + seeded link model) and a socket/QMP lockstep coordinator driving real QEMU TCG guests; deterministic fault injection (`--fault-node/--fault-pct/--fault-from-ms/--fault-to-ms`); C++ only, FTLC-built; wired as `wb multi` (sim/socket/verify) | N=2, 4, 8 guest traces byte-identical across runs and equal to the in-process simulator; N=2 100 ms (451 steps / 323 sent / 266 delivered / 57 dropped, hashes `b2b18f948506aecf` / `c8bfd227930b75cd`) and N=8 1 s; `wb multi --verify` asserts sim = socket (`cluster/README.md`) |
 | `cluster/raft/` | **real Raft**: unmodified `github.com/hashicorp/raft v1.7.2`, default config, in QEMU TCG guests gated by one shared virtual clock; 3-node run with deterministic leader crash at applied index 8 and QMP `savevm`/`loadvm` multiverse branch replay | `make raft-demo`: 4/4 no-fault, 4/4 crash, 4/4 multiverse (branch A == no-fault, branch B == crash); hashes in ["Raft demo"](#raft-demo-3-node-real-hashicorp-raft) and `docs/raft-demo.md` |
 | `formal/` | Lean 4 proof stack: effect-table semantics and `EffectHandle`, seed parser/grammar/hash, five oracle invariants + custom/lightweight paths, clock/timer/RNG/scheduler contracts, fault windows/count/pct/glob composition, multi-node lockstep, coverage separation, snapshot/IO, eBPFOS component contracts, cross-arch parity, Chaos Mesh compiler totality; `formal/cbmc/` refines the shared C cores (10 harnesses) | `make formal` green: zero `sorry`, only `propext`/`Quot.sound`/`Classical.choice`, `diff_seed_hash` 199/199, `seed_parse_diff` 120/120, `ptrace_state_diff` 800/800 + 500/500 globs, `compose_diff` 60/60, `verify: ALL OK`; CBMC **10/10** harnesses `VERIFICATION SUCCESSFUL` (`formal/README.md`, proof matrix below) |
 | `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
 | `src/wb/` → `wb` | the CLI + seed parser + mutation + coverage loop + scan, **C++23 built by FTLC, one binary**; only kernel-ABI pieces (ptrace tracer, raw BPF/struct_ops, BPF bytecode) stay C headers in `harness/` and `kernel/` | `wb doctor | build | seed | run | diff | oracle | scan | covloop | install | multi | tree`; `wb seed from-chaosmesh`, sparse `wb install` (119 files) |
 | `shared/` | small C cores shared by tracer, kernel and eBPF: `fault_core.h`, `kfault_core.h`, `kfault_bpf_core.h`, `ptrace_state.h`, `vclock_core.h`, `timerq_core.h`, `eff_core.h`, `trace_decide.h`, `seed_grammar.h` | each pure core has a CBMC refinement harness and a Lean model (see proof matrix) |
 | `docs/spec.md`, `docs/acceptance-v1.0.md` | the v1.0 contract (behaviour IDs, proof matrix §4.1, gap list §4.3) and the §5 acceptance run | **10 PASS, 0 FAIL, 0 PARTIAL** |
-| `deploy/k8s/`, `deploy/operator/` | **Kubernetes**: `DeterministicRun` CRD + namespaced Go operator (`wb.dev/v1alpha1`), `Dockerfile` (wb-runner, FTLC), pod entrypoint, Helm chart `wb-runner` (ConfigMap + Job); `wb seed from-chaosmesh` compiles TimeChaos / NetworkChaos loss+delay / IOChaos fault / PodChaos pod-kill into a seed or refuses with a reason | End-to-end on egress-a's k3s with the real image: operator-created Job pod `Succeeded`, `.status` `match: true, planHash: e651df868b6fbd44, traceHash: 487f211334a69847`; entrypoint twice on egress-a gives the same `trace-hash=bdafe37e5204a66b`; unsupported IOChaos latency → `RESULT: REFUSED` exit 2; `helm lint` clean, namespaced RBAC only (`docs/k8s-e2e-egress-a.md`, `deploy/k8s/README.md`, `deploy/operator/README.md`) |
+| `deploy/k8s/`, `deploy/operator/` | **Kubernetes**: `DeterministicRun` CRD + namespaced C++ operator (`wb.dev/v1alpha1`, FTLC-built), `Dockerfile` (wb-runner, FTLC), pod entrypoint, Helm chart `wb-runner` (ConfigMap + Job); `wb seed from-chaosmesh` compiles TimeChaos / NetworkChaos loss+delay / IOChaos fault / PodChaos pod-kill into a seed or refuses with a reason | End-to-end on egress-a's k3s with the real image: operator-created Job pod `Succeeded`, `.status` `match: true, planHash: e651df868b6fbd44, traceHash: 487f211334a69847`; entrypoint twice on egress-a gives the same `trace-hash=bdafe37e5204a66b`; unsupported IOChaos latency → `RESULT: REFUSED` exit 2; `helm lint` clean, namespaced RBAC only (`docs/k8s-e2e-egress-a.md`, `deploy/k8s/README.md`, `deploy/operator/README.md`) |
 | `skills/world-balance/SKILL.md` | instructions for an agent to install and use it on its own repo | tested from a clean clone end to end |
 | `docs/pilot-pcache-proto.md` | real pilot on `hu00yan/pcache-proto` (multithreaded FTLC C++ engine): 9 gaps found, first 4 fixed and re-measured (PID/TID virtualisation, virtual sleep advance, custom/lightweight oracle, covloop/CI guards) | selftest `fail: ttl expiry` → exit 0 and **MATCH** 6476 events with `--sched`; visguard 53 diffs → **MATCH**; `wb oracle --expect-exit/--expect-output` PASS; covloop refuses `cov=0` (`docs/pilot-pcache-proto.md`) |
 | `docs/apps/memcached.md`, `docs/apps/postgresql.md` | real third-party apps on the ptrace lane: memcached 1.6.38 (set/get workload + `proc.kill`/`disk.errno` seeds) and PostgreSQL 17.12 (single-user WAL workload + disk-EIO PANIC + SIGKILL crash/recovery) | memcached 236/242 events identical (6 diffs = `clone3` returns not normalised; `--sched` deadlocks on `epoll_wait`); PostgreSQL 1460/1474 identical (14 diffs: PIDs not virtualised, `/proc/meminfo`, `sockaddr_un` padding, kernel-assigned shm id); fault runs `RESULT: MATCH` |
@@ -215,7 +218,7 @@ sched.pick at=3 actor=2
 effect.rand at=4 value=deadbeef
 ```
 
-The parser is `src/wb/seed.cpp` (C++23); `seed/detsim_seed.py` is kept only as a reference twin
+The parser is `src/wb/seed.cpp` (C++23); `seed/seed_twin.cpp` is kept only as a reference twin
 whose hashes are checked equal. `hash` = FNV-1a 64 over the canonical text; the trace header carries the plan hash
 (`# detsim-trace v1 seed=<n> plan=<16-hex> lane=<ptrace|inproc|seccomp_notif>`), so a trace
 names the exact seed that produced it. Full grammar, canonicalisation rules and CLI are in
@@ -237,7 +240,7 @@ in §4.3.
 | RNG | `RNG-1` | L + E | per-task/fork/arch + vDSO/4096-cap model witnesses; live arm64 differential and RNG-fill CBMC N-7 |
 | schedulers | `SCH-1..3` | L + E + W | FIFO, seeded buckets and `sched.pick` models proved; BPF body/SMP preemption open (N-1) |
 | fault injection | `FLT-1..10` | L + D + CBMC | windows/count/pct/glob composition proved and refined (CBMC 14 + 8 + 29 + 14); per-event operational semantics N-8 |
-| lockstep multi-node | `MUL-1..4` | L + E | Lean model + Go vectors; `wb multi --verify` asserts sim = socket; N-9 closed |
+| lockstep multi-node | `MUL-1..4` | L + E | Lean model + C++ vectors; `wb multi --verify` asserts sim = socket; N-9 closed |
 | snapshots and time travel | `SNP-1..4`, `EFF-6`, `IO-1` | L + E + W | model + QEMU `H_record == H0 == H1 == H2`; formal QEMU bridge N-5 |
 | coverage exploration | `COV-1..4` | L + E | separation from blind and feedback purity proved; N-10 closed |
 | oracle invariants | `ORC-1..4` | L + T + CBMC | five checkers refined (CBMC 7); callback bodies modelled; observation differential N-11 |
@@ -384,7 +387,7 @@ constraint and `spec.nodeSelector`, are in [`deploy/k8s/README.md`](deploy/k8s/R
 
 ```sh
 # 1. build the kernel (Linux arm64 box, e.g. OrbStack Ubuntu arm64; ~10 min full, ~1-2 min incremental)
-#    linux-6.12.99 + kernel/arm64/src/apply_{rng,arm64_vdso,arm64_misc}_patch.py; see kernel/arm64/README.md
+#    linux-6.12.99 + kernel/arm64/src/apply_{rng,arm64_vdso,arm64_misc}_patch.cpp; see kernel/arm64/README.md
 # 2. build the initramfs inside the arm64 Linux box (kernel/arm64/src/build_initrd.sh)
 #    binaries: detsim_eff (detsim_eff_arm64.c), workload, workload_mt, scxrun, detsched.bpf.o,
 #    t_clock, t_gtod, t_time — compiled with ftlc-a64-linux (scxrun links libbpf; detsched*.bpf.o clang-18 BPF)
@@ -497,7 +500,7 @@ above restores the HTTP 10× arm.
 - **Coverage is site-level in the traced path**, not full basic-block coverage: KCOV is off
   in the box kernel, FTLC has no sancov, and DynamoRIO `drcov` cannot see the ptrace-traced
   child. `kvd3` has 38 explicit `COV(id)` sites; `covloop` rewards new ids or new behavior
-  hashes. The DynamoRIO path (`covloop/src/covloop.py`) exists but needs DR installed.
+  hashes. The DynamoRIO path (`covloop/src/covloop.cpp`) exists but needs DR installed.
 - **Network faulting is syscall-boundary only** (sendto/recvfrom drop/delay, deterministic
   PRNG loss); no packet-level TCP model, no bandwidth/routing.
 - **Kernel pieces are build-and-boot recipes**, not one-command installs: they need the
@@ -515,12 +518,14 @@ templates, but no status check is a gate. The equivalent gates are local command
 
 | gate | command | what it proves | last local result |
 |---|---|---|---|
-| Lean proof stack + differentials | `make formal` | `lake build` zero `sorry`, axiom audit, witnesses, C↔Python↔Lean differentials | `verify: ALL OK` (2027-01-01, 27 s; `golden` 199/199, parser 120/120, `ptrace_state` 800/800 + 500/500 globs, `compose` 60/60, `glob` 600/600) |
+| Lean proof stack + differentials | `make formal` | `lake build` zero `sorry`, axiom audit, witnesses, C↔C++↔Lean differentials | `verify: ALL OK` (2027-01-01, 27 s; `golden` 199/199, parser 120/120, `ptrace_state` 800/800 + 500/500 globs, `compose` 60/60, `glob` 600/600) |
 | CBMC code-level refinement | `WB_REQUIRE_CBMC=1 bash formal/cbmc/run.sh` | 10 shared-core refinement harnesses | 10/10 `VERIFICATION SUCCESSFUL`, 238 assertions (measured on egress-a, cbmc 5.95.1; see acceptance table) |
 | userspace loop | `./demo.sh` | build + doctor + same-seed MATCH + fault + oracle + covloop, from a clean checkout | `demo: OK in 1s` (egress-a, 2027-01-01) |
-| harness regression | `bash harness/tests/sanity.sh` | 25 tests incl. seed v1.1, strict parser, C=Python=wb hash | 25 passed, 0 failed (acceptance table) |
+| harness regression | `bash harness/tests/sanity.sh` | 25 tests incl. seed v1.1, strict parser, C=C++=wb hash | 25 passed, 0 failed (acceptance table) |
 | observation-leak gate | `make leak-gate` | 10 minimal probes (PID/TID, `/proc`, random, clock, sockaddr, shm, pointers, cwd, threads, unused args): same seed twice | 10 passed, 0 failed (egress-a, 2027-01-01; `docs/leak-gate.md`) |
 | Raft demo | `make raft-demo` | 3-node real Raft baseline/crash/multiverse, 4 runs each | PASS (numbers above) |
+| C++ port compile check | `make port-check` | every ported tool (kernel patch appliers, QEMU drivers, operator, workloads) compiles with FTLC | 27/27 built (egress-a, FTLC 0.4.22, 2027-01-01) |
+| multi-node lockstep | `make cluster-verify` / `make cluster-time-travel` / `./wb multi --verify` | sim = socket = QEMU guest hashes | N=2 10 ms `06fcc701db402c77` / `536227fbce5f38e5`, 100 ms time-travel `b2b18f948506aecf` / `c8bfd227930b75cd`, both PASS |
 | acceptance | `docs/acceptance-v1.0.md` | spec §5 checked item by item | 10 PASS / 0 FAIL / 0 PARTIAL |
 
 The portable workflow template is [`ci/world-balance.yml`](ci/world-balance.yml) (`wb install

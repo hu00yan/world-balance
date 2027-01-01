@@ -72,7 +72,7 @@ uncordoned right after (`kubectl uncordon egress-b`; both nodes `Ready`).
 
 - **Operator metrics port**: controller-runtime defaults to binding `:8080`, which collides
   with `egressd` on egress-a (and with any host process on 8080). Fixed in
-  `deploy/operator/cmd/main.go`: `--metrics-bind-address` (default `0` = disabled) now
+  `deploy/operator/cmd/main.cpp`: `--metrics-bind-address` (default `0` = disabled) now
   drives `Metrics.BindAddress`, so out-of-cluster runs no longer need port 8080.
 - **Container workload path**: the bundled target is `/opt/wb/harness/bin/target`, not
   `./harness/bin/target`; chart values / operator sample / operator README were updated.

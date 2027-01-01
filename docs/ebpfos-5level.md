@@ -63,10 +63,10 @@ This unblocks the 10× HTTP arm that SPEED10 had recorded as "unmeasurable (rele
 
 ```sh
 # minimal repro: guest crashes within ~25 s (serial: Oops copy_table+0x8f)
-python3 vmwrap.py --bundle $BUNDLE vm --current-cli --image aot --out /tmp/fix-min-crash --command 'python3 run.py'
+python3 vmwrap.py --bundle $BUNDLE vm --current-cli --image aot --out /tmp/fix-min-crash --command './run'
 # workaround:
 EBPFOS_KERNEL_ARGS=no5lvl python3 vmwrap.py --bundle $BUNDLE vm --current-cli --image aot \
-  --out /tmp/fix-min-no5lvl --command 'python3 run.py'      # publish rc 0, rollback rc 0
+  --out /tmp/fix-min-no5lvl --command './run'      # publish rc 0, rollback rc 0
 ```
 
 Files from the investigation: `handoffs/detsim/FIX/repro/` (minimal component + wrapper),

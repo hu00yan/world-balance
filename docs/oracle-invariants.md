@@ -106,7 +106,7 @@ cd formal && bash verify.sh  # lake build + axiom audit + witnesses + Python dif
 
 CI: `.github/workflows/formal.yml` runs the same script on every push/PR; a
 failed proof, a `sorryAx` dependency, a false witness, or a canonical-text /
-hash mismatch against `seed/detsim_seed.py` turns the check red.
+hash mismatch against `seed/seed_twin.cpp` turns the check red.
 
 ## Code-level refinement: `inv.cpp` ↔ `Oracle.lean` (CBMC + Lean bridge)
 

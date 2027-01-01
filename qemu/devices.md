@@ -61,7 +61,7 @@ qrun.sh net n_rec.log 120 $NET -icount shift=auto,rr=record,rrfile=n.rr -serial 
 qrun.sh net n_rep1.log 120 $NET -icount shift=auto,rr=replay,rrfile=n.rr -serial file:n_rep1.log
 ```
 
-Serial input / keyboard: automatic under rr — use the socket chardev + `serq.py` or QMP
+Serial input / keyboard: automatic under rr — use the socket chardev + `serq.cpp` or QMP
 `sendkey` driver in `b3/src/` with `shift=auto`.
 
 ## QEMU refuses outright

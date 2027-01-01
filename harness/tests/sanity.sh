@@ -7,6 +7,7 @@ set -u
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$HERE" || exit 1
 BIN=./bin
+TWIN="$HERE/../seed/bin/seed_twin"
 TMP="$(mktemp -d /tmp/detsim-sanity.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -136,22 +137,22 @@ fi
 
 # 7. unified seed file (detsim-seed v1): C tracer hash == Python twin hash,
 #    same seed file reproduces the trace, and the file is equivalent to the legacy flags
-PYH=$(python3 src/detsim_seed.py hash tests/seeds/fault.seed)
+PYH=$("$TWIN" hash tests/seeds/fault.seed)
 $BIN/tracesample --trace "$TMP/s1.trace" --seedfile tests/seeds/fault.seed --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/s1.out"
 $BIN/tracesample --trace "$TMP/s2.trace" --seedfile tests/seeds/fault.seed --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/s2.out"
 CH=$(head -1 "$TMP/s1.trace" | sed -n 's/.*plan=\([0-9a-f]\{16\}\).*/\1/p')
 $BIN/tracesample --trace "$TMP/s3.trace" --seed 1 --disk-errno EIO@10,15 --clock-jump 5000@1 --quiet -- $BIN/target transact "$DATA" 5 > "$TMP/s3.out"
 if [ "$PYH" = "$CH" ] && $BIN/tracediff "$TMP/s1.trace" "$TMP/s2.trace" > /dev/null && \
    $BIN/tracediff "$TMP/s1.trace" "$TMP/s3.trace" > /dev/null; then
-  ok "7. seed file: hash C==Python ($CH), same seed file -> MATCH, == legacy flags"
+  ok "7. seed file: hash C==seed twin ($CH), same seed file -> MATCH, == legacy flags"
 else
   bad "7. seed file check failed: py=$PYH c=$CH"
 fi
 
 # 7b. seed diff / mutate CLI
-python3 src/detsim_seed.py mutate tests/seeds/fault.seed --rng 3 --out "$TMP/mut.seed" > /dev/null
-if python3 src/detsim_seed.py diff tests/seeds/fault.seed "$TMP/mut.seed" | grep -q '^[-+]' ; then
-  ok "7b. seed mutate+diff: $(python3 src/detsim_seed.py diff tests/seeds/fault.seed "$TMP/mut.seed" | head -1)"
+"$TWIN" mutate tests/seeds/fault.seed --rng 3 --out "$TMP/mut.seed" > /dev/null
+if "$TWIN" diff tests/seeds/fault.seed "$TMP/mut.seed" | grep -q '^[-+]' ; then
+  ok "7b. seed mutate+diff: $("$TWIN" diff tests/seeds/fault.seed "$TMP/mut.seed" | head -1)"
 else
   bad "7b. seed mutate produced no diff"
 fi
@@ -159,9 +160,9 @@ fi
 # 7c. lane A consumes the same seed notation (effect table) and records plan hash
 $BIN/demo_laneA "$TMP/la_seed.trace" 7 10 tests/seeds/lanea.seed > /dev/null
 PL=$(head -1 "$TMP/la_seed.trace" | sed -n 's/.*plan=\([0-9a-f]\{16\}\).*/\1/p')
-PYL=$(python3 src/detsim_seed.py hash tests/seeds/lanea.seed)
+PYL=$("$TWIN" hash tests/seeds/lanea.seed)
 if [ -n "$PL" ] && [ "$PL" = "$PYL" ] && grep -q '^# seed-event sched.pick' "$TMP/la_seed.trace"; then
-  ok "7c. laneA seed table: plan=$PL matches Python hash, sched.pick consumed ($(grep -c '^# seed-event' "$TMP/la_seed.trace") events)"
+  ok "7c. laneA seed table: plan=$PL matches seed twin hash, sched.pick consumed ($(grep -c '^# seed-event' "$TMP/la_seed.trace") events)"
 else
   bad "7c. laneA seed table failed: plan=$PL py=$PYL"
 fi
@@ -189,19 +190,19 @@ printf '# detsim-seed v1 seed=1\ndisk.errno at=10 errno=5 ops=15 count=0 pct=50 
 printf '# detsim-seed v1 seed=1\nproc.teleport at=25 actor=0\n' > "$TMP/strict_op.seed"
 printf '# detsim-seed v1 seed=1\nproc.kill at=25 actor=0 count=1 signal=NOSUCHSIG\n' > "$TMP/strict_op2.seed"
 py_tok=0; py_op=0; py_op2=0
-python3 src/detsim_seed.py hash "$TMP/strict_tok.seed" > /dev/null 2>&1 || py_tok=1
-python3 src/detsim_seed.py hash "$TMP/strict_op.seed" > /dev/null 2>&1 || py_op=1
-python3 src/detsim_seed.py hash "$TMP/strict_op2.seed" > /dev/null 2>&1 || py_op2=1
+"$TWIN" hash "$TMP/strict_tok.seed" > /dev/null 2>&1 || py_tok=1
+"$TWIN" hash "$TMP/strict_op.seed" > /dev/null 2>&1 || py_op=1
+"$TWIN" hash "$TMP/strict_op2.seed" > /dev/null 2>&1 || py_op2=1
 timeout 20 $BIN/tracesample --trace "$TMP/st1.trace" --seedfile "$TMP/strict_tok.seed" --quiet -- $BIN/target transact "$TMP/st.bin" 2 > "$TMP/st1.out" 2>&1; rc_tok=$?
 timeout 20 $BIN/tracesample --trace "$TMP/st2.trace" --seedfile "$TMP/strict_op.seed" --quiet -- $BIN/target transact "$TMP/st.bin" 2 > "$TMP/st2.out" 2>&1; rc_op=$?
 timeout 20 $BIN/demo_laneA "$TMP/st3.trace" 7 10 "$TMP/strict_tok.seed" > "$TMP/st3.out" 2>&1; rc_la=$?
 if [ "$py_tok" = 1 ] && [ "$py_op" = 1 ] && [ "$py_op2" = 1 ] && [ "$rc_tok" != 0 ] && [ "$rc_op" != 0 ] && [ "$rc_la" != 0 ]; then
-  ok "9. strict seed: unknown token and unknown event op rejected (python twin, ptrace tracer, lane A)"
+  ok "9. strict seed: unknown token and unknown event op rejected (seed twin, ptrace tracer, lane A)"
 else
   bad "9. strict seed: not rejected everywhere (py=$py_tok/$py_op/$py_op2 tracer=$rc_tok/$rc_op laneA=$rc_la)"
 fi
 
-# 9b. wb CLI (`wb seed`): same seed hash as the Python twin, and the Chaos Mesh compiler
+# 9b. wb CLI (`wb seed`): same seed hash as the seed twin, and the Chaos Mesh compiler
 WB="$HERE/../wb"
 if [ -x "$WB" ]; then
   wb_tok=0; wb_op=0
@@ -209,13 +210,13 @@ if [ -x "$WB" ]; then
   "$WB" seed hash "$TMP/strict_op.seed" > /dev/null 2>&1 || wb_op=1
   "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/time-chaos.yaml -o "$TMP/cm.seed" > /dev/null 2>&1
   cm_wb=$("$WB" seed hash "$TMP/cm.seed" 2>/dev/null)
-  cm_py=$(python3 src/detsim_seed.py hash "$TMP/cm.seed" 2>/dev/null)
+  cm_py=$("$TWIN" hash "$TMP/cm.seed" 2>/dev/null)
   "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/io-fault-50.yaml -o "$TMP/cm50.seed" > /dev/null 2>&1
   cm50_hash=$("$WB" seed hash "$TMP/cm50.seed" 2>/dev/null)
-  cm50_py=$(python3 src/detsim_seed.py hash "$TMP/cm50.seed" 2>/dev/null)
+  cm50_py=$("$TWIN" hash "$TMP/cm50.seed" 2>/dev/null)
   if [ "$wb_tok" = 1 ] && [ "$wb_op" = 1 ] && [ -n "$cm_wb" ] && [ "$cm_wb" = "$cm_py" ] && \
      grep -q 'pct=50' "$TMP/cm50.seed" && [ "$cm50_hash" = "$cm50_py" ]; then
-    ok "9b. wb seed: strict parse ($wb_tok/$wb_op), from-chaosmesh wb==python ($cm_wb), percent 50 -> pct=50 ($cm50_hash)"
+    ok "9b. wb seed: strict parse ($wb_tok/$wb_op), from-chaosmesh wb==seed twin ($cm_wb), percent 50 -> pct=50 ($cm50_hash)"
   else
     bad "9b. wb seed: strict=$wb_tok/$wb_op cm=$cm_wb/$cm_py cm50=$cm50_hash/$cm50_py"
   fi
@@ -228,11 +229,11 @@ fi
 V11="../seed/examples/v11.seed"
 $BIN/tracesample --trace "$TMP/v11.trace" --seedfile "$V11" --quiet -- $BIN/target transact "$TMP/v11.bin" 5 > /dev/null 2>&1
 v11_c=$(head -1 "$TMP/v11.trace" | sed -n 's/.*plan=\([0-9a-f]\{16\}\).*/\1/p')
-v11_py=$(python3 src/detsim_seed.py hash "$V11")
+v11_py=$("$TWIN" hash "$V11")
 v11_wb=""
 [ -x "$WB" ] && v11_wb=$("$WB" seed hash "$V11" 2>/dev/null)
 if [ "$v11_c" = "$v11_py" ] && { [ -z "$v11_wb" ] || [ "$v11_wb" = "$v11_py" ]; }; then
-  ok "10. seed v1.1 hash: C tracer == Python == wb ($v11_py)"
+  ok "10. seed v1.1 hash: C tracer == seed twin == wb ($v11_py)"
 else
   bad "10. seed v1.1 hash mismatch: c=$v11_c py=$v11_py wb=$v11_wb"
 fi
@@ -296,10 +297,10 @@ if [ -x "$WB" ]; then
   "$WB" seed new --seed 7 --disk-errno EIO@10,15,count=1,pct=50,path=/x --clock-jump 5000@1,until=9 \
       --proc-kill 25,signal=SIGTERM --proc-pause 3,until=9 --out "$TMP/new11.seed" > /dev/null 2>&1
   h_wb=$("$WB" seed hash "$TMP/new11.seed" 2>/dev/null)
-  h_py=$(python3 src/detsim_seed.py hash "$TMP/new11.seed" 2>/dev/null)
+  h_py=$("$TWIN" hash "$TMP/new11.seed" 2>/dev/null)
   if [ -n "$h_wb" ] && [ "$h_wb" = "$h_py" ] && grep -q 'proc.kill at=25' "$TMP/new11.seed" && \
      grep -q 'pct=50' "$TMP/new11.seed" && grep -q 'until=9' "$TMP/new11.seed"; then
-    ok "16. wb seed new v1.1 flags (pct/path/until/proc.kill/proc.pause), hash wb==python ($h_wb)"
+    ok "16. wb seed new v1.1 flags (pct/path/until/proc.kill/proc.pause), hash wb==seed twin ($h_wb)"
   else
     bad "16. wb seed new v1.1: wb=$h_wb py=$h_py"
   fi

@@ -82,7 +82,7 @@ a comma/plus-separated list of `write,fsync,open,read`.
 - The canonical implementation is **C++23**: `src/wb/seed.cpp` (used by `wb` and the
   coverage loop). The C twin lives in `harness/src/detsim_ptrace.c` (`ds_plan_load_file` /
   `ds_plan_hash`) and `harness/src/detsim_trace.h` (`dt_seed_load`); both are checked to
-  produce the same hash in `harness/tests/sanity.sh` test 7 / 7c. `seed/detsim_seed.py`
+  produce the same hash in `harness/tests/sanity.sh` test 7 / 7c. `seed/seed_twin.cpp`
   is kept as a reference twin used by that sanity test; `wb seed` uses the C++ parser and
   produces the same hashes (`f5ec4006991fe821` for `examples/fault.seed`).
 
@@ -120,7 +120,7 @@ wb seed new --seed 7 --disk-errno EIO@10,15,count=1,pct=50,path=/x \
 `pod-kill`/`container-kill` → `proc.kill`; the anchor is the annotation `wb.dev/at` and
 `wb.dev/until` closes the window. Anything else is refused with a reason (exit 2).
 
-(Reference twin: `python3 seed/detsim_seed.py hash|show|diff|mutate|frombytes|json FILE`.)
+(Reference twin: `seed/bin/seed_twin hash|show|diff|mutate|frombytes|json FILE`.)
 
 Backward compatibility: the legacy flags (`--disk-errno`, `--net-loss`, `--net-delay`,
 `--clock-jump`, `--fault-at`) are converted into equivalent events by the tracer, and
@@ -140,14 +140,14 @@ clock.jump at=1 ms=5000
 `seed/examples/sched_interleave.seed` drives the deterministic scheduler in `sched2`
 (LOG `ABABABABABAB` vs round-robin `AAAAAABBBBBB`).
 
-See `seed/REPORT.md` for the original measurements and the full C/Python hash check.
+See `seed/REPORT.md` for the original measurements and the full C/C++ hash check.
 
 ## Formal contract
 
 The parser, canonicalisation and FNV-1a hash above are formalised in Lean 4
 (`formal/Seed.lean`): termination, token/buffer bounds, sort agreement between
-the Python `sorted()` and the C insertion sort, and C-chunked = Python
+the C++ `sorted()` and the C insertion sort, and C-chunked = C++
 single-buffer FNV-1a (`seedHashC_eq`). `formal/SeedMain.lean` builds
-`seedhash`, and `formal/diff_seed_hash.py` cross-checks it against
-`seed/detsim_seed.py` (all cases agree on the repo corpus + fuzz + legacy plans; 199/199 at the time of writing).
+`seedhash`, and `formal/diff_seed_hash.cpp` cross-checks it against
+`seed/seed_twin.cpp` (all cases agree on the repo corpus + fuzz + legacy plans; 199/199 at the time of writing).
 Run `make formal` from the repo root.

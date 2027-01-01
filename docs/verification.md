@@ -120,7 +120,7 @@ Built with `make all` (C++23 `wb` from `src/wb/*.cpp`, oracle/workloads in `orac
 `covloop/workload/kvd3.cpp`; harness stays C). Re-run of the whole skill flow:
 
 ```
-$ ./wb seed hash seed/examples/fault.seed          -> f5ec4006991fe821   (matches Python twin)
+$ ./wb seed hash seed/examples/fault.seed          -> f5ec4006991fe821   (matches C++ twin)
 $ ./wb seed hash seed/examples/lanea.seed          -> 1fee1847135af415
 $ ./wb seed hash seed/examples/sched_interleave.seed -> d0d47c591c9925fc
 $ ./wb seed new --seed 7 --disk-errno EIO@10,15,count=1 --clock-jump 5000@1

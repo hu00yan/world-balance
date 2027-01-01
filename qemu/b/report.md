@@ -4,7 +4,7 @@
 QEMU 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20) · guest kernel：Alpine `vmlinuz-virt` 6.6.134-0-virt
 探针：静态 Go 程序当 `/init`（PID 1）：4 个 goroutine 做 `atomic.AddInt64` + `sync.Mutex` + `time.Sleep`
 + `clock_gettime(CLOCK_MONOTONIC/REALTIME)` + `RDTSC`（内联汇编）+ `getrandom(32)`，
-把每一步喂进 SHA-256，最后串口打印 `H=<hex>`。源码在 `probe.go` / `rdtsc_amd64.s`。
+把每一步喂进 SHA-256，最后串口打印 `H=<hex>`。源码在 `probe.cpp` / `rdtsc_amd64.s`。
 
 ---
 
@@ -30,7 +30,7 @@ QEMU 8.2.2 (Debian 1:8.2.2+ds-0ubuntu1.20) · guest kernel：Alpine `vmlinuz-vir
    - 补丁 2（`hw/i386/kvmvapic.c`）：replay 模式下 `vapic_enable_tpr_reporting()` 里
      `run_on_cpu()` 会和 vCPU 线程的 `replay_mutex_lock()` 死锁（gdb 栈已抓），
      改成 replay 模式下跳过（TCG 不用 KVM vapic）。
-   - 结果（egress-b，自编 QEMU 8.2.2，`exp3h.py`）：record 中途 QMP `stop` → `savevm s1` 成功；
+   - 结果（egress-b，自编 QEMU 8.2.2，`exp3.cpp`）：record 中途 QMP `stop` → `savevm s1` 成功；
      cont 跑到结束得 H0；`stop` + `loadvm s1` + cont 得 H1、再一次 H2：
      **H_record == H0 == H1 == H2 = `74b13db4c8bb98…`**，连跑两次结果相同。
    - 注意：`loadvm` 必须在 `QMP stop` 之后发（`run_on_cpu` 类工作要 vCPU 停着才能处理完）。
@@ -144,7 +144,7 @@ SMP=2 runqemu $DRV -icount shift=10,sleep=off,align=off,rr=record,rrfile=r4.log,
 
 ### 4.1 原版 8.2.2 的失败与定位
 
-尝试了三条路（`exp3.py / exp3b.py / exp3c.py / exp3d.py / exp3e.py`，都在 handoff 里）：
+尝试了三条路（`exp3.cpp / exp3.cpp / exp3.cpp / exp3.cpp / exp3.cpp`，都在 handoff 里）：
 1. replay 中途：`QMP stop` → `savevm s1`：`Error: Record/replay does not allow making snapshot right now. Try once more later.`
 2. replay 中途循环 60 次 cont→stop→savevm：全部失败。
 3. record 中途：先 stop、停 0.15 s 再 savevm，20 次重试也是同一句错。
@@ -183,7 +183,7 @@ bool replay_can_snapshot(void)
 → `loadvm` → `vapic_post_load` → `vapic_enable_tpr_reporting` → `run_on_cpu`）等 `qemu_work_cond`，
 vCPU 线程 `rr_cpu_thread_fn` 卡在 `replay_mutex_lock()` → 互锁。TCG 下 vapic 的 TPR 报告本来也用不着。
 
-实验（`exp3h.py`，盘用 orphan qcow2 `-drive file=disk3.qcow2,if=none,id=rr`）：
+实验（`exp3.cpp`，盘用 orphan qcow2 `-drive file=disk3.qcow2,if=none,id=rr`）：
 ```
 RECORD H=74b13db4c8bb98178941b8ab8f5a905f76c308a974bea206b30f2e04183cde34
 SAVEVM OK attempt 0 ''
@@ -373,8 +373,8 @@ SMP 和速度问题用「guest 内核 effect 化 + KVM 合作式」那条路解�
 
 ## 11. 文件
 
-- `probe.go`, `rdtsc_amd64.s` — 探针（Go，静态）
-- `exp3.py/exp3b.py/exp3c.py/exp3d.py/exp3e.py` — 快照/分支 QMP 实验脚本
+- `probe.cpp`, `rdtsc_amd64.s` — 探针（Go，静态）
+- `exp3.cpp/exp3.cpp/exp3.cpp/exp3.cpp/exp3.cpp` — 快照/分支 QMP 实验脚本
 - `exp4.sh`, `exp5.sh` — SMP 与性能脚本
 - `results.txt` — 关键原始数字摘录
 - 虚拟机上的工作目录：`egress-b:~/detsim-b/`（以及 egress-a 同目录）；`r3.log` 等 replay 日志约 2.5 MB

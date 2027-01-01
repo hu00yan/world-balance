@@ -50,7 +50,7 @@ status:
 ## Run it (out-of-cluster, no image build)
 
 ```bash
-go build -o bin/wb-operator ./cmd
+ftlc -std=gnu++23 -O2 -o bin/wb-operator main.cpp
 kubectl apply -f config/crd/bases/wb.dev_deterministicruns.yaml
 ./bin/wb-operator &                     # uses KUBECONFIG, no webhook, no server
 kubectl apply -f config/samples/deterministicrun.yaml
@@ -79,7 +79,7 @@ trace-hash=caf75629bbc2ef12 repeats=2`.
 ```text
 api/v1alpha1/          DeterministicRun types + hand-written DeepCopy (no controller-gen in repo)
 internal/controller/   reconciler: ConfigMap -> Job -> status
-cmd/main.go            manager (client-go config from KUBECONFIG or in-cluster)
+cmd/main.cpp            manager (client-go config from KUBECONFIG or in-cluster)
 config/crd/bases/      the CRD (schema, status subresource, printer columns)
 config/rbac/role.yaml  ServiceAccount + ClusterRole + binding
 config/samples/        one DeterministicRun

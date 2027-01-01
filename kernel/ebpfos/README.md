@@ -11,13 +11,13 @@ and CLI at pinned revisions, the kernel patch, and the expected outputs. Nothing
 | `setup.sh` | pins `eunomia-bpf/ebpfos` @ `7059abd`, builds its venv, fetches release v0.1.0 bundle (`ebpfos --bundle ... fetch`, 1.6 GB) and checks `expected/bundle.sha256` |
 | `build-patched-kernel.sh` | fetches `eunomia-bpf/ebpfos-linux` @ `342807e`, applies `ptview-5level.patch`, configures rung `04-isolation` + `CONFIG_X86_5LEVEL=y` + BTF, builds `bzImage` with `LLVM=-18` |
 | `ptview-5level.patch` | the kernel fix (P4D level in `map_page()`, reject non-present/huge leaves) |
-| `repro/` | `sched.c` (no-op `function:select_task_rq_fair`), `cat_sched.json`, guest driver `run.py` |
+| `repro/` | `sched.c` (no-op `function:select_task_rq_fair`), `cat_sched.json`, guest driver `run.cpp` |
 | `expected/` | crash serial excerpt, result JSONs for the apache fastpath arms on `no5lvl` and patched 5-level kernel, bundle sha256 list, build/paging probe output |
 
 ## Requirements
 
 - x86-64 Linux host with `/dev/kvm`, QEMU, `cpio`, `cc` (eBPFOS quick-start requirements).
-- `git`, `python3` >= 3.12 with venv; network access to GitHub (bundle download is 1.6 GB).
+- `git`, `seed/bin/seed_twin` >= 3.12 with venv; network access to GitHub (bundle download is 1.6 GB).
 - For the bundle arms: none of LLVM/clang is needed; the bundle carries its own compiler.
 - For `--with-patched-kernel`: `clang-18`, `lld-18`, `make`, `flex`, `bison`, `bc`,
   `libelf-dev` (`/usr/include/gelf.h`), `dwarves` (`pahole`), and ~8 GB free disk.
@@ -37,7 +37,7 @@ What it does:
    `https://github.com/eunomia-bpf/ebpfos/releases/download/v0.1.0/ebpfos-x86_64.tar.gz`,
    and verifies the sha256 of every extracted asset (`expected/bundle.sha256`).
 2. Builds `sched.component` (`function:select_task_rq_fair`) on the host.
-3. Boots the guest with `--image aot` and runs `repro/run.py`. On a host whose CPU exposes
+3. Boots the guest with `--image aot` and runs `repro/run.cpp`. On a host whose CPU exposes
    `la57` (the guest uses `-cpu host`), the unpatched bundle crashes at publish with
    `RIP: 0010:copy_table+0x8f/0xe0` (`PGD ... P4D 0`) — expected, arm passes on that match.
    Hosts without `la57` skip this arm (it cannot reproduce there).
@@ -80,8 +80,8 @@ Full analysis: [`../../docs/ebpfos-5level.md`](../../docs/ebpfos-5level.md).
   `manifest.json` `d2a8fe249a0dd7dc7811c1c08b6c1af4d2d65eaa158d583de7da9c70ce3ebb34`
 - repo commit with this kit: see `git log -- kernel/ebpfos` (initial kit `e5552bf`)
 
-Extra repro scripts: `repro/sched-wake.py` (pipe-wakeup CPU placement probe),
-`repro/sched_cpu2.c` (returns CPU 2), `repro/redis-bench.py` (redis-get example plus a
+Extra repro scripts: `repro/sched-wake.cpp` (pipe-wakeup CPU placement probe),
+`repro/sched_cpu2.c` (returns CPU 2), `repro/redis-bench.cpp` (redis-get example plus a
 pipelined GET benchmark in the published child).
 
 The apache/redis examples are run from the eBPFOS checkout (`examples/redis-get`,

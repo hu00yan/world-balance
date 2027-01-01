@@ -55,10 +55,10 @@ gettimeofday consumer `/t_gtod`). arm64 adaptations:
 |---|---|---|---|
 | vDSO | `arch_vdso_clocksource_ok()` false + `__vdso_time` fallback (kernel patch) | `drivers/clocksource/arm_arch_timer.c`: `vdso_default = VDSO_CLOCKMODE_NONE` so `__cvdso_clock_gettime`/`__cvdso_gettimeofday` fail → glibc syscall fallback; `arch/arm64/kernel/vdso/vgetrandom.c` always `getrandom_syscall()` (6.12 arm64 has CHACHA vDSO getrandom) | rewritten (different mechanism; arm64 vDSO reads CNTVCT_EL0 in EL0 and is not eBPF-hookable) |
 | virtual clock | raw tracepoint sys_enter+sys_exit, x86 syscall 228, hand-written BPF | raw tracepoint **sys_exit only**, arm64 syscalls 113 (`clock_gettime`, ptr x1) and 169 (`gettimeofday`, ptr from `orig_x0` at +272); syscallno at `pt_regs+280` | rewritten ABI (offsets/numbers); simpler (only sys_exit needed) |
-| kernel RNG | A3 `apply_rng_patch.py` on `drivers/char/random.c` etc. (6.12.99) | **same patch applies unchanged** (arch-independent), `detsim_rng.seed=<n>` cmdline | identical |
+| kernel RNG | A3 `apply_rng_patch.cpp` on `drivers/char/random.c` etc. (6.12.99) | **same patch applies unchanged** (arch-independent), `detsim_rng.seed=<n>` cmdline | identical |
 | fmod_ret time | `fmod_ret` on `__x64_sys_time` | same kernel patch + `CONFIG_KPROBES=y` + `CONFIG_FUNCTION_ERROR_INJECTION=y`; fmod_ret on `__arm64_sys_times` (arm64 has no `time` syscall; syscall wrappers are ALLOW_ERROR_INJECTION); user calls `syscall(SYS_times)` | rewritten target syscall, same mechanism |
 | timer effect (TMR-1) | kprobe + `bpf_override_return(0)` on `__x64_sys_clock_nanosleep`/`__x64_sys_nanosleep`, advances shared virtual clock map (relative: `ceil(ns/1e6)` ticks; absolute: to deadline); `CONFIG_BPF_KPROBE_OVERRIDE=y` | same kprobe + `bpf_override_return(0)` + virtual-clock advance, arm64 kprobe ctx x0 (offset 0) = syscall pt_regs (x86 uses rdi +112); clock_nanosleep flags at regs[1] (+8), rqtp regs[2] (+16), nanosleep rqtp regs[0] (+0); mask bit 16 = skip without advance | same semantics, arch offsets re-derived; hashes identical to x86 (`ccaf76fe843c8580`, TTL `162380f3d28e8884`) |
-| sched_ext FIFO | A2 `detsched.bpf.c` via python/libbpf | same `detsched.bpf.c` compiled for arm64 with clang-18 against kernel-generated `vmlinux.h`; C libbpf loader (`scxrun`) | works on arm64 6.12 (no arch restriction), `-smp 1` only |
+| sched_ext FIFO | A2 `detsched.bpf.c` via the C libbpf loader | same `detsched.bpf.c` compiled for arm64 with clang-18 against kernel-generated `vmlinux.h`; C libbpf loader (`scxrun`) | works on arm64 6.12 (no arch restriction), `-smp 1` only |
 | sched_ext SMP + seeded | ARM2 `detsched2.bpf.c` (handoff, x86 4 vCPU) | `detsched2.bpf.c` + `workload_mt.c`, verified 4 vCPU in this tree | same scheduler, same order hashes as x86 |
 
 Two fixes made 2027-01-01 (same root cause — `x0` at `sys_exit` is the return
@@ -75,9 +75,9 @@ Source: `linux-6.12.99.tar.xz` (kernel.org sha256
 
 ```sh
 cd linux-6.12.99
-python3 ../apply_rng_patch.py .
-python3 ../apply_arm64_vdso_patch.py .
-python3 ../apply_arm64_misc_patch.py .
+../apply_rng_patch .
+../apply_arm64_vdso_patch .
+../apply_arm64_misc_patch .
 make ARCH=arm64 defconfig
 ./scripts/config --file .config -e BPF_SYSCALL -e BPF_JIT -e BPF_EVENTS \
   -e DEBUG_INFO -e DEBUG_INFO_BTF -e DEBUG_INFO_DWARF5 -e SCHED_CLASS_EXT \

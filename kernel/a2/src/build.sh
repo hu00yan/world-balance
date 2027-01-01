@@ -17,7 +17,7 @@ llvm-strip -g $A2/detsched.bpf.o
 # 2. workload (FTLC)
 ~/ftlc -O2 -pthread -o $A2/workload $A2/src/workload.c
 
-# 3. initramfs (busybox + python3 + libbpf so we can load struct_ops without gcc)
+# 3. initramfs (busybox + libbpf so we can load struct_ops without a C compiler on the guest)
 rm -rf $A2/initrd && mkdir -p $A2/initrd/bin $A2/initrd/proc $A2/initrd/sys $A2/initrd/dev
 cp bb/usr/bin/busybox $A2/initrd/bin/busybox
 ln -sf busybox $A2/initrd/bin/sh

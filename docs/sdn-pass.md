@@ -12,7 +12,7 @@ tag `509c999`). Two questions, one experiment set:
 The stack under test was the real `egressd` binary built from heimdall main and the real
 `sdnbin --mode sandboxd` netns substrate — not mocks. Only the "internet" and the lab DNS zone
 are local, in a netns (`wbapp-up`), and the nft redirect rules mirror heimdall's
-`buildNft()` in `sdn/main.go` (ports remapped to 16000/15353 to avoid colliding with an
+`buildNft()` in `sdn/main.cpp` (ports remapped to 16000/15353 to avoid colliding with an
 existing egressd on the host).
 
 ## Lab topology
@@ -191,7 +191,7 @@ wb as a pure Go unit test binary, and keep the live data path as integration tes
 ## 4. Heimdall gaps hit
 
 1. **Non-80/443 egress allowlist rules are accepted, resolve in DNS, and then silently time
-   out.** `egressd` redirects only TCP `{80,443}` (`sdn/main.go` `buildNft`: `tcp dport { 80, 443 }
+   out.** `egressd` redirects only TCP `{80,443}` (`sdn/main.cpp` `buildNft`: `tcp dport { 80, 443 }
    redirect to :15000`), while `fwdfilter` drops every other overlay-origin forwarded packet.
    A tenant rule like `{"host":"redis.lab.test","ports":[6379]}` resolves (DNS checks
    `hostAllowedForAnyPort`) but no packet reaches egressd and no decision is recorded — the

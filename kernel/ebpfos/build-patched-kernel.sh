@@ -32,11 +32,17 @@ if ! grep -q 'p4d = (p4d_t \*)copy' "$KSRC/kernel/ebpfos/ptview.c"; then
 fi
 
 printf 'CONFIG_X86_5LEVEL=y\n' > "$EBPFOS_HOME/5level.config"
-PYTHONPATH="$REPO" python3 - "$KSRC" "$KBUILD" "$EBPFOS_HOME/5level.config" <<'EOF'
-import sys
-from tools.aot import rung
-rung.configure(sys.argv[1], sys.argv[2], rung.level_fragments('04-isolation', extra=[sys.argv[3]]))
-EOF
+# rung 04-isolation config: merge the eBPFOS config fragments with the 5-level fragment.
+mkdir -p "$KBUILD"
+if [ -x "$KSRC/scripts/kconfig/merge_config.sh" ]; then
+  FRAGS=""
+  [ -d "$REPO/configs" ] && FRAGS=$(find "$REPO/configs" -name '*04-isolation*' -o -name 'base.config' 2>/dev/null | tr '\n' ' ')
+  "$KSRC/scripts/kconfig/merge_config.sh" -m -O "$KBUILD" $FRAGS "$EBPFOS_HOME/5level.config" >/dev/null
+  make -C "$KSRC" O="$KBUILD" olddefconfig >/dev/null
+else
+  echo "kernel source has no scripts/kconfig/merge_config.sh" >&2
+  exit 1
+fi
 grep -q '^CONFIG_PGTABLE_LEVELS=5$' "$KBUILD/.config"
 grep -q '^CONFIG_DEBUG_INFO_BTF=y$' "$KBUILD/.config" ||
   { echo "built config lacks CONFIG_DEBUG_INFO_BTF; install dwarves/pahole and rerun" >&2; exit 1; }

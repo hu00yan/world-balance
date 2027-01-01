@@ -33,7 +33,9 @@ fi
 WORK=$(mktemp -d "${WORK_ROOT:-/tmp}/ebpfos-fix-XXXXXX")
 SRC="$WORK/src"
 mkdir -p "$SRC"
-cp "$ROOT/repro/sched.c" "$ROOT/repro/cat_sched.json" "$ROOT/repro/run.py" "$SRC/"
+cp "$ROOT/repro/sched.c" "$ROOT/repro/cat_sched.json" "$SRC/"
+FTLC=${FTLC:-$HOME/ftlc}
+"$FTLC" -O2 -pthread -o "$SRC/run" "$ROOT/repro/run.cpp"
 (cd "$SRC" && "$EBPFOS" --bundle "$BUNDLE" component build \
   sched.c:select_task_rq_fair --catalog cat_sched.json --out sched.component)
 
@@ -51,11 +53,11 @@ boot() {
     if [ -n "$image" ]; then
       EBPFOS_KERNEL_ARGS="$kargs" timeout 300 "$EBPFOS" --bundle "$BUNDLE" vm \
         --current-cli --kernel-image "$image" --out "$out" \
-        --command 'python3 run.py'
+        --command './run'
     else
       EBPFOS_KERNEL_ARGS="$kargs" timeout 300 "$EBPFOS" --bundle "$BUNDLE" vm \
         --current-cli --image aot --out "$out" \
-        --command 'python3 run.py'
+        --command './run'
     fi
   ) > "$WORK/$name.log" 2>&1
   echo $? > "$WORK/$name.rc"

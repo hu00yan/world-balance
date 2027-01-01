@@ -173,7 +173,7 @@ probe; captured output and details are in `ebpf/README.md` + `ebpf/probe-output.
 
 The fault/schedule/clock plan is a first-class text seed: one event per line, consumed by
 the tracer (`--seedfile`), by lane A's effect table (`dt_open_seed` + `dt_seed_take`), and
-by lane F's exploration loop (`detsim_seed.py` parse/mutate/diff).
+by lane F's exploration loop (`seed_twin.cpp` parse/mutate/diff).
 
 ```
 # detsim-seed v1 seed=1
@@ -186,14 +186,14 @@ effect.rand at=4 value=deadbeef    # lane-A effect table response (ignored by th
 ```
 
 * **Canonical form / hash**: `seed=<n>\n` + canonical event lines sorted by `(at, line)`,
-  FNV-1a 64 (`python3 src/detsim_seed.py hash FILE`). Every trace header records
+  FNV-1a 64 (`seed/bin/seed_twin hash FILE`). Every trace header records
   `# detsim-trace v1 seed=<n> plan=<hash> lane=<ptrace|inproc|seccomp_notif>`, so a trace
   points back to the exact seed; fired events are written as un-hashed
   `# seed-event <canonical line>` notes.
 * **Reproduce**: `tracesample --trace out.trace --seedfile plan.seed -- cmd ...`; same seed
   file gives the same trace hash, and `tracediff a.trace b.trace` prints the first event
   where two seeds diverge.
-* **Diff / mutate**: `src/detsim_seed.py` (Python twin of the C parser) gives
+* **Diff / mutate**: `src/seed_twin.cpp` (C++ twin of the C parser) gives
   `show`, `hash`, `diff a.seed b.seed`, `mutate a.seed --rng N --out b.seed` (event-level
   mutation: edit fields, add/remove/duplicate/retarget events), `frombytes HEX` (legacy
   16-byte covplan seed -> text seed).
@@ -217,7 +217,7 @@ cd ~/detsim-harness && make -j4 && bash tests/sanity.sh
 ```
 Latest run (egress-a, 2026-12-31): **15/15 PASS** — the original 11 (trace determinism,
 snapbranch 4/4, fault trio, speed JSON, lane A API, fasttrace parity, fork follow) plus
-7 (seed file: C hash == Python hash, same seed file -> MATCH, equals legacy flags),
+7 (seed file: C hash == C++ hash, same seed file -> MATCH, equals legacy flags),
 7b (seed mutate/diff), 7c (lane A seed table), 8 (sched.pick serial scheduler 3/3
 identical, interleaving changes with the plan). Output lives in `sanity-last.log`.
 
@@ -253,7 +253,7 @@ src/tracediff.c          compare two traces, report first divergence
 src/snapbranch.c         snapshot / branch / compare
 src/speedbench.c         native vs simulated throughput
 src/detsim_trace.h       in-process trace/seed API for lane A (dt_open_seed / dt_seed_take)
-src/detsim_seed.py       Python twin of the seed format: parse/canonical/hash/diff/mutate
+src/seed_twin.cpp       C++ twin of the seed format: parse/canonical/hash/diff/mutate
 tests/seeds/*.seed       example seed files (fault, sched, sched_interleave, lanea)
 workload/sched2.c        two-thread contention workload for the serial scheduler
 src/fasttrace.c          seccomp user-notif recorder (same trace format, faster than ptrace)

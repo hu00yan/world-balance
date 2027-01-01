@@ -12,7 +12,7 @@ simulator gaps are recorded below.
 ## Setup
 
 ```sh
-sudo apt-get update && sudo apt-get install -y memcached python3        # memcached 1.6.38
+sudo apt-get update && sudo apt-get install -y memcached   # memcached 1.6.38
 git clone https://github.com/hu00yan/world-balance ~/wb-wbapps
 cd ~/wb-wbapps && make -j4 FTLC=~/ftlc && ./wb doctor                    # READY
 ```
@@ -23,7 +23,7 @@ each server instance exit on its own, no external kill inside the measured windo
 
 Workload scripts are in `docs/apps/scripts/`:
 
-- `mc_client.py` — connects to 127.0.0.1:11311 and runs a fixed batch: 100× `set` with
+- `mc_client.cpp` — connects to 127.0.0.1:11311 and runs a fixed batch: 100× `set` with
   deterministic 256-byte values, 100× `get` with content assertions, 20× `incr`, 50×
   `delete`, a 3-key multi-get, then `shutdown`. Prints `CLIENT_DONE <sha256[:8]>`.
 - `mc_driver.sh` — the untraced client-side driver: waits for the port to listen, runs the

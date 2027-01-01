@@ -17,7 +17,7 @@ means not implemented on that side.
 | `gettimeofday(2)` | **hooked** (nr 96, pointer saved at `sys_enter` from `di`; writes `timeval` `(sec, usec)` on the shared virtual clock; glibc consumer verified) | **hooked** (nr 169, pointer from `orig_x0` at +272); glibc + raw syscall verified | = (x86 gap closed 2027-01-01) |
 | `time()` | fmod_ret `__x64_sys_time` | fmod_ret `__arm64_sys_times` (arm64 has no `time` syscall; nr 153 is `times`) | = (different syscall) |
 | `clock_nanosleep`/`nanosleep` skip (TMR-1) | kprobe + `bpf_override_return(0)` + virtual clock advance (relative `ceil(ns/1e6)` ticks, absolute to deadline) | same kprobe + override + advance, arch pt_regs offsets re-derived (`x0` at kprobe ctx +0 → syscall pt_regs; clock_nanosleep flags regs[1], rqtp regs[2]; nanosleep rqtp regs[0]) | = (same hashes: main `ccaf76fe843c8580`, TTL `162380f3d28e8884`) |
-| kernel RNG patch | `apply_rng_patch.py` (per-task SplitMix64, `detsim_rng.seed=`) | same script unchanged | = |
+| kernel RNG patch | `apply_rng_patch.cpp` (per-task SplitMix64, `detsim_rng.seed=`) | same script unchanged | = |
 | eBPF `getrandom` hook | raw tp nr 318, mask bit 2, 100/100 | raw tp nr 278, mask bit 2, **fixed** (buffer is in x0, read from `orig_x0`), 10/10 with kernel RNG off | = |
 | sched_ext FIFO (single DSQ) | `detsched.bpf.c` + E2 raw loader; `-smp 1` | `detsched.bpf.c` + C libbpf loader; `-smp 1` | = |
 | sched_ext seeded buckets (4 vCPU) | `detsched2.bpf.c` (handoff `ARM2`, not yet merged to `main`) | `detsched2.bpf.c`, verified in this change: 100/100, seeds 2–4 differ, CFS nondeterministic, identical order hash to x86 | = |
