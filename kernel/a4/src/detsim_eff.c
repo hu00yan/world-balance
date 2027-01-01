@@ -6,6 +6,7 @@
  *   mask bit 4  : fmod_ret on __x64_sys_time (syscall boundary) [time() hook]
  *                 (replaces the expensive fmod_ret on ktime_get_real_seconds)
  *   mask bit 8  : fmod_ret skip clock_nanosleep / nanosleep     [timer / hrtimer effect]
+ *   mask bit 32 : clock fast path -- exit-only raw tp, arg pointer from pt_regs (no sys_enter)
  *
  * FTLC-compiled, hand-written BPF bytecode, raw bpf() syscalls (no libbpf/clang).
  */
@@ -382,7 +383,7 @@ static int build_enter(int mc, int mr, int do_clock, int do_rand) {
 }
 
 /* ---- raw tracepoint sys_exit: rewrite clock_gettime + getrandom ---- */
-static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_rand) {
+static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_rand, int clk_fast) {
     struct prog p;
     memset(&p, 0, sizeof p);
     int ja_end[24], nja = 0;
@@ -403,12 +404,21 @@ static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_ra
 
     if (do_clock) {
         int l_clock = p.n;
+        if (clk_fast) {
+            ldx_dw(&p, 7, 6, 0);
+            mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -48);
+            mov_imm(&p, 2, 8);
+            mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, 104);
+            E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+            ldx_dw(&p, 7, 10, -48);
+        } else {
         mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
         E(&p, I(BPF_ST|BPF_W|BPF_MEM, 2, 0, 0, 0));
         ld_map(&p, 1, mc);
         E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
         ja_end[nja++] = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
         ldx_dw(&p, 7, 0, 0);
+        }
         mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
         E(&p, I(BPF_ST|BPF_W|BPF_MEM, 2, 0, 0, 0));
         ld_map(&p, 1, mctr);
@@ -436,12 +446,21 @@ static int build_exit(int mc, int mr, int mctr, int mrt, int do_clock, int do_ra
     if (do_clock) {
         /* gettimeofday(96): same virtual clock, struct timeval = (sec, usec) */
         int l_gtod = p.n;
+        if (clk_fast) {
+            ldx_dw(&p, 7, 6, 0);
+            mov_reg(&p, 1, 10); alu(&p, BPF_ADD, 1, -48);
+            mov_imm(&p, 2, 8);
+            mov_reg(&p, 3, 7); alu(&p, BPF_ADD, 3, 112);
+            E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_probe_read_kernel));
+            ldx_dw(&p, 7, 10, -48);
+        } else {
         mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
         E(&p, I(BPF_ST|BPF_W|BPF_MEM, 2, 0, 0, 0));
         ld_map(&p, 1, mc);
         E(&p, I(BPF_JMP|BPF_CALL, 0, 0, 0, FN_map_lookup_elem));
         ja_end[nja++] = E(&p, I(BPF_JMP|BPF_JEQ|BPF_K, 0, 0, 0, 0));
         ldx_dw(&p, 7, 0, 0);
+        }
         mov_reg(&p, 2, 10); alu(&p, BPF_ADD, 2, -4);
         E(&p, I(BPF_ST|BPF_W|BPF_MEM, 2, 0, 0, 0));
         ld_map(&p, 1, mctr);
@@ -1195,17 +1214,22 @@ int main(int argc, char **argv) {
         if (mtime < 0) return 1;
         map_update(mtime, 0, 1700000000ULL + (seed % 1000ULL) * 1000ULL);
     }
+    int clk_fast = (mask & EFF_MASK_CLKFAST) != 0;
     if (eff_mask_clock(mask)) {
-        int pe = build_enter(mc, mr, 1, 0);
-        int px = build_exit(mc, mr, mctr, mrt, 1, 0);
-        if (pe < 0 || px < 0) return 1;
-        int le = raw_tp_open("sys_enter", pe);
+        int px = build_exit(mc, mr, mctr, mrt, 1, 0, clk_fast);
+        if (px < 0) return 1;
+        if (!clk_fast) {
+            int pe = build_enter(mc, mr, 1, 0);
+            if (pe < 0) return 1;
+            int le = raw_tp_open("sys_enter", pe);
+            if (le < 0) { fprintf(stderr, "raw_tp_open: %s\n", strerror(errno)); return 1; }
+        }
         int lx = raw_tp_open("sys_exit", px);
-        if (le < 0 || lx < 0) { fprintf(stderr, "raw_tp_open: %s\n", strerror(errno)); return 1; }
+        if (lx < 0) { fprintf(stderr, "raw_tp_open: %s\n", strerror(errno)); return 1; }
     }
     if (eff_mask_rng(mask)) {
         int pe = build_enter(mc, mr, 0, 1);
-        int px = build_exit(mc, mr, mctr, mrt, 0, 1);
+        int px = build_exit(mc, mr, mctr, mrt, 0, 1, 0);
         if (pe < 0 || px < 0) return 1;
         int le = raw_tp_open("sys_enter", pe);
         int lx = raw_tp_open("sys_exit", px);
