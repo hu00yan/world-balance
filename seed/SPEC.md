@@ -40,7 +40,7 @@ different faults, one hash). `effect.*` ops keep their open `value` field.
 | `net.delay` | `at`, `ms`, `until` | from `at`, each socket call advances the virtual clock by `ms` (deterministic, no wall sleep); trace records `FAULT=net_delay advance_ns=<ns>` |
 | `sched.pick` | `at`, `actor` | serial scheduler: at decision point `at`, run tracee ordinal `actor` (implies follow/serial mode) |
 | `proc.kill` | `at`, `actor`, `count`, `signal` | deliver `signal` (SIGKILL default) to tracee ordinal `actor` (0 = root) at sequence point `at` |
-| `proc.pause` | `at`, `actor`, `until` | parsed and hashed; the ptrace tracer does not enforce it yet |
+| `proc.pause` | `at`, `actor`, `until` | no progress inside `[at, until)`: the sequence skips the window (seq becomes `until`) and the tracee resumes there; an open-ended pause (no `until`) is ignored |
 | `effect.*` | `at`, `value` | in-process (lane A) effect table response; parsed and hashed, ignored by the tracer |
 
 **`until=<seq>` (any event)** closes the window: the event is active only for `at ≤ seq < until`.
@@ -109,6 +109,10 @@ wb seed diff a.seed b.seed
 wb seed mutate a.seed --rng 3 --out b.seed
 wb seed frombytes HEX          # legacy 16-byte plan -> seed file
 wb seed from-chaosmesh CR.yaml -o fault.seed   # compile a Chaos Mesh experiment
+
+# v1.1 events straight from the CLI
+wb seed new --seed 7 --disk-errno EIO@10,15,count=1,pct=50,path=/x \
+    --clock-jump 5000@1,until=9 --proc-kill 25,signal=SIGTERM --proc-pause 3,until=9
 ```
 
 `wb seed from-chaosmesh` maps TimeChaos `timeOffset` → `clock.jump`, NetworkChaos `loss`/`delay`

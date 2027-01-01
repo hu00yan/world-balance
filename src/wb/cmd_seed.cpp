@@ -47,6 +47,18 @@ static void parse_fault_flags(const std::vector<std::string>& flags, Seed& s) {
         };
         std::string nm = name();
         std::string v;
+        // "@<at>[,k=v...]" suffix parser shared by the fault flags below
+        auto apply_suffix = [](Event& e, const std::string& rest) {
+            for (const std::string& part : split_char(rest, ',')) {
+                if (part.empty()) continue;
+                if (starts_with(part, "until=")) e.until = seed_num(part.substr(6));
+                else if (starts_with(part, "pct=")) e.pct = seed_num(part.substr(4));
+                else if (starts_with(part, "path=")) e.path = part.substr(5);
+                else if (starts_with(part, "actor=")) e.actor = seed_num(part.substr(6));
+                else if (starts_with(part, "count=")) e.count = seed_num(part.substr(6));
+                else if (starts_with(part, "signal=")) e.signal = seed_signal(part.substr(7));
+            }
+        };
         if (nm == "--seed") {
             if (val(v)) s.seed = seed_num(v);
         } else if (nm == "--out") {
@@ -65,37 +77,47 @@ static void parse_fault_flags(const std::vector<std::string>& flags, Seed& s) {
                 auto parts = split_char(rest, ',');
                 if (!parts.empty() && !parts[0].empty()) e.at = seed_num(parts[0]);
                 for (size_t k = 1; k < parts.size(); k++) {
-                    if (starts_with(parts[k], "count="))
-                        e.count = seed_num(parts[k].substr(6));
-                    else
+                    if (starts_with(parts[k], "count=") || starts_with(parts[k], "pct=") ||
+                        starts_with(parts[k], "path=") || starts_with(parts[k], "until="))
+                        apply_suffix(e, parts[k]);
+                    else if (!parts[k].empty() && !(e.pct && starts_with(parts[k], "pct")))
                         e.ops = seed_ops(parts[k]);
                 }
             }
             e.errno_v = seed_errno(ename);
             s.events.push_back(e);
-        } else if (nm == "--clock-jump") {
+        } else if (nm == "--clock-jump" || nm == "--net-loss" || nm == "--net-delay" ||
+                   nm == "--proc-kill" || nm == "--proc-pause") {
             if (!val(v)) continue;
-            size_t p = v.find('@');
             Event e;
-            e.op = "clock.jump";
-            e.ms = seed_num(p == std::string::npos ? v : v.substr(0, p));
-            e.at = p == std::string::npos ? 1 : seed_num(v.substr(p + 1));
-            s.events.push_back(e);
-        } else if (nm == "--net-loss") {
-            if (!val(v)) continue;
+            e.op = nm == "--clock-jump"  ? "clock.jump"
+                  : nm == "--net-loss"   ? "net.loss"
+                  : nm == "--net-delay"  ? "net.delay"
+                  : nm == "--proc-kill"  ? "proc.kill"
+                                         : "proc.pause";
+            if (e.op == "proc.kill") e.count = 1;
+            std::string head = v, tail;
             size_t p = v.find('@');
-            Event e;
-            e.op = "net.loss";
-            e.pct = seed_num(p == std::string::npos ? v : v.substr(0, p));
-            e.at = p == std::string::npos ? 1 : seed_num(v.substr(p + 1));
-            s.events.push_back(e);
-        } else if (nm == "--net-delay") {
-            if (!val(v)) continue;
-            size_t p = v.find('@');
-            Event e;
-            e.op = "net.delay";
-            e.ms = seed_num(p == std::string::npos ? v : v.substr(0, p));
-            e.at = p == std::string::npos ? 1 : seed_num(v.substr(p + 1));
+            if (p != std::string::npos) {
+                head = v.substr(0, p);
+                tail = v.substr(p + 1);
+            }
+            if (e.op == "clock.jump") e.ms = seed_num(head);
+            else if (e.op == "net.loss") e.pct = seed_num(head);
+            else if (e.op == "net.delay") e.ms = seed_num(head);
+            else if (e.op == "proc.kill" || e.op == "proc.pause") {
+                // --proc-kill 25[,actor=N,signal=SIGTERM,count=N]  (no '@' form)
+                auto parts = split_char(head, ',');
+                e.at = seed_num(parts[0]);
+                for (size_t k = 1; k < parts.size(); k++) apply_suffix(e, parts[k]);
+                s.events.push_back(e);
+                continue;
+            }
+            if (!tail.empty()) {
+                auto parts = split_char(tail, ',');
+                e.at = seed_num(parts[0]);
+                for (size_t k = 1; k < parts.size(); k++) apply_suffix(e, parts[k]);
+            }
             s.events.push_back(e);
         } else if (nm == "--sched-pick") {
             if (!val(v)) continue;

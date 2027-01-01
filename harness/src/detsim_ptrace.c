@@ -963,6 +963,23 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                         pe->at, pe->err, pe->ops, S->seq);
             break;
         }
+        /* ---- seed plan: proc.pause — no progress inside [at, until): the sequence skips the
+         * window, so the paused tracee (and, with one tracee, the run) executes nothing until
+         * the window closes.  Deterministic: seq becomes `until` and nothing else moves. ---- */
+        for (int pi = 0; pi < S->plan_n; pi++) {
+            ds_plan_ev *pe = &S->plan[pi];
+            if (pe->kind != DS_PEV_PROC_PAUSE) continue;
+            if (!ds_window_active(pe, S->seq)) continue;
+            if (pe->actor == 0 ? (ps->pid != S->root) : (ps->ord != pe->actor)) continue;
+            if (pe->until <= 0) continue;   /* an open-ended pause would never resume */
+            if (!pe->fired) {
+                pe->fired = 1;
+                pe->fired_at = (long)S->seq;
+                tr_note(&S->tr, "seed-event proc.pause at=%ld actor=%d until=%ld seq=%llu",
+                        pe->at, pe->actor, pe->until, S->seq);
+            }
+            if (S->seq < (unsigned long long)pe->until) S->seq = (unsigned long long)pe->until;
+        }
         /* ---- seed plan: proc.kill — signal tracee `actor` at its sequence point ---- */
         for (int pi = 0; pi < S->plan_n; pi++) {
             ds_plan_ev *pe = &S->plan[pi];

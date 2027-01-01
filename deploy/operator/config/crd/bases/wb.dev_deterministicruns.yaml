@@ -1,0 +1,84 @@
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: deterministicruns.wb.dev
+spec:
+  group: wb.dev
+  names:
+    kind: DeterministicRun
+    listKind: DeterministicRunList
+    plural: deterministicruns
+    singular: deterministicrun
+    shortNames: [wbrun]
+  scope: Namespaced
+  versions:
+    - name: v1alpha1
+      served: true
+      storage: true
+      subresources:
+        status: {}
+      additionalPrinterColumns:
+        - name: Phase
+          type: string
+          jsonPath: .status.phase
+        - name: Plan
+          type: string
+          jsonPath: .status.planHash
+        - name: Trace
+          type: string
+          jsonPath: .status.traceHash
+        - name: Match
+          type: boolean
+          jsonPath: .status.match
+      schema:
+        openAPIV3Schema:
+          type: object
+          properties:
+            spec:
+              type: object
+              required: [chaos, workload]
+              properties:
+                chaos:
+                  type: string
+                  description: Chaos Mesh experiment (chaos-mesh.org/v1alpha1) as YAML text
+                workload:
+                  type: object
+                  required: [image]
+                  properties:
+                    image:
+                      type: string
+                    command:
+                      type: array
+                      items:
+                        type: string
+                repeat:
+                  type: integer
+                  minimum: 1
+                  default: 2
+                ttlSecondsAfterFinished:
+                  type: integer
+                  minimum: 0
+                imagePullPolicy:
+                  type: string
+                  enum: [Always, IfNotPresent, Never]
+                addSysPtrace:
+                  type: boolean
+                  default: true
+            status:
+              type: object
+              properties:
+                phase:
+                  type: string
+                planHash:
+                  type: string
+                traceHash:
+                  type: string
+                match:
+                  type: boolean
+                message:
+                  type: string
+                jobName:
+                  type: string
+                observedGeneration:
+                  type: integer
+                  format: int64

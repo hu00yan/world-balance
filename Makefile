@@ -8,7 +8,7 @@ ORACLE_HDRS := oracle/src/inv.hpp oracle/src/inv.cpp
 MUTANTS := 0 1 2 3 4
 ORACLE_BINS := oracle/bin/logq $(addprefix oracle/bin/kvd2i_m,$(MUTANTS))
 
-.PHONY: all wb aux harness oracle covloop clean formal
+.PHONY: all wb aux harness oracle covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel
 all: wb harness oracle covloop
 
 wb: $(WB_SRCS) $(WB_HDRS)
@@ -35,6 +35,34 @@ covloop/bin/kvd3: covloop/workload/kvd3.cpp
 
 # libraries + workloads without rebuilding wb itself (used by `wb build`)
 aux: harness oracle covloop
+
+# Multi-node deterministic lockstep (Go engine + QEMU guests; see cluster/README.md).
+GO ?= go
+WB_KERNEL ?= $(CURDIR)/cluster/.cache/vmlinuz-virt
+
+cluster-build:
+	cd cluster && $(GO) build -o bin/multid ./cmd/multid
+	cd cluster && $(GO) build -o bin/wallmulti ./cmd/wallmulti
+	cd cluster && GOOS=linux GOARCH=amd64 CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w' -o bin/guestd_linux ./cmd/guestd
+	mkdir -p cluster/out/qemu_initrd_dir
+	cp cluster/bin/guestd_linux cluster/out/qemu_initrd_dir/init
+	cd cluster/out/qemu_initrd_dir && echo init | cpio -o -H newc 2>/dev/null | gzip -1 > ../qemu_initrd.cpio.gz
+
+cluster-test:
+	cd cluster && $(GO) test ./...
+
+cluster-kernel:
+	sh cluster/scripts/get_kernel.sh "$(WB_KERNEL)"
+
+cluster: cluster-build cluster-test
+
+# Minimal e2e: N=2, 10 ms, same seed twice, QEMU guest hashes must equal each other and the sim.
+cluster-verify: cluster-build cluster-kernel
+	cd cluster && WB_KERNEL="$(WB_KERNEL)" python3 scripts/verify.py --nodes 2 --seed 7 --end-ms 10 --kernel "$(WB_KERNEL)"
+
+# Cluster time travel: savevm at step 200, branch A to end, loadvm, replay branch B; both == straight run.
+cluster-time-travel: cluster-build cluster-kernel
+	cd cluster && WB_KERNEL="$(WB_KERNEL)" python3 scripts/verify.py --nodes 2 --seed 7 --end-ms 100 --kernel "$(WB_KERNEL)" --time-travel-step 200
 
 clean:
 	rm -f wb

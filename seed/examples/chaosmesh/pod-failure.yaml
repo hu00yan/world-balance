@@ -1,0 +1,16 @@
+# PodChaos pod-failure -> proc.pause: the workload makes no progress inside the window.
+# The window end is the annotation wb.dev/until (Chaos Mesh's `duration` is wall time).
+apiVersion: chaos-mesh.org/v1alpha1
+kind: PodChaos
+metadata:
+  name: pod-failure-example
+  annotations:
+    wb.dev/at: "6"
+    wb.dev/until: "12"
+spec:
+  action: pod-failure
+  mode: one
+  selector:
+    labelSelectors:
+      app: web-show
+  duration: "30s"

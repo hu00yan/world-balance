@@ -281,5 +281,35 @@ else
   bad "14. proc.kill failed: rc=$rc_kill"
 fi
 
+# 15. proc.pause: no progress inside [at, until) — the sequence skips the window and resumes at until
+printf '# detsim-seed v1 seed=1\nproc.pause at=6 actor=0 until=12\n' > "$TMP/pause.seed"
+$BIN/tracesample --trace "$TMP/pause.trace" --seedfile "$TMP/pause.seed" --quiet -- $BIN/target transact "$TMP/pause.bin" 5 > /dev/null 2>&1; rc_pause=$?
+if [ "$rc_pause" = 0 ] && grep -q 'seed-event proc.pause at=6 actor=0 until=12 seq=6' "$TMP/pause.trace" && \
+   ! grep -Eq '^(6|7|8|9|10|11)\|' "$TMP/pause.trace" && grep -q '^12|' "$TMP/pause.trace"; then
+  ok "15. proc.pause: seq 6..11 skipped, resumes at 12"
+else
+  bad "15. proc.pause failed: rc=$rc_pause"
+fi
+
+# 16. wb seed new carries the v1.1 fields and the result hashes like the Python twin
+if [ -x "$WB" ]; then
+  "$WB" seed new --seed 7 --disk-errno EIO@10,15,count=1,pct=50,path=/x --clock-jump 5000@1,until=9 \
+      --proc-kill 25,signal=SIGTERM --proc-pause 3,until=9 --out "$TMP/new11.seed" > /dev/null 2>&1
+  h_wb=$("$WB" seed hash "$TMP/new11.seed" 2>/dev/null)
+  h_py=$(python3 src/detsim_seed.py hash "$TMP/new11.seed" 2>/dev/null)
+  if [ -n "$h_wb" ] && [ "$h_wb" = "$h_py" ] && grep -q 'proc.kill at=25' "$TMP/new11.seed" && \
+     grep -q 'pct=50' "$TMP/new11.seed" && grep -q 'until=9' "$TMP/new11.seed"; then
+    ok "16. wb seed new v1.1 flags (pct/path/until/proc.kill/proc.pause), hash wb==python ($h_wb)"
+  else
+    bad "16. wb seed new v1.1: wb=$h_wb py=$h_py"
+  fi
+  "$WB" seed from-chaosmesh ../seed/examples/chaosmesh/pod-failure.yaml -o "$TMP/pf.seed" > /dev/null 2>&1
+  if grep -q 'proc.pause at=6 actor=0 until=12' "$TMP/pf.seed" 2>/dev/null; then
+    ok "16b. from-chaosmesh PodChaos pod-failure -> proc.pause window"
+  else
+    bad "16b. from-chaosmesh pod-failure did not compile to proc.pause"
+  fi
+fi
+
 echo "== summary: $pass passed, $fail failed"
 [ $fail -eq 0 ] || exit 1
