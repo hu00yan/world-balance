@@ -652,3 +652,38 @@ exception to `RandContract.length`).
 shared C twin of `detsim_rng_fill`); the arm64 vDSO path is a model witness, not
 a trace differential (the arm64 differential probe is a separate N-7 item); the
 4096 cap is modelled on the eBPFOS component, not wired to a live run.
+
+# Oracle callback bodies and the observation differential (Lean 4, N-11 / ORC-1..3)
+
+`OracleCallbacks.lean` models the callback *bodies* of `oracle/src/inv.cpp` on
+top of the `OracleCore.lean` predicates (the C predicates themselves are the
+CBMC-proved image of `inv_core.hpp`, `formal/cbmc/inv_refinement.cpp`, and
+`OracleCore.lean` links them to `Oracle.lean`):
+
+- `inv_op_begin` → `opBegin sig size` captures the `Snap` (before picture).
+- `inv_op_end` → `opEnd snap sigAfter sizeAfter rc compact recover` returns
+  `(atomicity fires, monotonicity fires)`; atomicity is evaluated only when
+  `rc < 0` (the same gate as `checks[INV_ATOMICITY]++`), monotonicity always
+  with the compact/recover flags.
+- `inv_fsync_done` → `fsyncDone rc disk mem`: fires iff `rc ≥ 0`, the durable
+  source is readable (`disk ≠ 0xdeadbeef`) and `disk ≠ mem`.
+- `inv_recover_done` → `recoverDone rc disk mem` (same shape) and
+  `idempotenceDone s1 s2 r2 avail`: with a successful second recovery the
+  signature must be unchanged; with a failed second recovery the durable source
+  readability decides.
+
+| theorem | statement (informal) |
+|---|---|
+| `opBegin_deterministic`, `opEnd_deterministic`, `fsyncDone_deterministic`, `recoverDone_deterministic`, `idempotenceDone_deterministic` | **determinism**: the same input yields the same judgement (definitional `rfl`) |
+| `opEnd_obs_only`, `fsyncDone_obs_only`, `recoverDone_obs_only`, `idempotenceDone_obs_only` | **observation differential**: equal observation tuples ⇒ equal decision (the verdict depends on the observations alone, not on workload state) |
+| `opEnd_atomicity_eq`, `opEnd_monotonicity_eq`, `fsyncDone_eq`, `recoverDone_eq`, `idempotenceDone_eq` | each body's verdict equals the `OracleCore`/`inv_core.hpp` predicate on the same observations (`cFireAtomicity`/`cFireDurability`/`cFireRecovery`/`cFireMonotonicity`/`cFireIdempotence`) |
+| `unreadable_never_fires`, `fsync_rc_neg_never_fires`, `recover_rc_neg_never_fires` | `INV_UNREADABLE` (0xdeadbeef) and `rc < 0` never fire durability/recovery |
+| `monotonicity_flag_exempt`, `monotonicity_shrink_fires` | compact/recover flags exempt a shrink; a shrink with no flag and `rc ≥ 0` fires monotonicity |
+| `atomicity_failed_op_fires` | a failed op that changed the signature fires atomicity |
+| `idempotence_second_ok`, `idempotence_unreadable_after_failure` | idempotence after a successful/failed second recovery |
+| `vector_check`, `vector_check_sound` | 5 generated observations (`vClean`, `vAtomicity`, `vShrink`, `vCompact`, `vShrinkFailed`) decide to the expected verdicts, by `decide` |
+
+**Not covered here:** the observation *producer* (what `sig`, `durable_sig`,
+`size` and `recover` return for a concrete workload, on disk and under fault)
+is not part of this file; the vectors are generated observations, not replayed
+traces from a live run.
