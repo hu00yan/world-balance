@@ -21,6 +21,7 @@ import OracleCustom
 import RngTask
 import Snapshot
 import Cov
+import TimerQ
 
 #print axioms Detsim.runO_add
 #print axioms Detsim.runO_agree
@@ -355,6 +356,38 @@ import Cov
 #print axioms DetsimArchParity.clock_values_seed1
 #print axioms DetsimArchParity.gtod_value_seed1
 
+-- virtual timer queue + independent clock objects (TimerQ.lean, TMR-2 / N-4)
+#print axioms DetsimTimer.insertE_perm
+#print axioms DetsimTimer.insertE_sorted
+#print axioms DetsimTimer.filter_pairwise
+#print axioms DetsimTimer.arm_sorted
+#print axioms DetsimTimer.cancel_sorted
+#print axioms DetsimTimer.due_sorted
+#print axioms DetsimTimer.due_mem
+#print axioms DetsimTimer.due_head_min
+#print axioms DetsimTimer.expire_fires_head
+#print axioms DetsimTimer.expire_none_iff
+#print axioms DetsimTimer.expire_oneshot_removed
+#print axioms DetsimTimer.expire_interval_rearms
+#print axioms DetsimTimer.cancel_removes
+#print axioms DetsimTimer.arm_sets
+#print axioms DetsimTimer.arm_unique
+#print axioms DetsimTimer.events_deterministic
+#print axioms DetsimTimer.expiry_sequence_unique
+#print axioms DetsimTimer.tie_break_example
+#print axioms DetsimTimer.tie_break_example_second
+#print axioms DetsimTimer.earlier_deadline_first
+#print axioms DetsimTimer.cancel_example
+#print axioms DetsimTimer.interval_rearm_example
+#print axioms DetsimTimer.interval_next_period
+#print axioms DetsimTimer.read_self
+#print axioms DetsimTimer.read_other
+#print axioms DetsimTimer.read_does_not_move_other
+#print axioms DetsimTimer.read_advances_self
+#print axioms DetsimTimer.two_reads_strict
+#print axioms DetsimTimer.value_valid
+#print axioms DetsimTimer.read_commute_other
+#print axioms DetsimTimer.read_commute_counter
 -- eBPFOS scheduler component contract + shared SchedContract (N-12)
 #print axioms DetsimSched.runFIFO_sched_contract
 #print axioms DetsimSchedBucket.bucketRun_sched_contract

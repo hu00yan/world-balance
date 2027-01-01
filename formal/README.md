@@ -530,6 +530,48 @@ each architecture, per-category `h_order`/`h_clock`/`h_gtod`/`h_rand`/
 
 ---
 
+# Virtual timer queue and independent clock objects (Lean 4, TMR-2 / CLK-1; N-4 remainder)
+
+`TimerQ.lean` models the two N-4 leftovers: the timer surface (`timerfd`/POSIX
+interval timers) and per-object clocks.
+
+**Timer queue** (`TQ { entries : List Entry, clock, nextSeq }`; `Entry { id,
+deadline, seq, interval }`; order `keyLe a b := a.deadline < b.deadline ∨
+(a.deadline = b.deadline ∧ a.seq ≤ b.seq)`):
+
+| theorem | statement (informal) |
+|---|---|
+| `insertE_perm`, `insertE_sorted`, `filter_pairwise` | sorted-insert keeps the queue sorted; filtering a sorted queue stays sorted |
+| `arm_sorted`, `cancel_sorted`, `due_sorted` | every operation preserves the `(deadline, seq)` order |
+| `due_mem` | `e ∈ due ↔ e ∈ entries ∧ e.deadline ≤ clock` |
+| `due_head_min` | the head of the due list is the minimum-due entry under `(deadline, seq)` |
+| `expire_fires_head`, `expire_none_iff` | `expireStep` fires exactly the minimum-due timer, `none` iff nothing is due |
+| `expire_oneshot_removed` | a one-shot timer is removed after firing |
+| `expire_interval_rearms` | a periodic timer re-enters at `deadline + interval` with `seq = nextSeq`, `nextSeq` +1 |
+| `cancel_removes`, `arm_sets`, `arm_unique` | cancel removes every entry with that id; arm inserts the requested deadline and is unique per id |
+| `expiry_order_key` | due list is ordered by `(deadline, insertion)` |
+| `events_deterministic`, `expiry_sequence_unique` | **same state (seed) ⇒ same expiry sequence**: the event list is a pure function of the queue |
+| `tie_break_example`, `tie_break_example_second`, `earlier_deadline_first`, `cancel_example`, `interval_rearm_example`, `interval_next_period` | concrete `decide` traces: equal deadlines in insertion order, earlier deadline first, cancelled timer never fires, periodic re-arm at +interval |
+
+**Independent clock objects** (`ClockObjs { ctr : Nat → Nat }`, one read counter per
+object = per process / per timerfd; `value seed c o = DetsimClock.vclock seed
+(c.ctr o)`): `read_self` (+1 on the read object), `read_other`, `read_does_not_move_other`,
+`read_advances_self`, `two_reads_strict`, `value_valid`, `read_commute_other`,
+`read_commute_counter` (reads of two different objects commute; each reading is
+the already-proved `vclock`).
+
+**C refinement**: `shared/timerq_core.h` is the fixed-capacity C twin (`TQ_MAX = 4`,
+sorted array, arm/cancel/due/step); `formal/cbmc/timerq_refinement.cpp` proves the
+same properties with CBMC — **21 assertions, `VERIFICATION SUCCESSFUL`** (run
+locally with CBMC 6.11.0; wired into `cbmc/run.sh` as `timerq_core.h ... 21 --unwind 12`).
+Note: on macOS the unrelated `inv_refinement.cpp` / `seed_core_refinement.cpp` do
+not parse against the macOS SDK headers with CBMC 6.11; `timer_refinement.cpp`,
+`fault_refinement.cpp` and `timerq_refinement.cpp` do verify there.
+
+**Not proved:** the timer queue is not yet wired into `detsim_ptrace.c`'s global
+`virt_ns` (the C twin is a library with its own CBMC proof, not called by the
+tracer); the timer expiry is not yet an effect point in a recorded trace
+(CLK/TMR replay link); ordering under concurrent real interrupts is not modelled.
 # A4 eBPF effect core: decision logic extracted and refined against `VOp` (N-15 remainder)
 
 Added 2027-01-01. `shared/eff_core.h` extracts the pure decision logic of

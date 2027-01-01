@@ -24,6 +24,10 @@
 #include <sys/times.h>
 #include <linux/futex.h>
 
+#ifndef SYS_time
+#define SYS_time 201
+#endif
+
 #define LOGMAX 1024
 #define NITEMS 24
 
@@ -52,7 +56,12 @@ static void log_event(int kind, int tid, int iter)
 	clock_gettime(CLOCK_MONOTONIC, &ts);
 	syscall(SYS_getrandom, &rnd, 8, 0);
 	/* arm64 has no time(2) syscall; the fmod_ret hook targets __arm64_sys_times */
+#ifdef __aarch64__
 	tv = (long long)syscall(SYS_times, &tms);
+#else
+	(void)tms;
+	tv = (long long)syscall(SYS_time, (void *)0);
+#endif
 	gettimeofday(&gtv, (void *)0);
 	r.kind = kind; r.tid = tid; r.iter = iter;
 	r.sec = ts.tv_sec; r.nsec = ts.tv_nsec;
