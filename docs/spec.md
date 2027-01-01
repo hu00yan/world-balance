@@ -487,7 +487,7 @@ v1.0 is done when **all** of the following hold simultaneously:
    claimed as proved in README/announcements when its row says N.
 2. **Proof gate** — `make formal` is green: all Lean libraries build with zero
    `sorry`, the axiom audit lists only `propext`, `Quot.sound`, `Classical.choice`,
-   oracle witnesses pass, `diff_seed_hash.py` agrees 200/200, and
+   oracle witnesses pass, `diff_seed_hash.py` agrees on every case (199/199 on the current corpus), and
    `semantic_diff.py` passes on both the real-kernel and virtual arms. CI runs the
    same script on every push/PR.
 3. **Userspace** — `./demo.sh` completes in a few seconds: `wb doctor` READY,

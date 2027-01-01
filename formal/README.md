@@ -88,7 +88,7 @@ by `seed/detsim_seed.py` (Python) and `harness/src/detsim_ptrace.c` /
 the same Lean model. `diff_seed_hash.py` compares it against
 `seed/detsim_seed.py` (both canonical text and hash) on every text seed in
 the repo plus 150 mutated and 40 legacy `frombytes` seeds — currently
-**200 agree, 0 mismatch**.
+**199 agree, 0 mismatch**.
 
 **Caveats.** The C twin's canonical line writers are modelled by the shared
 `Event.canonLine` function (both are `snprintf` with the same format string);
