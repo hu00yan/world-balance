@@ -158,16 +158,16 @@ are gone after `c578e21`; the JVM now diverges later on thread-start ordering (`
 `clock_getres` argument that looks like a low-32-bit pointer/uninitialised register value
 (reported unnormalised). Still no MATCH, so no fault-injection baseline.
 
-### 2.6 Post-fix re-measure on main `8d29ad3` — JVM `-version` MATCH
+### 2.6 Post-fix re-measure on main `b61a698` — JVM `-version` MATCH
 
 ```sh
 cd ~/wb-cur
 ./wb run --seed 7 --sched -- $HOME/apps/jdk/bin/java -version
-#   rep1/rep2 exit=0 events=4274 hash=111546f24595a1cc
+#   rep1/rep2 exit=0 events=4274 hash=f80a7e0785575d46
 #   RESULT: MATCH
 ```
 
-Fixes in `8d29ad3`:
+Fixes in `8d29ad3` (merged as `b61a698`; `sched_getaffinity` detail from `d28d7a5`):
 - **`clock_getres` normalization:** the JVM passes an opaque low-32-bit value as the
   clock id; the trace now records `clk=opaque res=ptr` (unknown ids) instead of the
   per-run address (verified native `strace` shows the same `CLOCK_???` value).
