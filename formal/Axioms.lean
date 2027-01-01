@@ -13,7 +13,11 @@ import EffectHandle
 import Lockstep
 import NodeModel
 import Fault
+import ChaosMesh
+import ChaosVectors
 import OracleCustom
+import RngTask
+import Snapshot
 import Cov
 
 #print axioms Detsim.runO_add
@@ -170,6 +174,43 @@ import Cov
 #print axioms DetsimFault.firstActive_is_active
 #print axioms DetsimFault.fault_decisions_deterministic
 
+-- Chaos Mesh compiler totality + refinement (N-13)
+#print axioms DetsimChaos.compile_outcome
+#print axioms DetsimChaos.refusal_reason_nonempty
+#print axioms DetsimChaos.compile_emit_wellformed
+#print axioms DetsimChaos.compile_emits_single
+#print axioms DetsimChaos.time_emit_mapping
+#print axioms DetsimChaos.net_emit_mapping
+#print axioms DetsimChaos.io_emit_mapping
+#print axioms DetsimChaos.pod_emit_mapping
+#print axioms DetsimChaos.time_emits_of_valid
+#print axioms DetsimChaos.time_bad_offset_refused
+#print axioms DetsimChaos.time_zero_offset_refused
+#print axioms DetsimChaos.io_latency_refused
+#print axioms DetsimChaos.io_attrOverride_refused
+#print axioms DetsimChaos.io_mistake_refused
+#print axioms DetsimChaos.io_missing_errno_refused
+#print axioms DetsimChaos.io_zero_errno_refused
+#print axioms DetsimChaos.io_bad_errno_refused
+#print axioms DetsimChaos.io_methods_not_list_refused
+#print axioms DetsimChaos.io_percent_zero_refused
+#print axioms DetsimChaos.io_percent_range_refused
+#print axioms DetsimChaos.io_path_whitespace_refused
+#print axioms DetsimChaos.net_unsupported_action_refused
+#print axioms DetsimChaos.net_partition_refused
+#print axioms DetsimChaos.net_duplicate_refused
+#print axioms DetsimChaos.net_corrupt_refused
+#print axioms DetsimChaos.net_bandwidth_refused
+#print axioms DetsimChaos.net_loss_missing_refused
+#print axioms DetsimChaos.net_loss_bad_pct_refused
+#print axioms DetsimChaos.net_loss_range_refused
+#print axioms DetsimChaos.net_delay_missing_refused
+#print axioms DetsimChaos.net_delay_bad_latency_refused
+#print axioms DetsimChaos.pod_unsupported_action_refused
+#print axioms DetsimChaos.unknown_kind_refused
+#print axioms DetsimChaos.compileTime_duration_noted
+#print axioms DetsimChaos.compilePod_duration_noted
+#print axioms DetsimChaos.chaos_vectors_ok
 -- coverage-guided exploration vs blind (Cov.lean, COV-1..4 / N-10)
 #print axioms DetsimCov.blind_confined
 #print axioms DetsimCov.blind_never_reaches
@@ -241,6 +282,7 @@ import Cov
 #print axioms DetsimOracleCustom.light_empty_passes
 #print axioms DetsimOracleCustom.callback_observation_deterministic
 
+<<<<<<< HEAD
 -- userspace sched.pick cursor round-robin + task_prio fold (SchedPick.lean, SCH-3/N-6)
 #print axioms DetsimSchedPick.taskPrio_deterministic
 #print axioms DetsimSchedPick.prioBucket_deterministic
@@ -267,3 +309,24 @@ import Cov
 #print axioms DetsimSchedPick.prioBucket_vec_prod_seed42
 #print axioms DetsimSchedPick.prioBucket_vec_workload_seed1
 #print axioms DetsimSchedPick.prioBucket_vec_workload_seed2
+=======
+-- per-task/fork RNG and arm64/x86 equivalence (RngTask.lean)
+#print axioms DetsimTaskRng.fork_parent_key
+#print axioms DetsimTaskRng.fork_parent_seq
+#print axioms DetsimTaskRng.fork_child_key
+#print axioms DetsimTaskRng.fork_child_ctr_zero
+#print axioms DetsimTaskRng.fork_streams_independent
+#print axioms DetsimTaskRng.next_ctr
+#print axioms DetsimTaskRng.arm64_x86_same_fill
+#print axioms DetsimTaskRng.arm64_x86_fill_length
+#print axioms DetsimTaskRng.arm64_x86_contract
+
+-- snapshot tree / QEMU bridge / IO ordering (Snapshot.lean)
+#print axioms DetsimSnapshot.restore_capture
+#print axioms DetsimSnapshot.qemu_save_load_roundtrip
+#print axioms DetsimSnapshot.branch_replay
+#print axioms DetsimSnapshot.time_travel_snapshot
+#print axioms DetsimSnapshot.snapshot_fork_independent
+#print axioms DetsimSnapshot.io_fifo_order
+#print axioms DetsimSnapshot.io_complete_deterministic
+>>>>>>> origin/main

@@ -69,6 +69,9 @@ jobs:
       - name: Linear effect handle compile-time enforcement
         run: make linear-effect-test FTLC="$HOME/ftlc"
 
+      - name: Chaos Mesh compiler refinement vectors (Lean model vs real wb)
+        run: python3 formal/gen_chaosmesh_vectors.py --check
+
       - name: Harness sanity suite
         if: runner.arch == 'X64'
         run: bash harness/tests/sanity.sh
