@@ -12,7 +12,7 @@ void print_usage() {
         "\n"
         "  wb doctor [--build] [--json]      check machine + built tools\n"
         "  wb build [--ftlc PATH]            build wb + harness + oracle + covloop (FTLC only)\n"
-        "  wb seed new|show|hash|check|diff|mutate|frombytes ...   detsim-seed v1 helpers\n"
+        "  wb seed new|show|hash|check|diff|mutate|frombytes|from-chaosmesh ...  detsim-seed v1 helpers\n"
         "  wb run [--seed N|--seedfile F] [--repeat K] [--cwd DIR] [--trace-dir DIR] -- CMD...\n"
         "  wb diff [--first] [--ignore-pid] A.trace B.trace\n"
         "  wb oracle --bin BIN --ops FILE [--seedfile F] [--expect K] [--forbid K]\n"

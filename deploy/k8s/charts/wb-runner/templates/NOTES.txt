@@ -1,0 +1,12 @@
+The deterministic run is a Job, not a daemon:
+
+  kubectl -n {{ .Release.Namespace }} wait --for=condition=complete job/{{ include "wb-runner.fullname" . }} --timeout=5m
+
+  kubectl -n {{ .Release.Namespace }} logs job/{{ include "wb-runner.fullname" . }} | tail -20
+
+  # the verdict without logs (written to the termination message by the runner)
+  kubectl -n {{ .Release.Namespace }} get pod -l app.kubernetes.io/instance={{ .Release.Name }} \
+    -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}'
+
+RESULT: MATCH and the same trace-hash on every repeat is the deliverable; a seed that
+could not be compiled exactly exits 2 with RESULT: REFUSED and prints why.

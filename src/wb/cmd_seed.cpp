@@ -109,14 +109,24 @@ static void parse_fault_flags(const std::vector<std::string>& flags, Seed& s) {
     }
 }
 
+static bool load_seed_file(const std::string& path, Seed& s) {
+    s = Seed::load(path);
+    if (!s.ok) {
+        fprintf(stderr, "world-balance: %s: %s\n", path.c_str(), s.error.c_str());
+        return false;
+    }
+    return true;
+}
+
 int cmd_seed(std::vector<std::string> args) {
     if (args.empty()) {
         fprintf(stderr,
-                "usage: wb seed new|show|hash|check|diff|mutate|frombytes ...\n");
+                "usage: wb seed new|show|hash|check|diff|mutate|frombytes|from-chaosmesh ...\n");
         return 2;
     }
     std::string sub = args[0];
     std::vector<std::string> rest(args.begin() + 1, args.end());
+    if (sub == "from-chaosmesh") return seed_from_chaosmesh(rest);
     if (sub == "new") {
         Seed s;
         s.seed = 1;
@@ -139,16 +149,21 @@ int cmd_seed(std::vector<std::string> args) {
         return 0;
     }
     if (sub == "show" && !rest.empty()) {
-        Seed s = Seed::load(rest[0]);
+        Seed s;
+        if (!load_seed_file(rest[0], s)) return 2;
         printf("%s", s.canonical().c_str());
         return 0;
     }
     if (sub == "hash" && !rest.empty()) {
-        printf("%s\n", Seed::load(rest[0]).hash().c_str());
+        Seed s;
+        if (!load_seed_file(rest[0], s)) return 2;
+        printf("%s\n", s.hash().c_str());
         return 0;
     }
     if (sub == "diff" && rest.size() >= 2) {
-        printf("%s\n", Seed::load(rest[0]).diff(Seed::load(rest[1])).c_str());
+        Seed a, b;
+        if (!load_seed_file(rest[0], a) || !load_seed_file(rest[1], b)) return 2;
+        printf("%s\n", a.diff(b).c_str());
         return 0;
     }
     if (sub == "frombytes" && !rest.empty()) {
@@ -161,7 +176,8 @@ int cmd_seed(std::vector<std::string> args) {
         return 0;
     }
     if (sub == "mutate" && !rest.empty()) {
-        Seed s = Seed::load(rest[0]);
+        Seed s;
+        if (!load_seed_file(rest[0], s)) return 2;
         long long rng_n = 1;
         std::string out;
         for (size_t i = 1; i < rest.size(); i++) {
@@ -182,8 +198,6 @@ int cmd_seed(std::vector<std::string> args) {
     }
     if (sub == "check") {
         int bad = 0;
-        static const std::set<std::string> known = {"clock.jump", "disk.errno", "net.loss",
-                                                    "net.delay", "sched.pick"};
         for (const auto& f : rest) {
             if (!path_exists(f)) {
                 printf("FAIL %s: no such file\n", f.c_str());
@@ -191,17 +205,8 @@ int cmd_seed(std::vector<std::string> args) {
                 continue;
             }
             Seed s = Seed::load(f);
-            std::set<std::string> unknown;
-            for (auto& e : s.events) {
-                if (!known.count(e.op) && !starts_with(e.op, "effect.")) unknown.insert(e.op);
-            }
-            if (!unknown.empty()) {
-                std::string u;
-                for (auto& x : unknown) {
-                    if (!u.empty()) u += ", ";
-                    u += x;
-                }
-                printf("FAIL %s: unknown event op(s): %s\n", f.c_str(), u.c_str());
+            if (!s.ok) {
+                printf("FAIL %s: %s\n", f.c_str(), s.error.c_str());
                 bad++;
                 continue;
             }

@@ -128,6 +128,7 @@ single binary; the ptrace tracer (`harness/`) and the kernel/bpf ABI layers stay
 | `formal/` | Lean 4 proofs: effect-table semantics (same-seed determinism, linear effect handler, rollback, fork independence), detsim-seed parser/canonicaliser/FNV-1a contract (termination, bounds, C↔Python hash), five oracle invariants (definitions, checker soundness, mutant witnesses) | `make formal` green: zero `sorry`, 200/200 Lean↔Python hash agreement, clock/RNG/sched interface contracts + real-kernel differential (`formal/README.md`, `docs/oracle-invariants.md`, `docs/interface-contracts.md`) |
 | `ci/world-balance.yml` | GitHub Actions template: build with FTLC, deterministic regression + oracle + short covloop | userspace only — see CI section |
 | `src/wb/` → `wb` | the CLI + seed parser + mutation + coverage loop + scan, **C++23 built by FTLC, one binary**; only kernel-ABI pieces (ptrace tracer, raw BPF/struct_ops, BPF bytecode) stay C headers in `harness/` and `kernel/` | `wb doctor | build | seed | run | diff | oracle | scan | covloop | install` |
+| `deploy/k8s/` | **Kubernetes**: `Dockerfile` (wb-runner, FTLC), pod entrypoint, Helm chart `wb-runner` (ConfigMap + Job) | `wb seed from-chaosmesh` compiles a Chaos Mesh CR (TimeChaos / NetworkChaos loss+delay / IOChaos fault) into a seed; the Job runs `wb run --repeat 2` and reports `RESULT: MATCH plan=… trace-hash=…` in the termination message; chart renders + server-side dry-run clean, entrypoint run end-to-end on egress-a (`deploy/k8s/README.md`) |
 | `skills/world-balance/SKILL.md` | instructions for an agent to install and use it on its own repo | tested from a clean clone end to end |
 | `docs/pilot-pcache-proto.md` | real pilot on `hu00yan/pcache-proto` (multithreaded FTLC C++ engine): 9 gaps found, first 4 fixed and re-measured (PID/TID virtualisation, virtual sleep advance, custom/lightweight oracle, covloop/CI guards) | selftest `fail: ttl expiry` → exit 0 and **MATCH** 6476 events with `--sched`; visguard 53 diffs → **MATCH**; `wb oracle --expect-exit/--expect-output` PASS; covloop refuses `cov=0` (`docs/pilot-pcache-proto.md`) |
 
@@ -149,6 +150,25 @@ whose hashes are checked equal. `hash` = FNV-1a 64 over the canonical text; the 
 (`# detsim-trace v1 seed=<n> plan=<16-hex> lane=<ptrace|inproc|seccomp_notif>`), so a trace
 names the exact seed that produced it. Full grammar, canonicalisation rules and CLI are in
 [`seed/SPEC.md`](seed/SPEC.md).
+
+## Kubernetes: a Chaos Mesh experiment as a deterministic run
+
+`wb seed from-chaosmesh` compiles a Chaos Mesh experiment (`chaos-mesh.org/v1alpha1`) into a
+`detsim-seed v1` file, and `deploy/k8s/charts/wb-runner` runs it as a Job that prints the seed
+hash, the trace hash and `RESULT: MATCH`:
+
+```bash
+docker build --platform linux/amd64 -f deploy/k8s/Dockerfile -t wb-runner:dev .
+helm install wb-run deploy/k8s/charts/wb-runner --set-file chaos=deploy/k8s/examples/io-fault.yaml
+kubectl get pod -l app.kubernetes.io/instance=wb-run \
+  -o jsonpath='{.items[0].status.containerStatuses[0].state.terminated.message}'
+# RESULT: MATCH plan=e651df868b6fbd44 trace-hash=caf75629bbc2ef12 repeats=2
+```
+
+The anchor that Chaos Mesh does not have — the syscall-sequence index — is the annotation
+`wb.dev/at`. Anything the seed cannot express exactly (`percent != 100`, `path`, IOChaos
+latency, PodChaos) is **refused** with a reason instead of being approximated; details,
+including the `SYS_PTRACE` / Pod Security constraint, are in [`deploy/k8s/README.md`](deploy/k8s/README.md).
 
 ## What this can do today (measured)
 

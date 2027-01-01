@@ -26,6 +26,10 @@ struct Event {
 struct Seed {
     long long seed = 1;
     std::vector<Event> events;
+    // A seed file that names an unknown event or an unknown token is rejected: `ok`
+    // is false, `error` says where, and `events` is empty so nothing is injected.
+    bool ok = true;
+    std::string error;
 
     static Seed loads(const std::string& text);
     static Seed load(const std::string& path);

@@ -1,0 +1,55 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "wb-runner.fullname" . }}
+  labels:
+    {{- include "wb-runner.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 0
+  ttlSecondsAfterFinished: {{ .Values.ttlSecondsAfterFinished }}
+  template:
+    metadata:
+      labels:
+        {{- include "wb-runner.labels" . | nindent 8 }}
+      annotations:
+        # fingerprints the compiled source so two runs can be compared by their seed hash
+        wb.dev/chaos-sha256: {{ .Values.chaos | sha256sum | trunc 16 }}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: wb
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            {{- toYaml .Values.workload.command | nindent 12 }}
+          env:
+            - name: CHAOS_FILE
+              value: /chaos/chaos.yaml
+            - name: WB_REPEAT
+              value: "{{ .Values.repeat }}"
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          {{- with .Values.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          volumeMounts:
+            - name: chaos
+              mountPath: /chaos
+              readOnly: true
+            - name: work
+              mountPath: /work
+      volumes:
+        - name: chaos
+          configMap:
+            name: {{ include "wb-runner.fullname" . }}-chaos
+        - name: work
+          emptyDir: {}
+      {{- with .Values.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}

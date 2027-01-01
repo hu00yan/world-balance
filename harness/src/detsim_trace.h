@@ -126,6 +126,25 @@ static unsigned long long dt_seed_hash(const dt_seed *sd) {
     return h;
 }
 
+/* Tokens each event op may carry (same rule as ds_plan_load_file): an unknown token or
+ * an unknown op rejects the whole seed instead of injecting the wrong thing. */
+static int dt_seed_token_ok(const char *op, const char *k) {
+    if (!strncmp(op, "effect.", 7)) return !strcmp(k, "at") || !strcmp(k, "value");
+    if (!strcmp(op, "clock.jump")) return !strcmp(k, "at") || !strcmp(k, "ms");
+    if (!strcmp(op, "disk.errno")) return !strcmp(k, "at") || !strcmp(k, "errno") ||
+                                          !strcmp(k, "ops") || !strcmp(k, "count");
+    if (!strcmp(op, "net.loss")) return !strcmp(k, "at") || !strcmp(k, "pct");
+    if (!strcmp(op, "net.delay")) return !strcmp(k, "at") || !strcmp(k, "ms");
+    if (!strcmp(op, "sched.pick")) return !strcmp(k, "at") || !strcmp(k, "actor");
+    return 0;
+}
+
+static int dt_seed_op_known(const char *op) {
+    if (!strncmp(op, "effect.", 7)) return 1;
+    return !strcmp(op, "clock.jump") || !strcmp(op, "disk.errno") || !strcmp(op, "net.loss") ||
+           !strcmp(op, "net.delay") || !strcmp(op, "sched.pick");
+}
+
 /* Parse a detsim-seed v1 file (same grammar as the tracer's ds_plan_load_file). */
 static int dt_seed_load(const char *path, dt_seed *sd) {
     memset(sd, 0, sizeof(*sd));
@@ -160,6 +179,11 @@ static int dt_seed_load(const char *path, dt_seed *sd) {
             continue;
         }
         if (sd->n >= 128) continue;
+        if (!dt_seed_op_known(tok[0])) {
+            fprintf(stderr, "detsim: %s: unknown event op '%s' (seed not loaded)\n", path, tok[0]);
+            fclose(f);
+            return -2;
+        }
         dt_sev *e = &sd->ev[sd->n];
         memset(e, 0, sizeof *e);
         snprintf(e->op, sizeof e->op, "%s", tok[0]);
@@ -170,10 +194,22 @@ static int dt_seed_load(const char *path, dt_seed *sd) {
             char *eq = strchr(tok[i], '=');
             if (!eq) {
                 if (!strncmp(e->op, "effect.", 7)) snprintf(e->value, sizeof e->value, "%s", tok[i]);
+                else {
+                    fprintf(stderr, "detsim: %s: token '%s' is not key=value on '%s' (seed not loaded)\n",
+                            path, tok[i], tok[0]);
+                    fclose(f);
+                    return -2;
+                }
                 continue;
             }
             *eq = 0;
             const char *k = tok[i], *v = eq + 1;
+            if (!dt_seed_token_ok(e->op, k)) {
+                fprintf(stderr, "detsim: %s: unknown token '%s' for event '%s' (seed not loaded)\n",
+                        path, k, tok[0]);
+                fclose(f);
+                return -2;
+            }
             if (!strcmp(k, "at")) { e->at = dt_sev_num(v); has_at = 1; }
             else if (!strcmp(k, "ms")) e->ms = dt_sev_num(v);
             else if (!strcmp(k, "pct")) e->pct = dt_sev_num(v);

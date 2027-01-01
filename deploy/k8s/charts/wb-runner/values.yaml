@@ -1,0 +1,36 @@
+image:
+  repository: wb-runner
+  tag: dev
+  pullPolicy: IfNotPresent
+
+# The Chaos Mesh experiment to compile, as YAML text:
+#   helm install wb-run . --set-file chaos=examples/time-chaos.yaml
+chaos: ""
+
+# What the pod runs after the seed is compiled. Default: the repo's own transaction workload.
+workload:
+  command:
+    - ./harness/bin/target
+    - transact
+    - data.bin
+    - "5"
+
+# Same seed, this many runs: the Job prints RESULT: MATCH when every trace hash is identical.
+repeat: 2
+
+ttlSecondsAfterFinished: 600
+
+# The ptrace tracer needs SYS_PTRACE. Pod Security Admissions that enforce baseline or
+# restricted reject this capability: install into a namespace without PSA enforcement
+# (or relax the policy for this pod) — see deploy/k8s/README.md.
+securityContext:
+  capabilities:
+    add:
+      - SYS_PTRACE
+
+resources: {}
+nodeSelector: {}
+tolerations: []
+
+nameOverride: ""
+fullnameOverride: ""

@@ -156,6 +156,21 @@ int ds_plan_has_kind(const ds_plan_ev *evs, int n, ds_pev_kind kind) {
     return 0;
 }
 
+/* Tokens each event op may carry. A token outside this set is a parse error:
+ * silently dropping one would turn "50% of calls fail" into "every call fails". */
+static int ds_plan_token_ok(ds_pev_kind kind, const char *k) {
+    switch (kind) {
+    case DS_PEV_CLOCK_JUMP: return !strcmp(k, "at") || !strcmp(k, "ms");
+    case DS_PEV_DISK_ERRNO: return !strcmp(k, "at") || !strcmp(k, "errno") ||
+                                    !strcmp(k, "ops") || !strcmp(k, "count");
+    case DS_PEV_NET_LOSS: return !strcmp(k, "at") || !strcmp(k, "pct");
+    case DS_PEV_NET_DELAY: return !strcmp(k, "at") || !strcmp(k, "ms");
+    case DS_PEV_SCHED_PICK: return !strcmp(k, "at") || !strcmp(k, "actor");
+    case DS_PEV_EFFECT: return !strcmp(k, "at") || !strcmp(k, "value");
+    default: return 0;
+    }
+}
+
 int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
                       unsigned long long *seed_out, unsigned long long *hash_out) {
     FILE *f = fopen(path, "r");
@@ -194,6 +209,11 @@ int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
         ds_plan_ev *e = &evs[n];
         memset(e, 0, sizeof *e);
         e->kind = ds_plan_kind_of(tok[0]);
+        if (e->kind == DS_PEV_UNKNOWN) {
+            fprintf(stderr, "detsim: %s: unknown event op '%s' (seed not loaded)\n", path, tok[0]);
+            fclose(f);
+            return -2;
+        }
         snprintf(e->op, sizeof e->op, "%s", tok[0]);
         e->at = 1;
         e->ops = 15;
@@ -201,12 +221,24 @@ int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
         for (int i = 1; i < nt; i++) {
             char *eq = strchr(tok[i], '=');
             if (!eq) {
-                if (e->kind == DS_PEV_EFFECT || e->kind == DS_PEV_UNKNOWN)
+                if (e->kind == DS_PEV_EFFECT)
                     snprintf(e->value, sizeof e->value, "%s", tok[i]);
+                else {
+                    fprintf(stderr, "detsim: %s: token '%s' is not key=value on '%s' (seed not loaded)\n",
+                            path, tok[i], tok[0]);
+                    fclose(f);
+                    return -2;
+                }
                 continue;
             }
             *eq = 0;
             const char *k = tok[i], *v = eq + 1;
+            if (!ds_plan_token_ok(e->kind, k)) {
+                fprintf(stderr, "detsim: %s: unknown token '%s' for event '%s' (seed not loaded)\n",
+                        path, k, tok[0]);
+                fclose(f);
+                return -2;
+            }
             if (!strcmp(k, "at")) { e->at = atol(v); has_at = 1; }
             else if (!strcmp(k, "ms")) e->ms = atol(v);
             else if (!strcmp(k, "pct")) e->pct = atol(v);
@@ -217,7 +249,7 @@ int ds_plan_load_file(const char *path, ds_plan_ev *evs, int max, int *n_out,
             else if (!strcmp(k, "value")) snprintf(e->value, sizeof e->value, "%s", v);
         }
         /* at defaults to 0 for effect-table entries (no sequence gate) */
-        if ((e->kind == DS_PEV_EFFECT || e->kind == DS_PEV_UNKNOWN) && !has_at) e->at = 0;
+        if (e->kind == DS_PEV_EFFECT && !has_at) e->at = 0;
         n++;
     }
     fclose(f);

@@ -105,6 +105,10 @@ int cmd_run(std::vector<std::string> args) {
             return 2;
         }
         seed = Seed::load(sf);
+        if (!seed.ok) {
+            fprintf(stderr, "world-balance: %s: %s\n", sf.c_str(), seed.error.c_str());
+            return 2;
+        }
     } else {
         seed.seed = seed_n;
     }
