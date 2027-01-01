@@ -2,8 +2,9 @@
 
 ## What is integrated (one guest, one boot per run)
 
-Guest kernel: egress-a `/home/boxd/detsimA4/bzImage.rng` (6.12.99, sha256
-`3108cdef70c0462af47fb6ea6b7ccfe8e49a13153932889045d11fc48cbff00e`), built with:
+Guest kernel: egress-a `/home/boxd/detsimA4/bzImage.rng2` (6.12.99, TMR-1 build,
+sha256 `21f350db54be1de033dcd21c2431628d3ce60a5d5b4e57a07477e88ab0d860fe`;
+CONFIG_BPF_KPROBE_OVERRIDE=y added on top of `bzImage.rng`), built with:
 
 1. **vDSO patch** (kernel): `arch_vdso_clocksource_ok()` returns false so
    glibc-using binaries (`busybox date`) take the syscall path; `__vdso_time()` →
@@ -29,12 +30,16 @@ Guest kernel: egress-a `/home/boxd/detsimA4/bzImage.rng` (6.12.99, sha256
    `time_t *` argument is not written — use `time(NULL)`/`clock_gettime`. Verified
    2/2 identical `TRACE n=96 hash=e85134530a09a6b8` on this workload with the full
    stack + `mitigations=off pti=off`.)
-5. **Timer / interrupt effect layer**: fmod_ret on `__x64_sys_clock_nanosleep`
-   and `__x64_sys_nanosleep` returns 1 immediately (skips the real hrtimer sleep),
-   so sleeps complete on the virtual timeline without real expiry jitter. Note:
-   this is a syscall-boundary timer effect; real APIC/hrtimer interrupts still
-   fire, but with sched_ext `SCX_SLICE_INF` and no real sleep durations they do
-   not alter observable scheduling order.
+5. **Timer / interrupt effect layer (TMR-1, 2027-01-01)**: kprobe +
+   `bpf_override_return(0)` on `__x64_sys_clock_nanosleep` and
+   `__x64_sys_nanosleep` (mask bit 8). Skips the real hrtimer sleep AND returns 0,
+   AND advances the shared virtual clock map `mctr`: relative sleeps add
+   `ceil(ns/1e6)` ticks, `clock_nanosleep(TIMER_ABSTIME)` advances to the deadline
+   (max(cur, deadline)). Required kernel config `CONFIG_BPF_KPROBE_OVERRIDE=y`.
+   Mask bit 16 is a test-only knob: skip without advancing (old behaviour) — the
+   TTL workload then fails (`TTL ok=0`, loop guard hit), proving the advance is
+   load-bearing. Real APIC/hrtimer interrupts still fire, but with sched_ext
+   `SCX_SLICE_INF` and no real sleep durations they do not alter observable order.
 6. **sched_ext FIFO** (A2 `detsched.bpf.o`): `select_cpu`→0, single DSQ FIFO,
    `SCX_SLICE_INF`; all user tasks serialize on vCPU 0 deterministically.
 7. **glibc vDSO consumer**: workload runs `/bin/busybox date +%s` and folds the
@@ -47,47 +52,46 @@ Workload (`src/workload.c`, FTLC): 4 threads × 24 iterations; each iteration:
 `gettimeofday` sec/usec fields) plus busybox date and prints
 `TRACE n=96 hash=<16 hex> date=<sec>`.
 
-Boot: `bash src/run2.sh bzImage.rng <seed> 13 1 1 1`
+Boot: `bash src/run3.sh bzImage.rng2 <seed> 13 1 1 <workload|workload_ttl> 1`
 (cmdline `ds.seed=<seed> ds.mask=13 ds.scx=1 detsim_rng.seed=<seed>`,
 `-smp 1 -m 1024 -enable-kvm -cpu host`). One full run ≈ 3–4 s.
 Mask bits: 1=clock rawtp, 2=rand rawtp (unused in mask 13), 4=fmod_ret time,
-8=fmod_ret timer sleep skip.
+8=kprobe timer sleep skip + virtual clock advance (16=skip without advance, test knob).
+TTL workload: `src/workload_ttl.c` (`ds.wl=workload_ttl`): relative clock_nanosleep
+100 ms loop until a 60 s virtual deadline, relative nanosleep(250 ms), and absolute
+clock_nanosleep(TIMER_ABSTIME, now+1.5 s); prints
+`TTL ok=1 loops=595 bad=0 ns_ok=1 abs_ok=1 hash=...`.
 
-## Acceptance results (all on egress-a, re-measured 2027-01-01 with the gettimeofday hook)
+## Acceptance results (TMR-1 re-measure, egress-a 2027-01-01, bzImage.rng2)
 
 | arm | runs | distinct hashes | result |
 |---|---|---|---|
-| full integration, seed=1 (mask 13, scx 1, kernel rng) | 100 | **1** (`7b723751aa86c9b5`) | PASS |
-| full integration, seed=2 | 20 | **1** (`8976574a764f24f8`) | seed changes result |
-| remove vDSO patch (rebuilt `bzImage.novdso2`) | 10 | 2 | nondeterministic |
-| remove eBPF clock rewrite (mask 12, drops 228+96) | 10 | 10 | nondeterministic |
+| main workload, seed=1 (mask 13, scx 1, kernel rng) | 100 | **1** (`ccaf76fe843c8580`) | PASS |
+| main workload, seed=2 | 20 | **1** (`7324d7c671fed1c5`) | seed changes result |
+| TTL workload, seed=1 | 100 | **1** (`TTL ok=1 loops=595 ... hash=162380f3d28e8884`) | PASS |
+| TTL workload, seed=2 | 20 | **1** (`TTL ok=1 loops=595 ... hash=a10eb6fe43382b10`) | seed changes result |
+| TTL, skip WITHOUT advance (mask 21 test knob) | 1 | `TTL ok=0 loops=10000` (guard hit) | advance is load-bearing |
+| remove vDSO patch (`bzImage.novdso2`) | 10 + 4 spaced | 4 + 4 | nondeterministic |
+| remove eBPF clock rewrite (mask 12) | 10 | 10 | nondeterministic |
 | remove kernel RNG (`detsim_rng.seed` omitted) | 10 | 10 | nondeterministic |
-| remove fmod_ret time (mask 9) | 10 | 2 | nondeterministic |
+| remove fmod_ret time (mask 9) | 10 + 4 spaced | 4 + 4 | nondeterministic |
 | remove timer effect (mask 5) | 10 | 10 | nondeterministic |
-| remove sched_ext (scx 0) | 10 | 10 | nondeterministic |
+| remove sched_ext (scx 0) | 10 | 9 | nondeterministic |
 
-Both seed hashes are **identical to the arm64 numbers** (`7b723751aa86c9b5` /
-`8976574a764f24f8` in `kernel/arm64/results/`): the A4 workload now hashes the same
-on x86 and arm64 (cross-architecture parity, `docs/arm64-parity.md`). For the vDSO
-and fmod_ret-time arms the raw observable is wall-clock epoch at 1 s resolution, so
-the parallel batch sees 2 distinct values; any distinct > 1 is nondeterministic.
-The vDSO ablation kernel was rebuilt from scratch for this run because the old
-`bzImage.novdso` on egress-a still contained the vDSO patch (it gave 10/10 identical,
-a false pass). Raw files: `results/out_gtod_*.txt`.
-
-Earlier eBPF-getrandom variant (mask 15, bzImage.patched2): 100/100 identical
-(`f5b8531da5960292`), seed 2 → `0841dc5942a11726`; same six ablations all
-nondeterministic (10 runs each: 10/10 for clock/rand/timer/scx, 4/10 for
-vdso/fmod). Earlier full-integration hashes before the `gettimeofday` hook and
-workload change were `0d91573572bd6147` (seed 1) / `83362aeb5217d5be` (seed 2).
+Raw files: `results/out2_*.txt`. The TMR-1 change (sleep advances the virtual
+clock) changes the main-workload hash vs the pre-TMR-1 build (`7b723751aa86c9b5`
+was the gettimeofday-hook build without sleep advance; arm64 parity hashes refer
+to that pre-TMR-1 workload). Earlier eBPF-getrandom variant (mask 15) was
+`f5b8531da5960292` (pre-TMR-1).
 
 ## Files
 
 - `src/detsim_eff.c` — unified FTLC eBPF loader (clock rewrite, getrandom
   rewrite, fmod_ret time, fmod_ret sleep-skip; `--` command wrapper).
-- `src/workload.c`, `src/init`, `src/build.sh` — workload, initrd init, build.
-- `src/run1.sh`, `src/run2.sh`, `src/one.sh`, `src/one2.sh` — guest runner scripts
-  (`run2.sh` adds `detsim_rng.seed`).
+- `src/workload.c`, `src/workload_ttl.c`, `src/init`, `src/build.sh` — workloads,
+  initrd init (supports `ds.wl=`), build.
+- `src/run1.sh`, `src/run2.sh`, `src/run3.sh`, `src/one.sh`, `src/one2.sh`,
+  `src/one3.sh` — guest runner scripts (`run3.sh` adds `detsim_rng.seed` and `ds.wl`).
 - `results/out_gtod_s1_100.txt`, `out_gtod_s2_20.txt`, `out_gtod_abl_*.txt` —
   current acceptance (2027-01-01, includes `gettimeofday`); `out_rng_s1_100.txt`,
   `out_rng_s2_20.txt`, `out_full100.txt` (eBPF-rand variant), `out_arm_*.txt` —
@@ -98,6 +102,8 @@ Reproduce from egress-a:
 cd /home/boxd/detsimA4
 ~/ftlc -O2 -o detsim_eff src/detsim_eff.c
 ~/ftlc -O2 -pthread -o workload src/workload.c
+~/ftlc -O2 -pthread -o workload_ttl src/workload_ttl.c
 bash src/build.sh                                   # rebuild initrd
-seq 1 100 | xargs -P4 -I{} ./one2.sh bzImage.rng 1 13 1 1   # 100 identical hashes
+seq 1 100 | xargs -P4 -I{} ./one3.sh bzImage.rng2 1 13 1 1 workload       # 100 identical
+seq 1 100 | xargs -P4 -I{} ./one3.sh bzImage.rng2 1 13 1 1 workload_ttl   # 100 identical TTL
 ```
