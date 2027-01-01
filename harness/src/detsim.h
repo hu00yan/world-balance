@@ -71,6 +71,7 @@ static inline int ds_ptr_like(unsigned long long v) {
 #define DS_NR_pause             34
 
 /* ptrace request codes (x86_64) */
+#define DS_PTRACE_CONT        7
 #define DS_PTRACE_KILL        8
 #define DS_PTRACE_GETREGS     12
 #define DS_PTRACE_SETREGS     13

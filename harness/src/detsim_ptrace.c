@@ -412,9 +412,12 @@ static int read_cstr(pid_t pid, unsigned long addr, char *out, size_t max) {
 }
 
 /* ---------- per-process state ---------- */
-typedef enum { ACT_NONE = 0, ACT_SKIP, ACT_CLOCK, ACT_GTOD, ACT_TIME, ACT_GETRANDOM } ds_act;
+typedef enum { ACT_NONE = 0, ACT_SKIP, ACT_CLOCK, ACT_GTOD, ACT_TIME, ACT_GETRANDOM, ACT_SLEEP, ACT_TIMES } ds_act;
 
 enum { PS_READY = 1, PS_RUNNING = 2, PS_PARKED = 3, PS_GONE = 4 };
+
+/* why a tracee is parked in the serial scheduler */
+enum { PARK_NONE = 0, PARK_FUTEX = 1, PARK_KERNEL = 2, PARK_SLEEP = 3 };
 
 typedef struct {
     pid_t pid;
@@ -427,6 +430,10 @@ typedef struct {
     long long fake_ret;
     int buf_digest_at_exit;   /* buffer at args[1], length = ret (read/pread) */
     unsigned long long sleep_ns; /* virtual time to advance for a skipped sleep */
+    unsigned long long sleep_until; /* serial sleep park: virtual deadline */
+    unsigned long long sleep_at;    /* serial sleep park: virtual time at park */
+    int park_reason;          /* serial scheduler: PARK_* */
+    pid_t tgid;               /* thread group id (from /proc) */
     int data_digest_at_entry; /* already appended to detail at entry */
     char detail[384];
     char fault[40];
@@ -496,6 +503,19 @@ static ds_proc *proc_find(ds_state_t *S, pid_t pid) {
         if (S->procs[i].used && S->procs[i].pid == pid) return &S->procs[i];
     return NULL;
 }
+static pid_t proc_tgid(pid_t pid) {
+    char path[64], line[256];
+    snprintf(path, sizeof path, "/proc/%d/status", (int)pid);
+    FILE *f = fopen(path, "r");
+    if (!f) return pid;
+    pid_t tg = pid;
+    while (fgets(line, sizeof line, f)) {
+        if (!strncmp(line, "Tgid:", 5)) { tg = (pid_t)atoi(line + 5); break; }
+    }
+    fclose(f);
+    return tg;
+}
+
 static ds_proc *proc_add(ds_state_t *S, pid_t pid) {
     for (int i = 0; i < DS_MAX_PROCS; i++) {
         if (!S->procs[i].used) {
@@ -503,6 +523,7 @@ static ds_proc *proc_add(ds_state_t *S, pid_t pid) {
             memset(p, 0, sizeof(*p));
             p->used = 1;
             p->pid = pid;
+            p->tgid = proc_tgid(pid);
             p->ord = ++S->next_ord;   /* stable 1-based tracee ordinal, used in traces */
             p->ppid_ord = 1;
             return p;
@@ -984,6 +1005,9 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         ps->fake_ret = 0;
         ps->buf_digest_at_exit = 0;
         ps->sleep_ns = 0;
+        ps->sleep_until = 0;
+        ps->sleep_at = 0;
+        ps->park_reason = PARK_NONE;
         ps->fault[0] = 0;
         ps->urandom_fd = 0;
         long nr = ps->nr;
@@ -1005,6 +1029,10 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         if (nr == 62 /*kill*/ || nr == 200 /*tkill*/ || nr == 234 /*tgkill*/ || nr == 61 /*wait4*/) {
             pid_t rp = real_for_virt(S, a[0]);
             if (rp) { r.rdi = (unsigned long long)rp; set_regs(ps->pid, &r); }
+            if (nr == 234 /*tgkill*/) {
+                pid_t rt = real_for_virt(S, a[1]);
+                if (rt) { r.rsi = (unsigned long long)rt; set_regs(ps->pid, &r); }
+            }
         }
         if (nr == 247 /*waitid*/ && a[0] == 1 /*P_PID*/) {
             pid_t rp = real_for_virt(S, a[1]);
@@ -1034,7 +1062,16 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         }
 
         if (cfg->virtclock) {
-            if (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause) {
+            int real_sleep = 0;
+            if (!cfg->serial &&
+                (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause)) {
+                int nproc = 0;
+                for (int i = 0; i < DS_MAX_PROCS; i++) if (S->procs[i].used) nproc++;
+                /* concurrent lane with threads: a skipped sleep becomes a busy loop
+                   (memcached's clock thread), so leave the sleep to the kernel */
+                if (nproc > 1) real_sleep = 1;
+            }
+            if (!real_sleep && (nr == DS_NR_nanosleep || nr == DS_NR_clock_nanosleep || nr == DS_NR_pause)) {
                 ps->act = ACT_SKIP; ps->fake_ret = 0; strcpy(ps->fault, "virt_sleep");
                 /* virtual time advances to the requested deadline (TTL timers work) */
                 if (nr == DS_NR_nanosleep && a[0]) {
@@ -1058,7 +1095,19 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                         }
                     }
                 }
-            } else {
+                /* Serial lane: a positive sleep is a virtual-time park, not an immediate
+                 * return. The clock only advances once every tracee is waiting and no
+                 * tracee is blocked in a kernel syscall (external world), so a periodic
+                 * timer thread (memcached's clock thread) cannot spin the virtual clock. */
+                if (cfg->serial && ps->sleep_ns > 0) {
+                    ps->act = ACT_SLEEP;
+                    ps->sleep_at = S->virt_ns;
+                    ps->sleep_until = S->virt_ns + ps->sleep_ns;
+                    ps->sleep_ns = 0; /* granted amount is recorded at wake */
+                }
+            } else if (!real_sleep && nr == 100 /*times*/) {
+                ps->act = ACT_TIMES;
+            } else if (!real_sleep) {
                 int va = td_vclock_action(1, (int)nr);
                 if (va == TD_ACT_CLOCK) ps->act = ACT_CLOCK;
                 else if (va == TD_ACT_GTOD) ps->act = ACT_GTOD;
@@ -1150,7 +1199,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                 }
             }
         }
-        if (ps->act == ACT_SKIP) {
+        if (ps->act == ACT_SKIP || ps->act == ACT_SLEEP) {
             r.orig_rax = DS_NR_getpid;
             set_regs(ps->pid, &r);
         }
@@ -1170,6 +1219,24 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                 ds_time_advance(S, ps->sleep_ns);
                 det_cat(ps->detail, sizeof ps->detail, " advance_ns=%llu", ps->sleep_ns);
             }
+        } else if (ps->act == ACT_SLEEP) {
+            /* the clock was advanced to ps->sleep_until when the tracee was woken */
+            ret = ps->fake_ret;
+            r.rax = (unsigned long long)ret;
+            need_setregs = 1;
+            det_cat(ps->detail, sizeof ps->detail, " advance_ns=%llu", ps->sleep_ns);
+        } else if (ps->act == ACT_TIMES) {
+            long long ns = (long long)S->virt_ns;
+            S->virt_ns += (unsigned long long)cfg->virt_step_ns;
+            long long ticks = (ns - (long long)cfg->virt_epoch_sec * 1000000000LL) / 10000000LL;
+            ret = ticks;
+            r.rax = (unsigned long long)ret;
+            need_setregs = 1;
+            if (ps->args[0]) {
+                long tv[4] = { ticks, 0, 0, 0 };
+                write_mem(ps->pid, ps->args[0], tv, sizeof tv);
+            }
+            det_cat(ps->detail, sizeof ps->detail, " ticks=%lld", ticks);
         } else if (ps->act == ACT_CLOCK) {
             long long ns = (long long)S->virt_ns;
             S->virt_ns += (unsigned long long)cfg->virt_step_ns;
@@ -1349,9 +1416,21 @@ static int serial_pick(ds_state_t *S) {
     for (int i = 0; i < DS_MAX_PROCS; i++) {
         ds_proc *p = &S->procs[i];
         if (!p->used || p->state != PS_PARKED) continue;
-        unsigned v = 0;
-        if (p->park_addr && read_mem(p->pid, p->park_addr, &v, 4) == 0 && v != p->park_val)
-            p->state = PS_READY;
+        if (p->park_reason == PARK_SLEEP) {
+            if (p->sleep_until <= S->virt_ns) {
+                p->sleep_ns = S->virt_ns - p->sleep_at;
+                p->park_reason = PARK_NONE;
+                p->state = PS_READY;
+            }
+            continue;
+        }
+        if (p->park_reason == PARK_FUTEX) {
+            unsigned v = 0;
+            if (p->park_addr && read_mem(p->pid, p->park_addr, &v, 4) == 0 && v != p->park_val) {
+                p->park_reason = PARK_NONE;
+                p->state = PS_READY;
+            }
+        }
     }
     int target = S->forced_actor;
     S->forced_actor = 0;
@@ -1381,7 +1460,7 @@ static pid_t serial_parked_stop(ds_state_t *S, int *st_out) {
             ds_proc *p = &S->procs[i];
             if (!p->used || p->state != PS_PARKED || p->ord != ord) continue;
             int st = 0;
-            pid_t r = waitpid(p->pid, &st, WNOHANG);
+            pid_t r = waitpid(p->pid, &st, WNOHANG | DS_WALL);
             if (r == p->pid) { *st_out = st; return r; }
         }
     return 0;
@@ -1397,9 +1476,27 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
         if (!S->running_pid && !pending_p) {
             pid_t nxt = serial_pick(S);
             if (!nxt) {
-                int any = 0;
-                for (int i = 0; i < DS_MAX_PROCS; i++) if (S->procs[i].used) any = 1;
+                int any = 0, kernel_blocked = 0, have_sleeper = 0;
+                unsigned long long earliest = ~0ULL;
+                for (int i = 0; i < DS_MAX_PROCS; i++) {
+                    ds_proc *p = &S->procs[i];
+                    if (!p->used) continue;
+                    any = 1;
+                    if (p->state == PS_PARKED && p->park_reason == PARK_SLEEP) {
+                        if (p->sleep_until < earliest) earliest = p->sleep_until;
+                        have_sleeper = 1;
+                    } else if (p->state == PS_PARKED && p->park_reason == PARK_KERNEL) {
+                        kernel_blocked = 1;
+                    }
+                }
                 if (!any) break;
+                /* Discrete-event time: jump to the earliest virtual sleep deadline only when
+                 * no tracee is blocked in a kernel syscall (external world). While one is,
+                 * wall time paces the run and the virtual clock stays put. */
+                if (have_sleeper && !kernel_blocked) {
+                    if (earliest > S->virt_ns) ds_time_advance(S, earliest - S->virt_ns);
+                    continue;
+                }
                 /* All tracees are parked on syscalls that the kernel owns (epoll_wait,
                  * connect, ...).  Wait for one of them to complete instead of declaring a
                  * scheduler deadlock: the kernel re-readies the tracee when its fd/timer
@@ -1433,15 +1530,15 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
             int spins = 0;
             pid_t rp = S->running_pid;
             for (;;) {
-                p = waitpid(rp, &st, 1 /*WNOHANG*/);
+                p = waitpid(rp, &st, 1 /*WNOHANG*/ | DS_WALL);
                 if (p != 0) break;
-                if (++spins > 250) break;
+                if (++spins > 10) break;
                 usleep(200);
             }
         }
         if (p == 0) {
             ds_proc *rp = proc_find(S, S->running_pid);
-            if (rp) rp->state = PS_PARKED;
+            if (rp) { rp->state = PS_PARKED; rp->park_reason = PARK_KERNEL; }
             S->running_pid = 0;
             continue;
         }
@@ -1488,8 +1585,32 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 break;
             }
             if (!was_in) {
+                /* exit_group is the process end for a multithreaded serial trace: the
+                 * other threads are parked in ptrace stops, so releasing them and letting
+                 * the group exit drain is unreliable. Record the exit status and stop. */
+                if (ps->nr == 231 /*exit_group*/) {
+                    for (int i = 0; i < DS_MAX_PROCS; i++) {
+                        ds_proc *q = &S->procs[i];
+                        if (!q->used || q->pid == p || q->tgid != ps->tgid) continue;
+                        kill(q->pid, SIGKILL);
+                        ds_ptrace(DS_PTRACE_CONT, q->pid, NULL, (void *)(long)SIGKILL);
+                    }
+                    if (p == child) {
+                        S->root_exited = 1;
+                        S->root_status = (int)(ps->args[0] & 0xff);
+                        *alive = 0;
+                        break;
+                    }
+                }
+                if (ps->act == ACT_SLEEP) {
+                    ps->state = PS_PARKED;
+                    ps->park_reason = PARK_SLEEP;
+                    S->running_pid = 0;
+                    continue;
+                }
                 if (futex_would_block(ps, ps->args)) {
                     ps->state = PS_PARKED;
+                    ps->park_reason = PARK_FUTEX;
                     S->running_pid = 0;
                     continue;
                 }
