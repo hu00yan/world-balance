@@ -1,0 +1,39 @@
+name: cluster
+
+# Multi-node deterministic lockstep: Go simulator + real QEMU guests.
+# Minimal CI scale: N=2, 10 ms virtual horizon, same seed twice; QEMU guest
+# hashes must equal each other and the in-process simulator.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  cluster:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: cluster/go.mod
+
+      - name: Install QEMU and cpio
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 cpio
+
+      - name: Go unit tests (deterministic sim)
+        run: make cluster-test
+
+      - name: QEMU lockstep determinism — N=2, 10 ms, twice + sim cross-check
+        run: make cluster-verify
+
+      - name: Upload traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cluster-artifacts
+          path: cluster/out/verify
+          if-no-files-found: ignore

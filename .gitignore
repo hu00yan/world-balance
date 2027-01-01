@@ -18,3 +18,8 @@ covloop/results_seed.json
 
 # built binary
 /wb
+
+# cluster (multi-node lockstep) build/run outputs
+cluster/bin/
+cluster/out/
+cluster/.cache/
