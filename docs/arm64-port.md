@@ -4,7 +4,7 @@ Status 2027-01-01: **working end-to-end on arm64**, with parity vs x86 measured 
 [`docs/arm64-parity.md`](arm64-parity.md). Self-built arm64 Linux 6.12.99 kernel,
 QEMU `-M virt -accel hvf` on Apple Silicon (HVF, no TCG; boot ≈ 0.3 s, full run ≈ 0.8–1.5 s).
 The A4 workload (4 threads × 24 iterations, now including `gettimeofday`), same seed
-**100/100 identical hash** (`7b723751aa86c9b5`, the same digest as x86).
+**100/100 identical hash** (`ccaf76fe843c8580`, the same digest as x86).
 
 Full build/run recipe: [`kernel/arm64/README.md`](../kernel/arm64/README.md)
 (scripts in `kernel/arm64/src/`, raw evidence in `kernel/arm64/results/`).
@@ -15,8 +15,8 @@ through this kernel-level route.
 
 | arm | runs | distinct hashes | result |
 |---|---:|---:|---|
-| full integration, seed=1 (mask 13, scx 1, mode 0, vDSO patch, kernel RNG seed=1) | 100 | **1** (`7b723751aa86c9b5`) | PASS |
-| full integration, seed=2 | 20 | **1** (`8976574a764f24f8`) | seed changes result |
+| full integration, seed=1 (mask 13, scx 1, mode 0, vDSO patch, kernel RNG seed=1) | 100 | **1** (`ccaf76fe843c8580`) | PASS |
+| full integration, seed=2 | 20 | **1** (`7324d7c671fed1c5`) | seed changes result |
 | eBPF getrandom hook (mask 15, kernel RNG off) | 10 | **1** (`672fb197b9500d34`) | PASS |
 | drop vDSO patch (`Image.novdso`) | 6 | 6 | nondeterministic |
 | drop eBPF clock rewrite (mask 12) | 6 | 6 | nondeterministic |

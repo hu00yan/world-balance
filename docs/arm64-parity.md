@@ -72,8 +72,8 @@ Measured on egress-a (2027-01-01, `kernel/a4/results/out_gtod_*.txt`):
 
 | arm | runs | distinct hashes | result |
 |---|---:|---:|---|
-| full integration, seed=1 (mask 13, scx 1, kernel rng) | 100 | **1** (`7b723751aa86c9b5`) | PASS |
-| full integration, seed=2 | 20 | **1** (`8976574a764f24f8`) | PASS (same as arm64) |
+| full integration, seed=1 (mask 13, scx 1, kernel rng) | 100 | **1** (`ccaf76fe843c8580`) | PASS |
+| full integration, seed=2 | 20 | **1** (`7324d7c671fed1c5`) | PASS (same as arm64) |
 | remove eBPF clock rewrite (mask 12, drops 228+96) | 10 | 10 | nondeterministic |
 | remove kernel RNG | 10 | 10 | nondeterministic |
 | remove fmod_ret time (mask 9) | 10 | 2 | nondeterministic |
@@ -197,11 +197,11 @@ clang-18 -g -O2 -target bpf -D__TARGET_ARCH_arm64 -I. \
 bash build_initrd.sh
 
 # on the Mac: run.sh <seed> <mask> <scx> [rng=1] [smp=1] [mode=0] [wl=workload]
-./run.sh 1 13 1 1 1 0 workload                   # A4 workload, 100/100 7b723751aa86c9b5
+./run.sh 1 13 1 1 1 0 workload                   # A4 workload, 100/100 ccaf76fe843c8580
 seq 1 100 | xargs -P2 -I{} ./run.sh 1 13 1 1 4 2 workload_mt   # 100/100 0b7b1e31c631ef1f
 
 # on egress-a (x86 KVM, /home/boxd/detsimA4):
 cd /home/boxd/detsimA4 && bash src/build.sh
 bash run2.sh bzImage.rng 1 13 1 1 1         # A4 workload incl. gettimeofday
-seq 1 100 | xargs -P6 -I{} bash run2.sh bzImage.rng 1 13 1 1 1   # 100/100 7b723751aa86c9b5
+seq 1 100 | xargs -P6 -I{} bash run2.sh bzImage.rng 1 13 1 1 1   # 100/100 ccaf76fe843c8580
 ```
