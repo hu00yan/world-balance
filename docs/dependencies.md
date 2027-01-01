@@ -28,7 +28,7 @@ owner · last activity / abandonment risk · takeover route if upstream stops.
 | Dependency | Tier | Pinned to | Our patches | Owner upstream | Abandonment risk | Takeover route | Effort |
 |---|---|---|---|---|---|---|---|
 | **FTLC** (Fil-C) | 0 | 0.4.22 / 0.5.9 (a64) / 0.5.11 / 0.6.1 — floating | none | Filip Pizlo (rysana.com) | **high volatility** (releases several/day, auto-updates on the Mac, no `-shared`) | pin + mirror the release binaries by sha256; source fork `pizlonator/fil-c` | hours to pin, days to fork |
-| **Linux 6.12.99** + patch set | 0 | tarball sha256 `6a477222…408629` | 5 Python patch scripts + Kconfig | kernel.org LTS (G. Kroah-Hartman) | 6.12 LTS window ends ≈ now; kernel is LTS so never "abandoned" | we already own the patch set; vendor tarball/mirror | low (LTS available) |
+| **Linux 6.12.99** + patch set | 0 | tarball sha256 `6a477222…408629`; **candidate 6.18.71** `d11c8114…4896536` (blocked, see `docs/kernel-upgrade-6.18.md`) | patch scripts + Kconfig | kernel.org LTS (G. Kroah-Hartman) | 6.12 LTS window ends ≈ now; kernel is LTS so never "abandoned" | we already own the patch set; vendor tarball/mirror | low (LTS available) |
 | **eBPFOS 7.1.8** + bundle + fork | 1 | CLI `eunomia-bpf/ebpfos` @`7059abd`, kernel `eunomia-bpf/ebpfos-linux` @`342807e` (`ebpfos/v7.1.8`), bundle v0.1.0 sha256-listed (1.6 GB) | `kernel/ebpfos/ptview-5level.patch` | eunomia-bpf org (main dev `yunwei37`) | **high** — pre-1.0, one maintainer, submodule pins move weekly | fork both repos + mirror bundle; or drop the component lane | 3–8 days to fork+rebuild |
 | **QEMU 8.2.2** + 2 patches | 1 | 8.2.2 | `qemu/b/qemu-8.2.2-detsim-b.patch` (2 files), `qemu/d/qemu-8.2.2-detsim-d-smp-replay.patch` (8 files, 143 lines) | QEMU project (community; 8.2 is an EOL LTS) | **medium** — release is EOL, patches small | we already carry the diffs; rebase onto current QEMU | 1–3 days per QEMU bump |
 | **sched_ext / BPF kernel ABI** | 1 | 6.12.99 in-tree (`CONFIG_SCHED_CLASS_EXT`, struct_ops) | `detsched.bpf.c`, `detsched2.bpf.c` | kernel.org | **medium** — ABI still evolving post-6.12 | in-tree, our code; re-port per kernel bump | 0.5–1 day per bump |
@@ -82,6 +82,14 @@ owner · last activity / abandonment risk · takeover route if upstream stops.
 - **Pinned version**: source `linux-6.12.99.tar.xz`, sha256
   `6a477222c132033381cda981eb0127f29fbcbba17e820283bc21290f8e408629`
   (`docs/spec.md` §3.3, `kernel/arm64/README.md:73`).
+- **Candidate LTS 6.18.71** (2027-01-01): sha256
+  `d11c81147c62c5e79497a5b21c53e157cc76ffca768b677f52d8433664896536`. The patch set
+  forward-ports (x86 vDSO parameter signature and the `random.c` `struct chacha_state`
+  anchor need the new variants; sched_ext kfuncs renamed, `detsched*` build with
+  `-DDETSIM_SCX_618`). A4 `ccaf76fe843c8580`, seed 2 `7324d7c671fed1c5`, TTL
+  `162380f3d28e8884` and the ablations/formal/sanity all pass locally on x86, but the
+  SMP seeded `workload_mt` arm is nondeterministic on 6.18's sched_ext task model —
+  parked at that gate. Record: `docs/kernel-upgrade-6.18.md`.
 - **Patches we carry** (all in-repo, applied by Python text-substitution scripts):
   - x86 vDSO → syscall: `kernel/laneA/src/apply_patches.py` on
     `arch/x86/include/asm/vdso/gettimeofday.h` (`arch_vdso_clocksource_ok` → `false`),
