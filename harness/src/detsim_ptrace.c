@@ -1420,7 +1420,7 @@ static pid_t serial_parked_stop(ds_state_t *S, int *st_out) {
     for (int ord = 1; ord <= S->next_ord; ord++)
         for (int i = 0; i < DS_MAX_PROCS; i++) {
             ds_proc *p = &S->procs[i];
-            if (!p->used || p->state != PS_PARKED || p->park_reason != PARK_KERNEL || p->ord != ord) continue;
+            if (!p->used || p->state != PS_PARKED || p->ord != ord) continue;
             int st = 0;
             pid_t r = waitpid(p->pid, &st, WNOHANG | DS_WALL);
             if (r == p->pid) { *st_out = st; return r; }
