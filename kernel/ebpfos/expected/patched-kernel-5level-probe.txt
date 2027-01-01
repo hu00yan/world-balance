@@ -1,0 +1,4 @@
+DMESG (0, 'BIOS-e820: [mem 0x0000000000000000-0x000000000009fbff]  System RAM\nBIOS-e820: [mem 0x0000000000100000-0x000000007ffdffff]  System RAM\ne820: update [mem 0x00000000-0x00000fff] System RAM ==> device reserved\ne820: remove [mem 0x000a0000-0x000fffff] System RAM\nlast_pfn = 0x7ffe0 max_arch_pfn = 0x10000000000', '')
+FLAGS (0, 'pcid\nla57', '')
+BTF (0, '-r--r--r--    1 0        0          3019697 Dec 31 17:15 /sys/kernel/btf/vmlinux', '')
+UN (0, 'Linux (none) 7.1.8+ #2 SMP PREEMPT Thu Dec 31 16:45:17 UTC 2026 x86_64 GNU/Linux', '')

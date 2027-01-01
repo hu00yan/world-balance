@@ -1,5 +1,5 @@
---- ptview.orig.c	2027-01-01 00:16:52
-+++ ptview.c	2027-01-01 00:16:56
+--- a/kernel/ebpfos/ptview.c
++++ b/kernel/ebpfos/ptview.c
 @@ -299,11 +299,12 @@
   unsigned long address = page->address;
   unsigned int index = pgd_index(address);
