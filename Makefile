@@ -8,7 +8,7 @@ ORACLE_HDRS := oracle/src/inv.hpp oracle/src/inv.cpp
 MUTANTS := 0 1 2 3 4
 ORACLE_BINS := oracle/bin/logq $(addprefix oracle/bin/kvd2i_m,$(MUTANTS))
 
-.PHONY: all wb aux harness oracle covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel cluster-raft-build cluster-raft-verify
+.PHONY: all wb aux harness oracle covloop clean formal cluster cluster-build cluster-test cluster-verify cluster-time-travel cluster-raft-build cluster-raft-verify cluster-raft3-verify
 all: wb harness oracle covloop
 
 wb: $(WB_SRCS) $(WB_HDRS)
@@ -71,6 +71,9 @@ cluster-raft-build: cluster-build cluster-kernel
 	sh cluster/raft/build_initrd.sh
 cluster-raft-verify: cluster-raft-build
 	cd cluster/raft && WB_KERNEL="$(WB_KERNEL)" python3 raft_clock_coord.py --runs $(RAFT_RUNS) --kernel "$(WB_KERNEL)"
+cluster-raft3-verify: cluster-raft-build
+	cd cluster/raft && WB_KERNEL="$(WB_KERNEL)" python3 raft_clock_coord3.py --nodes 3 --runs $(RAFT_RUNS) --max-virtual-ms 12000 --slice-ms 20 --out "$(CURDIR)/cluster/out/raft3_nofault" --kernel "$(WB_KERNEL)"
+	cd cluster/raft && WB_KERNEL="$(WB_KERNEL)" python3 raft_clock_coord3.py --nodes 3 --runs $(RAFT_RUNS) --fault --fault-k 8 --max-virtual-ms 12000 --slice-ms 20 --out "$(CURDIR)/cluster/out/raft3_fault" --kernel "$(WB_KERNEL)"
 
 clean:
 	rm -f wb
