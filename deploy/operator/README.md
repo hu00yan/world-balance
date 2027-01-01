@@ -90,11 +90,35 @@ a socket; HTTPS endpoints shell out to `curl` for the transport (the kubeconfig 
 or token is written to a temp file for curl). There is no controller-gen in the repo; the CRD
 YAML is hand-kept.
 
-Port check (2027-01-01): the C++ operator was exercised against a mock Kubernetes API
-(`GET /apis/wb.dev/v1alpha1/deterministicruns`, GET/POST ConfigMap + Job, pods list, status
-PATCH) on egress-a: it created `demo-wb-chaos`, created `demo-wb`, patched
-`phase: Running`, then read the pod's termination message and patched
-`phase: Succeeded, planHash: planhash123, traceHash: tracehash456, match: true`. The live
-k3s on egress-a could not be used for that run (a stale v1.32 API server on :6443 whose
-credentials no longer match, and a fresh k3s cannot bind 6443/10250/10257); the earlier
-real-cluster table above is from the Go build of the same controller.
+Verified against the live k3s on egress-a (2027-01-01, C++ operator, HTTPS + client
+certificate). The first attempt had two bugs, both fixed in `main.cpp`:
+kubeconfig values were sliced with wrong offsets (base64 `client-certificate-data` /
+`client-key-data` came out garbled, so curl rejected the client cert) and the Job volume was
+written as `volumeSource.configMap` instead of a top-level `configMap`, so the pod started
+with an empty `/chaos` (`wb: no chaos document at /chaos/chaos.yaml`). After the fixes:
+
+```sh
+$ KUBECONFIG=/etc/rancher/k3s/k3s.yaml ./bin/wb-operator &      # server=https://127.0.0.1:6443
+$ kubectl apply -f deploy/operator/config/samples/deterministicrun.yaml
+deterministicrun.wb.dev/io-fault created
+$ kubectl get deterministicruns -o wide
+NAME       PHASE       PLAN               TRACE              MATCH
+io-fault   Succeeded   13af225fcf727719   f062df27544f8efc   true
+$ kubectl get jobs
+NAME          STATUS     COMPLETIONS   DURATION   AGE
+io-fault-wb   Complete   1/1           3s         41s
+$ kubectl get deterministicrun io-fault -o yaml | sed -n '/^status:/,$p'
+status:
+  jobName: io-fault-wb
+  match: true
+  message: 'RESULT: MATCH plan=13af225fcf727719 trace-hash=f062df27544f8efc repeats=2'
+  observedGeneration: 1
+  phase: Succeeded
+  planHash: 13af225fcf727719
+  traceHash: f062df27544f8efc
+```
+
+The same controller also passed a mock-API run (plain HTTP) exercising the same ConfigMap →
+Job → status path. What is still not exercised: running the operator *inside* the cluster
+(`config/rbac/role.yaml` + the service-account token path) and the `Refused`/`Failed`
+verdict branches against a live pod.

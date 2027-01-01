@@ -35,8 +35,31 @@ struct Config {
     std::string server;
     std::string token;
     std::string cacert;
+    std::string client_cert;
+    std::string client_key;
     bool insecure = false;
 };
+
+// base64-decode a "DATA:<base64>" value written by load_config into a temp file.
+std::string decode_to_file(const std::string& value, const std::string& path) {
+    if (!starts_with(value, "DATA:")) return value;
+    static const char* tb = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string b64 = value.substr(5), bin;
+    int val = 0, bits = -8;
+    for (char c : b64) {
+        if (c == '\n' || c == '\r') continue;
+        const char* p = (c == '=') ? nullptr : std::strchr(tb, c);
+        if (!p) break;
+        val = (val << 6) + (int)(p - tb);
+        bits += 6;
+        if (bits >= 0) {
+            bin.push_back((char)((val >> bits) & 0xff));
+            bits -= 8;
+        }
+    }
+    write_file(path, bin);
+    return path;
+}
 
 bool read_small(const std::string& path, std::string& out) { return read_file(path, out); }
 
@@ -53,16 +76,21 @@ Config load_config() {
     if (kc.empty()) kc = home_dir() + "/.kube/config";
     std::string text;
     if (read_file(kc, text)) {
+        auto value_of = [](const std::string& line) -> std::string {
+            size_t colon = line.find(':');
+            return colon == std::string::npos ? std::string() : trim(line.substr(colon + 1));
+        };
         for (auto& line : split_lines(text)) {
             std::string t = trim(line);
-            if (starts_with(t, "server:")) c.server = unquote(t.substr(7));
-            else if (starts_with(t, "token:")) c.token = unquote(t.substr(6));
-            else if (starts_with(t, "certificate-authority:")) c.cacert = unquote(t.substr(23));
-            else if (starts_with(t, "insecure-skip-tls-verify:")) c.insecure = trim(t.substr(24)) == "true";
-            else if (starts_with(t, "certificate-authority-data:")) {
-                // base64 CA data; decode into a temp file on first use
-                c.cacert = "DATA:" + unquote(t.substr(28));
-            }
+            if (starts_with(t, "server:")) c.server = unquote(value_of(t));
+            else if (starts_with(t, "token:")) c.token = unquote(value_of(t));
+            else if (starts_with(t, "certificate-authority:")) c.cacert = unquote(value_of(t));
+            else if (starts_with(t, "insecure-skip-tls-verify:")) c.insecure = unquote(value_of(t)) == "true";
+            else if (starts_with(t, "certificate-authority-data:")) c.cacert = "DATA:" + unquote(value_of(t));
+            else if (starts_with(t, "client-certificate-data:")) c.client_cert = "DATA:" + unquote(value_of(t));
+            else if (starts_with(t, "client-key-data:")) c.client_key = "DATA:" + unquote(value_of(t));
+            else if (starts_with(t, "client-certificate:")) c.client_cert = unquote(value_of(t));
+            else if (starts_with(t, "client-key:")) c.client_key = unquote(value_of(t));
         }
     }
     if (c.server.empty()) {
@@ -109,24 +137,7 @@ Resp http_form(const Config& cfg, const std::string& method, const std::string& 
     url += path;
     if (starts_with(url, "https://")) {
         std::string ca = cfg.cacert;
-        if (starts_with(ca, "DATA:")) {
-            // decode base64 certificate-authority-data
-            static const char* tb = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-            std::string b64 = ca.substr(5), bin;
-            int val = 0, bits = -8;
-            for (char c : b64) {
-                const char* p = (c == '=') ? nullptr : std::strchr(tb, c);
-                if (!p) break;
-                val = (val << 6) + (int)(p - tb);
-                bits += 6;
-                if (bits >= 0) {
-                    bin.push_back((char)((val >> bits) & 0xff));
-                    bits -= 8;
-                }
-            }
-            write_file("/tmp/wb-operator-ca.crt", bin);
-            ca = "/tmp/wb-operator-ca.crt";
-        }
+        ca = decode_to_file(ca, "/tmp/wb-operator-ca.crt");
         std::vector<std::string> argv = {"curl", "-sS", "-X", method, "-o", "-", "-w", "\n%{http_code}",
                                          "-H", "Accept: application/json"};
         if (!content_type.empty()) {
@@ -141,6 +152,15 @@ Resp http_form(const Config& cfg, const std::string& method, const std::string& 
         else if (!ca.empty()) {
             argv.push_back("--cacert");
             argv.push_back(ca);
+        }
+        // client certificate auth (the usual kubeconfig shape from k3s / kind)
+        if (!cfg.client_cert.empty() && !cfg.client_key.empty()) {
+            std::string cert = decode_to_file(cfg.client_cert, "/tmp/wb-operator-client.crt");
+            std::string key = decode_to_file(cfg.client_key, "/tmp/wb-operator-client.key");
+            argv.push_back("--cert");
+            argv.push_back(cert);
+            argv.push_back("--key");
+            argv.push_back(key);
         }
         if (!body.empty() && method != "GET") {
             argv.push_back("--data-binary");
@@ -411,19 +431,13 @@ void reconcile(const Config& cfg, const Json& run) {
         {
             Json v1 = Json::object();
             v1.set("name", Json::string("chaos"));
-            Json vs = Json::object();
             Json cmv = Json::object();
-            Json ref = Json::object();
-            ref.set("name", Json::string(cmName));
-            cmv.set("localObjectReference", ref);
-            vs.set("configMap", cmv);
-            v1.set("volumeSource", vs);
+            cmv.set("name", Json::string(cmName));
+            v1.set("configMap", cmv);
             vols.push(v1);
             Json v2 = Json::object();
             v2.set("name", Json::string("work"));
-            Json vs2 = Json::object();
-            vs2.set("emptyDir", Json::object());
-            v2.set("volumeSource", vs2);
+            v2.set("emptyDir", Json::object());
             vols.push(v2);
         }
         podspec.set("volumes", vols);
