@@ -1,4 +1,35 @@
-# cluster/raft — real HashiCorp Raft in two QEMU guests, shared-clock gated
+# cluster/raft — real HashiCorp Raft in QEMU guests, shared-clock gated
+
+## Hero demo — 3-node Raft, deterministic leader crash, branch rollback (4/4)
+
+Unmodified `github.com/hashicorp/raft v1.7.2` with **default config** runs in
+three QEMU TCG guests whose clocks are gated by one shared deadline. Seed 7,
+N=20 commands, 20 ms slices; all results reproduced 4/4 runs:
+
+- **No fault baseline (4/4):** nodes 0/1/2 all match
+  `cmd_hash=13bf853ff64d96b6 log_hash=9e490feaa16bbdf2 state_hash=a8a2ea79068cdb4e`.
+- **Leader crash at k8 (4/4):** nodes 1/2 (survivors) match
+  `cmd_hash=c3cdd8531dc8cc10 log_hash=3e18adf46668a744 state_hash=1316556740458af0`.
+- **Multiverse branch rollback (4/4):** at `FAULT_READY` (after k8 applied,
+  before the crash) all three guests are checkpointed with QMP `savevm cp1`.
+  After `loadvm cp1`, branch A continues with the fault skipped and matches the
+  no-fault baseline; branch B injects the crash and matches the crash baseline.
+  Both branches match in every one of 4 runs.
+
+To inject the fault, node 0 prints `FAULT_READY` after the eighth applied
+command and calls `r.Shutdown()`; the coordinator freezes that guest with QMP.
+Killing the QEMU process was tried first, but it broke gating and election
+determinism (skew up to ~0.9 s and duplicate/reordered commands across runs);
+the fault is therefore injected inside the guest at a fixed applied index and
+the crashed leader is frozen with QMP.
+
+```sh
+make cluster-raft-multiverse RAFT_RUNS=4   # 3 guests, savevm/loadvm, 4 runs
+```
+
+Implementation: `raft_clock_branch3.py` snapshots at `FAULT_READY`, replays
+branch A/B from the same checkpoint, and compares against the two baselines;
+`raft_clock_coord3.py` and `main.go` carry the 3-node/fault protocol.
 
 `main.go` is a guest `/init` that links unmodified `github.com/hashicorp/raft
 v1.7.2` with **default Raft config** (no timeout overrides) over a TCP relay
@@ -68,6 +99,7 @@ re-proposes a command after re-election, as expected.
 make cluster-raft-build
 make cluster-raft-verify RAFT_RUNS=4   # build, gate 2 guests, 4 runs, compare hashes
 make cluster-raft3-verify RAFT_RUNS=4  # 3 guests: 4 no-fault + 4 leader-crash runs
+make cluster-raft-multiverse RAFT_RUNS=4  # savevm at FAULT_READY, branch A/B 4 runs
 ```
 
 The build downloads Alpine `initramfs-virt` into `cluster/.cache/` on first use
@@ -79,5 +111,6 @@ and extracts failover, net_failover and virtio_net modules for the guest.
 - `relay/` — pure-Go TCP Ethernet relay used as QEMU socket netdev switch
 - `raft_clock_coord.py` — shared-clock QMP/chardev coordinator for 2 nodes (uses `../scripts/coord_qemu.py` transports)
 - `raft_clock_coord3.py` — 3-node coordinator with optional deterministic leader crash
+- `raft_clock_branch3.py` — 3-node savevm/loadvm multiverse replay: branch A vs branch B
 - `build_initrd.sh` — guest initramfs builder
 - `go.mod`, `go.sum` — hashicorp/raft v1.7.2
