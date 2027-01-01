@@ -2,7 +2,7 @@
 
 Measured 2027-01-01 on egress-b (Ubuntu 24.04.5, Linux 6.18.0-boxd6 x86_64, 8 vCPU),
 `redis-server 7.0.15`, `redis-cli 7.0.15`, `redis-check-rdb`, `redis-check-aof` (apt).
-World-balance `main` `99c1250` (real-app tracer fixes from the sibling pilot + the
+World-balance `main` `105f9bc` (re-verified; originally `99c1250`) (real-app tracer fixes from the sibling pilot + the
 deterministic serial scheduler rewrite, `wait4`/`waitid` PID translation,
 `/proc/*/stat` normalization and per-syscall argument-count digests; see
 `docs/apps/nginx.md` §5). `egress-a` was reached for the generic `waitpid` and `unshare`
@@ -139,3 +139,16 @@ which the current serial scheduler cannot drive.
    and server now exit `0` and the trace closes cleanly.
 8. **`/proc/self/stat` reads leak real PID/start-time digits** — fixed in `99c1250`
    (`data=proc` for `/proc/*/stat`).
+
+## Round 2 re-verification (main `105f9bc`, 2027-01-01)
+
+Rebuilt `wb` on egress-b with FTLC 0.5.11 from `105f9bc`. Re-run:
+
+| run | result | hash |
+|---|---|---|
+| `redis-check-rdb dump.rdb` | **MATCH** events=291 | `db4b21bce69605a0` |
+| `redis-check-aof …incr.aof` | **MATCH** events=303 | `5cc61a32d4c9ebf9` |
+| serving driver, `--seedfile redis_sched_v2.seed --sched` | **MATCH** events=756 | `e2d2f90854dd21a4` |
+
+Driver output complete (9 replies, exit 0) and both reps match. Same gaps as §4
+(upstream Tcl suite not driven under wb).

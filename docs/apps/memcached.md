@@ -279,3 +279,31 @@ process of an untraced harness (signal-transparent).
   killed (client loop `CLIENT_DONE` repeats, server never exits on `shutdown`). The
   shutdown-liveness gap recorded in the post-fix note above is reproducible in this
   workload.
+
+## Round 2 re-test (main `105f9bc`, 2027-01-01, detsim-box, FTLC 0.4.22)
+
+The tracer fixes are in (clone3 returns normalised, threads followed by default,
+PID/getppid virtualisation, /proc normalisation, epoll-parked scheduler poll), so the
+pilot was re-run end to end with the untraced python client driver active.
+
+- `wb run --seed 7 -- memcached -A -p 11311 -l 127.0.0.1 -U 0 -t 1 -m 64`:
+  the trace grows without bound — after 45 s it had **5.1M events** (474 MB) and was
+  still running. Event histogram of the first 20 MB: `clock_nanosleep` 87k,
+  `futex` 79k, `clock_gettime` 42k, `epoll_wait` 3.6k. The libevent clock thread
+  loops on `clock_nanosleep(1 ms) advance_ns=1000000 FAULT=virt_sleep`, each return
+  advancing the virtual clock immediately; the trace timer line reads
+  `now=1700634581100087000` (+634,581 virtual seconds) after a few seconds of wall
+  time. The client driver ran 279 successful `CLIENT_DONE 2689367b` workloads in that
+  window, i.e. the traced server never processed the trailing `shutdown` before the
+  45 s cutoff (killed by timeout, final client got connection reset).
+- `--sched` on the same command: same behaviour — 5.1M events in 20 s, timeout,
+  no completion.
+- So **memcached still has no same-seed MATCH**; the earlier clone3/epoll/PID gaps are
+  closed, and the remaining blocker is liveness: a virtualised clock that advances on
+  every `clock_nanosleep` lets a background timer thread spin, and the follow/serial
+  lane never reaches shutdown. Fix direction: do not let virt_sleep advance the clock
+  while other runnable/blocked tracees have work (advance to the next real timeout),
+  and/or stop following the idle clock thread loop.
+- Worker-thread traffic is now present in the trace (events went from 242 to
+  millions) — coverage gap 2 is closed in principle, but drowned by the clock-thread
+  loop.

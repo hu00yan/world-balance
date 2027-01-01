@@ -297,3 +297,19 @@ This is an upstream-suite packaging/compiler gap, not a world-balance determinis
   `PANIC: cannot abort transaction 1, it was already committed` (exit 1, 43856 events,
   hash `9b377ce6e1fb2d4d`), so the pg_regress suite still cannot initialise a cluster
   inside the traced tree.
+
+## Round 2 re-verification (main `105f9bc`, 2027-01-01, detsim-box)
+
+Rebuilt `wb` on detsim-box with FTLC 0.4.22 from `105f9bc`; same pristine data dir,
+in-place reset and `ipcrm -a` recipe as above:
+
+- Two separate `wb run --seed 7 --repeat 1` invocations: **both exit 0, 1474 events,
+  hash `dd64568b7587e7bf`; `wb diff` MATCH**. (The earlier post-fix hash changed with
+  the scheduler/arg-normalisation commits in `99c1250`.)
+- **`initdb` now succeeds under wb** (previously failed with `pclose() failed: No
+  child processes`, then with `could not create directory base/1`):
+  `wb run --seed 7 --repeat 1 -- initdb -D /tmp/idbt/data --no-locale --encoding=UTF8 -A trust`
+  → exit 0, 68310 events, hash `e08d4e58ee2da6a9`. The `wait4`/`waitid` PID
+  translation in `99c1250` closes the initdb gap.
+- `pg_regress` under wb was not re-run in round 2 (it was blocked only by `initdb`;
+  a multi-process pg_regress run is the next follow-up).
