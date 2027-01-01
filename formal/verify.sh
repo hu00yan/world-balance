@@ -32,6 +32,9 @@ python3 diff_seed_hash.py
 echo "== generated seed parser differential: wb vs Python"
 python3 diff/seed_parse_diff.py
 
+echo "== C↔Lean glob vector check: disk.errno path matching"
+FTLC="${FTLC:-$(command -v ftlc 2>/dev/null || echo "$HOME/ftlc")}" python3 diff/glob_diff.py
+
 echo "== empirical Cov table: Cov.lean literals vs covloop/README.md"
 python3 diff_cov_table.py
 

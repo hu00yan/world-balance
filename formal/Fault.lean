@@ -264,4 +264,38 @@ theorem perTidStep_fired (e : Event) (st : TIdState) (seed : Nat) :
 theorem perTidStep_deterministic (e : Event) (st : TIdState) (seed : Nat) :
     perTidStep e st seed = perTidStep e st seed := rfl
 
+
+/-- Glob matching for `disk.errno path=` (`*`, `?`; every other char literal). -/
+def globFuel : Nat → List Char → List Char → Bool
+  | 0, _, _ => false
+  | _ + 1, [], [] => true
+  | _ + 1, [], _ => false
+  | f + 1, '*' :: ps, s =>
+      if ps.isEmpty then true
+      else globFuel f ps s ||
+        (match s with
+         | [] => false
+         | _ :: ss => globFuel f ('*' :: ps) ss)
+  | _ + 1, '?' :: _, [] => false
+  | f + 1, '?' :: ps, _ :: ss => globFuel f ps ss
+  | _ + 1, _ :: _, [] => false
+  | f + 1, c :: ps, s' :: ss => (c == s') && globFuel f ps ss
+
+def globMatch (p s : List Char) : Bool :=
+  let n := p.length + s.length + 1
+  globFuel (n * n) p s
+
+/-- `path=` filtering: an empty pattern matches any path. -/
+def pathMatches (e : Event) (path : String) : Bool :=
+  e.path = "" || globMatch e.path.toList path.toList
+
+theorem pathMatches_iff (e : Event) (path : String) :
+    pathMatches e path = true ↔ e.path = "" ∨ globMatch e.path.toList path.toList = true := by
+  simp [pathMatches, Bool.or_eq_true]
+
+theorem pathMatches_empty (e : Event) (path : String) (h : e.path = "") :
+    pathMatches e path = true := by
+  simp [pathMatches, h]
+
+
 end DetsimFault
