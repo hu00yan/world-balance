@@ -169,6 +169,13 @@ refusal (CBMC 8/8; the pinned `f438bc0e47053b03` hash is checked in the same
 harness). The canonical formatter is a bounded manual writer, so CBMC sees
 the same bytes as `wb` and the C twin without libc `snprintf`.
 
+Fault semantics: `Fault.lean` models half-open windows (`inWindow`), seeded
+percentage rolls (`pctFires`), count lifetimes (`countAllows`), first/last
+active event selection (`firstActive`, `lastActive`) and proves
+`inWindow_iff`, `inWindow_excludes_closed`, `pctFires_zero`, `pctFires_100`,
+`countAllows_unlimited`, `countAllows_exhausted`, `countAllows_mono`,
+`firstActive_is_active`, `fault_decisions_deterministic`.
+
 Multi-node lockstep: `Lockstep.lean` models the shared logical clock, seeded
 node RNG (`nodeRandom`), seeded link delay/drop, event ordering and `run`.
 Proved: `node_random_deterministic`, `link_delay_deterministic`,
@@ -177,7 +184,9 @@ Proved: `node_random_deterministic`, `link_delay_deterministic`,
 `time_travel_first_step`, `deliver_after_send`, `same_seed_same_drop`.
 The constants in `lockstep_vector_*` are mirrored by the Go test
 `cluster/internal/node/lockstep_vectors_test.go` (RNG stream, link delay/drop
-and deterministic step), so a change on either side breaks CI.
+and deterministic step), so a change on either side breaks CI. `NodeModel.lean`
+models the full node state machine (`init/timer/msg/stop`) with vectors
+`node_vector_*`, also mirrored by the Go test.
 
 Linear effect handle: `EffectHandle.lean` defines the handle operations behind
 `src/wb/effect_handle.hpp` (`consume`, `suspend`, `fork`, `rollback`,

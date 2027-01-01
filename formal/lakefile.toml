@@ -1,6 +1,6 @@
 name = "detsim_form"
 version = "0.1.0"
-defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "Clock", "Rand", "Sched", "Ebpfos", "EffectHandle", "Lockstep", "seedhash", "oracle-verify", "contractsim"]
+defaultTargets = ["Detsim", "Seed", "Oracle", "OracleCore", "SeedCore", "Clock", "Rand", "Sched", "Ebpfos", "EffectHandle", "Lockstep", "NodeModel", "Fault", "seedhash", "oracle-verify", "contractsim"]
 
 [[lean_lib]]
 name = "Detsim"
@@ -42,6 +42,12 @@ name = "EffectHandle"
 
 [[lean_lib]]
 name = "Lockstep"
+
+[[lean_lib]]
+name = "NodeModel"
+
+[[lean_lib]]
+name = "Fault"
 
 [[lean_exe]]
 name = "contractsim"
