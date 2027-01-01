@@ -271,6 +271,38 @@ def replay_leaf(outdir, name, qemu, kernel, initrd):
     return ok
 
 
+def direct_run(outdir, name, qemu, kernel, initrd):
+    """Cold boot straight through (no snapshot) with the leaf's input; compare H with the tree."""
+    tree = load_tree(outdir)
+    node = tree["nodes"][name]
+    if node["kind"] != "leaf":
+        raise SystemExit("%s is not a leaf" % name)
+    with tempfile.TemporaryDirectory() as td:
+        disk = os.path.join(td, "direct.qcow2")
+        qimg = os.path.join(os.path.dirname(qemu), "qemu-img")
+        if not os.path.exists(qimg):
+            qimg = "qemu-img"
+        subprocess.run([qimg, "create", "-f", "qcow2", disk, "64M"], check=True, capture_output=True)
+        qmp = os.path.join(td, "qmp.sock")
+        ser = os.path.join(td, "ser.sock")
+        p = subprocess.Popen(base_args(qemu, kernel, initrd, disk, qmp, ser),
+                             stdout=subprocess.DEVNULL,
+                             stderr=open(os.path.join(td, "qemu.stderr"), "wb"))
+        q = QMP(qmp)
+        s = Serial(ser)
+        m = s.wait(r"TREE_READY H0=([0-9a-f]{64})", timeout=180)
+        h0 = m.group(1).decode()
+        s.send(node["edge"]["input"] + "\n")
+        m = s.wait(r"TREE_LEAF input=(\S+) H=([0-9a-f]{64})", timeout=180)
+        h = m.group(2).decode()
+        cleanup_proc(p, q, s)
+    ok = (h0 == tree["nodes"]["boot"]["hash"]) and (h == node["hash"])
+    print("DIRECT %s cold boot, input=%r -> H0=%s H=%s  %s" % (
+        name, node["edge"]["input"], h0[:16], h[:16],
+        "MATCH" if ok else "MISMATCH (tree: leaf %s)" % node["hash"][:16]))
+    return ok
+
+
 def load_tree(d):
     with open(os.path.join(d, "tree.json")) as f:
         return json.load(f)
@@ -332,6 +364,11 @@ def main():
     v.add_argument("dir")
     common(v)
 
+    dr = sub.add_parser("direct", help="cold-boot the guest with a leaf's input (no snapshot) and compare H")
+    dr.add_argument("dir")
+    dr.add_argument("node")
+    common(dr)
+
     a = ap.parse_args()
 
     if a.cmd == "build":
@@ -354,6 +391,9 @@ def main():
         print(" -> ".join(path_of(t, a.node)))
     elif a.cmd == "replay":
         ok = replay_leaf(a.dir, a.node, a.qemu, a.kernel, a.initrd)
+        sys.exit(0 if ok else 1)
+    elif a.cmd == "direct":
+        ok = direct_run(a.dir, a.node, a.qemu, a.kernel, a.initrd)
         sys.exit(0 if ok else 1)
     elif a.cmd == "verify":
         t0 = load_tree(a.dir)

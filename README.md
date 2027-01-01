@@ -305,7 +305,9 @@ above restores the HTTP 10× arm.
   QEMU with the two patches (`qemu/b/qemu-8.2.2-detsim-b.patch`), `loadvm` must be sent
   after QMP `stop`, and it refuses `smp>1`. At the **userspace** level there is still no
   true memory snapshot: `snapbranch` is deterministic replay to event N, not a COW fork
-  image or CRIU; there is no snapshot tree/branch manager and no multiverse UI either.
+  image or CRIU; the VM-level snapshot tree exists (`qemu/tree/detsim-tree`, `wb tree`: 4-node
+  `boot → fork → leaf-a/leaf-b`, 4/4 verify, leaf replay/direct MATCH) but there is no UI and
+  no userspace branch manager.
   Stock QEMU `savevm` under record/replay is still refused (`replay_can_snapshot()` false
   while async events are pending).
 - **No SMP determinism.** QEMU record/replay refuses `smp>1`; the serial scheduler in
@@ -388,9 +390,10 @@ This repo runs the same steps on its own push/PR via
 ## Roadmap
 
 1. **Snapshot tree / branch manager**: the VM-level snapshot + time travel now works on
-   patched QEMU 8.2.2 (single vCPU, `savevm`/`loadvm`); next is a branch manager over it
-   (many named snapshots, branch tree, parallel exploration) and, for the userspace tracer,
-   a real checkpoint at a syscall boundary (`fork()` + COW or CRIU) instead of replay.
+   patched QEMU 8.2.2 (single vCPU, `savevm`/`loadvm`), and `qemu/tree/detsim-tree`
+   builds a named 4-node tree with reproducible leaves (`wb tree`); next is many named
+   snapshots / parallel exploration, and, for the userspace tracer, a real checkpoint at a
+   syscall boundary (`fork()` + COW or CRIU) instead of replay.
 2. **Multi-thread determinism**: extend the cooperative serial scheduler to a full
    deterministic run-queue (futex waiters, poll/epoll ready order, signal delivery), or use
    sched_ext on ≥ 6.12 with the E2 loader as the kernel-side scheduler.

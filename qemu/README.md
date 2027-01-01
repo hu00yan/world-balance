@@ -59,3 +59,45 @@ Directories:
 
 `b2` workloads are FTLC-built (`-O2 -mno-avx -mno-avx2` because the `qemu64` CPU model has
 no AVX). Run `b2/proto.sh speed|det|raw` or the `matrix*.py` scripts on a machine with QEMU.
+
+## Snapshot tree (detsim-tree)
+
+The minimal multiverse on the single-vCPU icount guest: cold boot (`boot`) → QMP `stop` +
+`savevm fork` (`fork`) → one leaf per branch, each a **fresh QEMU process** that `loadvm fork`
+and receives a different console input over the unix-socket serial chardev.
+
+`tree/` holds:
+
+- `detsim-tree` — the manager CLI (Python stdlib): `build | list | show | path | replay | direct | verify`.
+  Tree is `tree.json` (nodes carry `kind/parent/edge/hash`); the snapshot lives in `disk.qcow2`.
+  Leaves are named with repeatable `--leaf NAME=INPUT` (default `leaf-a=alpha`, `leaf-b=beta`).
+- `treeguest.go` — static Go `/init`: prints `TREE_READY H0=<sha256>`, reads one line from
+  `/dev/ttyS0`, prints `TREE_LEAF input=<line> H=<sha256(H0+input)>`, powers off.
+- `build-initramfs.sh` — builds `initramfs.cpio.gz` from `treeguest.go` and fetches `vmlinuz-virt`.
+- `acceptance-egress-b.txt` — the clean-build transcript from egress-b.
+
+Run (needs Go + `cpio` + `curl`, and the patched QEMU 8.2.2 built from
+`qemu-8.2.2-detsim-b.patch`; `--qemu` defaults to `~/qemu-8.2.2/build/qemu-system-x86_64`):
+
+```sh
+cd qemu/tree && ./build-initramfs.sh          # initramfs.cpio.gz + vmlinuz-virt
+./detsim-tree build  t                        # 4-node tree
+./detsim-tree list   t                        # boot / fork / leaf-a / leaf-b
+./detsim-tree path   t leaf-a                 # boot -> fork -> leaf-a
+./detsim-tree replay t leaf-a                 # fresh QEMU loadvm fork + re-deliver input -> MATCH
+./detsim-tree direct t leaf-a                 # cold boot straight through with the input -> MATCH
+./detsim-tree verify t                        # rebuild and compare every node hash -> 4/4 identical
+```
+
+Measured on egress-b (2027-01-01, QEMU 8.2.2 + b patch, Alpine `vmlinuz-virt`,
+`-icount shift=10,sleep=off,align=off`): `build` 41 s → 4 nodes
+(`boot`/`fork` `9721294f6f3b984a…`, `leaf-a` `1471107946c40095…`, `leaf-b` `0116bf502d00827e…`);
+`verify` **4/4 identical**; `replay` leaf-a / leaf-b **MATCH** (0.34 s / 0.28 s);
+`direct` cold boot with the same input **MATCH** for both leaves; `tree.json` sha256
+`8c208971a0ae12b172db73043b60598be2571047719cddd558353ada5678a2d8` is byte-identical across
+independent builds (same on detsim-box and egress-b).
+
+Caveat: the tree runs icount **without** rr because QEMU 8.2.2's `replay_input_event()`
+drops host-injected input in `REPLAY_MODE_PLAY` (`replay/replay-input.c`); a small
+replay-mode injection patch would be needed for rr branching. The patched binary is the one
+used, and savevm/loadvm crosses processes (vmstate in the qcow2 disk).
