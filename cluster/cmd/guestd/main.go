@@ -117,7 +117,7 @@ func main() {
 			logs := append([]string(nil), all[sentLogs:]...)
 			sentLogs = len(all)
 			send(msgOut{Type: "out", At: c.At, Wires: out.Wires, TimerAt: out.TimerAt, Done: out.Done, Logs: logs, Vct: clockNow() - base})
-		case "stop":
+		case "stop", "finish":
 			if nd != nil {
 				out := nd.Step(node.StepIn{At: c.At, Kind: node.KindStop})
 				all := nd.Trace().Lines
@@ -129,7 +129,9 @@ func main() {
 				send(msgOut{Type: "hash", Events: len(all), FNV: fmt.Sprintf("%016x", tr.FNV()), SHA: tr.SHA256()})
 			}
 			_ = w.Flush()
-			poweroff()
+			if c.Cmd == "stop" {
+				poweroff()
+			}
 		}
 	}
 	_ = dkernel.FNVOffset

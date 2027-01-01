@@ -3,11 +3,12 @@ set -e
 cd /home/boxd/detsimA4
 ~/ftlc -O2 -o detsim_eff src/detsim_eff.c
 ~/ftlc -O2 -pthread -o workload src/workload.c
+~/ftlc -O2 -pthread -o workload_ttl src/workload_ttl.c
 rm -rf initrd && mkdir -p initrd/bin initrd/proc initrd/sys initrd/dev initrd/tmp
 cp ~/detsimA/bb/usr/bin/busybox initrd/bin/busybox
 ln -sf busybox initrd/bin/sh
 cp src/init initrd/init
-cp detsim_eff workload initrd/
+cp detsim_eff workload workload_ttl initrd/
 cp ~/detsimA/a2/detsched.bpf.o ~/detsimA/a2/src/scxrun.py initrd/
 mkdir -p initrd/usr/bin initrd/usr/lib
 cp /usr/bin/python3.12 initrd/usr/bin/python3

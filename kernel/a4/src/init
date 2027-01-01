@@ -8,23 +8,24 @@ mkdir -p /sys/kernel/debug
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
 echo "=== boot ok ==="
 uname -a
-S=1; M=15; X=1
+S=1; M=15; X=1; W=workload
 for x in $(cat /proc/cmdline); do
   case "$x" in
     ds.seed=*) S="${x#ds.seed=}" ;;
     ds.mask=*) M="${x#ds.mask=}" ;;
     ds.scx=*)  X="${x#ds.scx=}" ;;
+    ds.wl=*)   W="${x#ds.wl=}" ;;
   esac
 done
-echo "CONFIG seed=$S mask=$M scx=$X"
+echo "CONFIG seed=$S mask=$M scx=$X wl=$W"
 if [ "$M" != "0" ] || [ "$X" = "1" ]; then
   if [ "$X" = "1" ]; then
-    python3 /scxrun.py /detsched.bpf.o 0 0 /detsim_eff $S $M -- /workload
+    python3 /scxrun.py /detsched.bpf.o 0 0 /detsim_eff $S $M -- /$W
   else
-    /detsim_eff $S $M -- /workload
+    /detsim_eff $S $M -- /$W
   fi
 else
-  /workload
+  /$W
 fi
 echo "=== done ==="
 poweroff -f

@@ -63,9 +63,8 @@ static inline int seed_core_canon_line(const seed_core_event *e, char *out, size
     } else if (!strcmp(e->op, "sched.pick")) {
         n = snprintf(out, cap, "sched.pick actor=%lld at=%lld", e->actor, e->at);
     } else if (!strcmp(e->op, "proc.kill")) {
-        long long sig = e->signal ? e->signal : 9;
         n = snprintf(out, cap, "proc.kill at=%lld actor=%lld count=%lld signal=%lld",
-                     e->at, e->actor, e->count, sig);
+                     e->at, e->actor, e->count, e->signal ? e->signal : 9);
     } else if (!strcmp(e->op, "proc.pause")) {
         n = snprintf(out, cap, "proc.pause at=%lld actor=%lld", e->at, e->actor);
         if (n >= 0 && e->until > 0 && (size_t)n < cap)
@@ -101,13 +100,14 @@ static inline void seed_core_sort(const long long *ats, const char *const *lines
 
 /* FNV-1a 64 of canonical text: "seed=<seed>\n" + sorted lines + "\n" each */
 static inline uint64_t seed_core_hash(unsigned long long seed, int n,
-                                      const char *const *sorted_lines) {
+                                      const char *const *sorted_lines,
+                                      const size_t *line_lens) {
     uint64_t h = 0xcbf29ce484222325ULL;
     char hdr[48];
     int hl = snprintf(hdr, sizeof hdr, "seed=%llu\n", seed);
     h = seed_core_fnv(h, hdr, (size_t)hl);
     for (int i = 0; i < n; i++) {
-        h = seed_core_fnv(h, sorted_lines[i], strlen(sorted_lines[i]));
+        h = seed_core_fnv(h, sorted_lines[i], line_lens[i]);
         h = seed_core_fnv(h, "\n", 1);
     }
     return h;
