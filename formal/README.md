@@ -603,13 +603,12 @@ minimal-ceiling property and no-backwards), and the bit-16 no-advance rule;
 `formal/cbmc/eff_selftest.c` is an FTLC-built concrete test over the same
 obligations and runs from `formal/verify.sh` (`eff_selftest: all checks passed`).
 
-**Scope / limitation (honest).** The Lean side (`lake build EffCore`) and the
-FTLC concrete selftest are measured locally. The CBMC binary is not installed on
-this macOS work machine and the Docker image pull failed, so the 22 CBMC
-assertions are written and registered but were **not** machine-checked in this
-run; `formal/verify.sh` reports the existing `[cbmc] NOT MEASURED` line. The
-claim is limited to the extracted pure decision logic: the BPF bytecode bodies
-themselves and the `kernel/a4` loader's raw `bpf()` calls are not refined.
+**Measured.** `lake build EffCore`, the FTLC concrete selftest, and CBMC all pass
+locally: `cbmc --cpp11 --unwind 8 --function main formal/cbmc/eff_refinement.cpp`
+reports `VERIFICATION SUCCESSFUL` with 22/22 `main.assertion.*: SUCCESS`
+(`bash formal/verify.sh` runs the registered proof). The claim is limited to
+the extracted pure decision logic: the BPF bytecode bodies themselves and the
+`kernel/a4` loader's raw `bpf()` calls are not refined.
 
 ---
 
