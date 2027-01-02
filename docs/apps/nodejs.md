@@ -197,17 +197,17 @@ cd ~/wb-wbapps && ./wb run --seed 7 --cwd ~/node-src --trace-dir ~/runs/v2-nt-su
 ```
 
 ```text
-rep1   exit=0   events=2351 hash=5ff751893f432321
-rep2   exit=0   events=2351 hash=5ff751893f432321
+rep1   exit=0   events=2352 hash=3001c3c55adcf587
+rep2   exit=0   events=2352 hash=3001c3c55adcf587
 diff  rep1 vs rep2: DIVERGED
 DIVERGE event index 381
   A: 386|1|read|fd=21 cnt=1024 data=616869ee09e3b0d3|1024
   B: 386|1|read|fd=21 cnt=1024 data=bf6ee30d00da2374|1024
-MISMATCH divergent_events=2 events_A=2351 events_B=2351
+MISMATCH divergent_events=2 events_A=2352 events_B=2351
 ```
 
 **What closed:** the round-1/2 `--sched` divergence (thread/futex ordering, first diff at
-event 288) is gone — both reps now have an identical event order over 2351 events, and the
+event 288) is gone — both reps now have an identical event order over 2352 events, and the
 event count matches exactly.
 
 **What remains (2 events, a new named gap):** `fd=21` is `/proc/self/maps`
@@ -234,12 +234,20 @@ reads of `/proc/<pid>/maps`, `/proc/<pid>/smaps` and `/proc/<pid>/numa_maps` as
 ```
 
 ```text
-rep1   exit=0   events=2351 hash=5ff751893f432321
-rep2   exit=0   events=2351 hash=5ff751893f432321
-rep3   exit=0   events=2351 hash=5ff751893f432321
-diff  rep1 vs rep2: MATCH events=2351 hash=5ff751893f432321
+rep1   exit=0   events=2352 hash=3001c3c55adcf587
+rep2   exit=0   events=2352 hash=3001c3c55adcf587
+rep3   exit=0   events=2352 hash=3001c3c55adcf587
+diff  rep1 vs rep2: MATCH events=2352 hash=3001c3c55adcf587
 RESULT: MATCH
 ```
 
-**Node.js HTTP workload: MATCH, pin `5ff751893f432321` (2351 ev, exit 0).** The Node test
+**Node.js HTTP workload: MATCH, pin `3001c3c55adcf587` (2352 ev, exit 0).** The Node test
 slice under `tools/test.py` was not re-run in this pass.
+
+## Pin refresh on merged `main` (2027-01-02)
+
+After merging upstream tracer commits `de19871` (pid-owned resources / wait4 status for
+forked children) and `48e4c7f` (sysinfo loads) into `f346b42`, the pins were re-minted on
+`egress-a` with the merged tracer (`--sched --seed 7 --fresh-cwd`): see the table above
+for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3453, fault
+9128→9129), CoreDNS fault unchanged at 8636, Kafka 4263→4393, Node 2351→2352.

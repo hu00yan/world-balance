@@ -217,10 +217,18 @@ with `--repeat 2`):
 
 | run | result | hash |
 |---|---|---|
-| normal put/get/watch (all ops ok, exit 0) | **MATCH** across 3 reps and across a second invocation: events=3408 | `f4f72f160d72ea7d` |
-| seed 8 normal | **MATCH**, events=3441 | `41f1b2d2ffe298dc` |
-| WAL EIO fault (`disk.errno at=1104 count=1 errno=5 ops=3`) | **MATCH**, exit 3 (`READY status=-1`, fatal `file sync error` log) | `cc95ed81f9c83e51` (events=9128) |
+| normal put/get/watch (all ops ok, exit 0) | **MATCH** across 3 reps: events=3386 | `76d130200d757fc6` |
+| seed 8 normal | **MATCH**, events=3453 | `bceb7dfbef2f7796` |
+| WAL EIO fault (`disk.errno at=1104 count=1 errno=5 ops=3`) | **MATCH**, exit 3 (`READY status=-1`, fatal `file sync error` log) | `89bcc44fa8e8904f` (events=9129) |
 
 `harness/tests/sanity.sh`: 25 passed, 0 failed. Pins hold for a fixed commit + toolchain;
 a tracer change re-mints them (the 200 ms stalled-syscall fallback added for the RabbitMQ
 re-run moved the seed-7/8 and fault hashes, hence the values above).
+
+## Pin refresh on merged `main` (2027-01-02)
+
+After merging upstream tracer commits `de19871` (pid-owned resources / wait4 status for
+forked children) and `48e4c7f` (sysinfo loads) into `f346b42`, the pins were re-minted on
+`egress-a` with the merged tracer (`--sched --seed 7 --fresh-cwd`): see the table above
+for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3453, fault
+9128→9129), CoreDNS fault unchanged at 8636, Kafka 4263→4393, Node 2351→2352.

@@ -203,11 +203,19 @@ Re-run on main `049f7dc` + these fixes (`GOMAXPROCS=1 GOGC=off GODEBUG=asyncpree
 
 | run | result | hash |
 |---|---|---|
-| serving workload (6 queries, exit 0) | **MATCH** across 3 reps and across a second invocation: events=925 | `a1324a2d2d4bb373` |
-| seed 8 serving | **MATCH** 2/2, events=1004 | `ae024131422390ac` |
+| serving workload (6 queries, exit 0) | **MATCH** across 3 reps and across a second invocation: events=925 | `886620b562a7f30e` |
+| seed 8 serving | **MATCH** 2/2, events=1004 | `506c7766db0b7768` |
 | zone-read EIO fault (`disk.errno at=1 count=1 errno=5 ops=8 path=db.example.test`) | **MATCH** across 2 reps, exit 3 (`READY_FAIL` printed, server fatal log as expected) | `b8e874e217f279ca` (events=8636) |
 
 `harness/tests/sanity.sh`: 25 passed, 0 failed. Pins are stable across invocations on the
 same commit and toolchain; they are not portable across tracer changes (a fourth rule —
 service the next completed syscall when the oldest outstanding one has not completed for
 200 ms — was added for the RabbitMQ re-run and re-minted these pins).
+
+## Pin refresh on merged `main` (2027-01-02)
+
+After merging upstream tracer commits `de19871` (pid-owned resources / wait4 status for
+forked children) and `48e4c7f` (sysinfo loads) into `f346b42`, the pins were re-minted on
+`egress-a` with the merged tracer (`--sched --seed 7 --fresh-cwd`): see the table above
+for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3453, fault
+9128→9129), CoreDNS fault unchanged at 8636, Kafka 4263→4393, Node 2351→2352.

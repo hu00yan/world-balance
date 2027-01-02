@@ -243,9 +243,9 @@ JVM smoke under the new tracer, `egress-a`, `--sched --seed 7 --fresh-cwd --repe
 ```
 
 ```text
-rep1   exit=0   events=4263 hash=194a02de099d548c
-rep2   exit=0   events=4263 hash=194a02de099d548c
-diff  rep1 vs rep2: MATCH events=4263 hash=194a02de099d548c
+rep1   exit=0   events=4393 hash=6bf5c1327e3ff5ed
+rep2   exit=0   events=4393 hash=6bf5c1327e3ff5ed
+diff  rep1 vs rep2: MATCH events=4393 hash=6bf5c1327e3ff5ed
 RESULT: MATCH
 ```
 
@@ -253,4 +253,12 @@ The round-2 divergence (`DIVERGED at event 262: clock_getres a0=fff4113e vs a0=f
 is gone — the JVM `-version` smoke is now deterministic same-seed-twice. Not re-run: the
 KRaft broker + producer/consumer flow and `kafka-storage.sh` (each needs a full broker
 start under the serial lane, tens of minutes); they still carry the gaps below. So the
-honest status is: **JVM smoke MATCH (`194a02de099d548c`), broker flow not re-measured.**
+honest status is: **JVM smoke MATCH (`6bf5c1327e3ff5ed`), broker flow not re-measured.**
+
+## Pin refresh on merged `main` (2027-01-02)
+
+After merging upstream tracer commits `de19871` (pid-owned resources / wait4 status for
+forked children) and `48e4c7f` (sysinfo loads) into `f346b42`, the pins were re-minted on
+`egress-a` with the merged tracer (`--sched --seed 7 --fresh-cwd`): see the table above
+for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3453, fault
+9128→9129), CoreDNS fault unchanged at 8636, Kafka 4263→4393, Node 2351→2352.
