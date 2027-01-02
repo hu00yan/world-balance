@@ -228,3 +228,41 @@ cd ~/wb-wbapps
 python3 -m test test_json test_hashlib test_threading                      # native: 3/3 OK
 ./wb run --seed 7 --cwd /tmp --trace-dir ~/runs/v2-pyc-3 -- python3 -m test test_json test_hashlib test_threading
 ```
+
+
+## Upstream suite under the simulator — 2027-01-02 (egress-a, FTLC 0.4.22, main `48e4c7f`)
+
+Debian/Ubuntu python3.12 with `libpython3.12-testsuite`. Native:
+
+```sh
+python3 -m test test_json
+# 1 test OK.  Total duration: 20.4 sec  Total tests: run=170 skipped=1  Result: SUCCESS
+```
+
+Under wb with a fresh cwd per repetition (`wb run` default per-rep cwd, no `--cwd`):
+
+```sh
+./wb run --seed 7 --repeat 2 --sched -- python3 -m test test_json
+# rep1   exit=0   events=40627 hash=2a4c4f2c4dbef414
+# rep2   exit=0   events=40627 hash=2a4c4f2c4dbef414
+# diff  rep1 vs rep2: MATCH events=40627 hash=2a4c4f2c4dbef414 exit_A=0 exit_B=0
+# RESULT: MATCH
+# rep1.out: Total tests: run=170 skipped=1 / Result: SUCCESS
+```
+
+Wall time: about 2 min 20 s for both reps (40,627 traced events). This supersedes the
+earlier DIVERGED result in "Run 4": the remaining divergence was the 77-byte regrtest
+progress write (`0:00:00 load avg: ...`) at event 3452.
+
+Tracer gaps fixed while bringing the suite in:
+
+1. `os.getloadavg()` on Linux uses `sysinfo(2)`, not `/proc/loadavg`; the struct now gets
+   fixed loads/memory on sysinfo exit (commit `48e4c7f`). `/proc/loadavg` reads are also
+   rewritten with a fixed value.
+2. Children the tracer reaped before the parent's `wait4` now get a synthesized wait status
+   instead of ECHILD (commit `de19871`), which is what the regrtest worker / Tcl exec model
+   needs. Fork/clone returns missing from the proc table are registered on the fly so later
+   `kill`/`wait4` arguments translate.
+3. Using the default per-rep cwd (not `--cwd /tmp`) gives clean rep directories; a shared
+   `--cwd /tmp` leaves `__pycache__`/`test_python_*` state that makes the first divergence
+   a directory listing (getdents64) instead of a test result.

@@ -1,11 +1,12 @@
 # Kernel upgrade 6.12.99 → 6.18.71 (LTS) — measurement record 2027-01-01
 
-Status: **partially ported, parked at the sched_ext MT gate.** The 6.18.71 tree builds,
-the patch set forward-ports, and every single-thread kernel-lane gate reproduces the
-6.12.99 pins (A4 / seed 2 / TTL / ablations / formal). The SMP seeded-sched_ext workload
-(`workload_mt` + `detsched2`, `-smp 4`) is **nondeterministic** on 6.18 — see §5.
-`docs/dependencies.md` §2.2 keeps **6.12.99** as the active pin; 6.18.71 is recorded as
-the candidate with its sha256.
+Status: **ported and measured green.** The 6.18.71 tree builds, the patch set
+forward-ports, and every single-thread kernel-lane gate reproduces the 6.12.99 pins
+(A4 / seed 2 / TTL / ablations / formal). The SMP seeded-sched_ext workload
+(`workload_mt` + `detsched2`, `-smp 4`) now matches the 6.12 pins on both x86 and
+arm64 too — the earlier "nondeterminism" was a BPF DSQ-ID build bug, see §5.
+`docs/dependencies.md` §2.2 keeps **6.12.99** as the active pin pending the crew
+switch decision; 6.18.71 is recorded as the candidate with its sha256.
 
 ## 1. Tarball and pin
 
@@ -59,7 +60,7 @@ detsim_rng.seed=1`, `workload` / `workload_ttl`, kernel `bzImage.618`.
 | `make formal` (`WB_REQUIRE_CBMC=1`, FTLC 0.6.1) | — | `verify: ALL OK`; lake build OK, zero `sorry`; CBMC 10/10 harnesses proved (238 assertions) |
 | `harness/tests/sanity.sh` | — | **25 passed, 0 failed** |
 | `./demo.sh` | — | `demo: OK in 1s` |
-| **MT `workload_mt` + `detsched2` `-smp 4`** | mode 0 / mode 2 | **FAIL — nondeterministic (§5)** |
+| **MT `workload_mt` + `detsched2` `-smp 4`** | mode 0 / mode 2 | **PASS — 10/10 each, matches pins (§5)** |
 
 The A4/seed2/TTL/ablation runs used FTLC 0.6.1-built `detsim_eff`/`workload*` on the
 6.18.71 build; the hashes are from this build, not carried over.
@@ -120,43 +121,83 @@ clang-18 -O2 -g -target bpf -D__TARGET_ARCH_x86 -DDETSIM_SCX_618 -I bpf \
 # same for detsched2.bpf.c; initrd = kernel/a4/src/build.sh with the 6.18 bzImage
 ```
 
-## 5. Blocker: sched_ext SMP seeded workload on 6.18
+## 5. Earlier "MT blocker" was a 6.18 BPF DSQ-ID build bug, not sched_ext core
 
-What fails: `workload_mt` + `detsched2` on `-smp 4` (mode 2 and mode 0), e.g.
+### Symptom
+
+`workload_mt` + `detsched2` on `-smp 4` looked nondeterministic on 6.18: two
+identical invocations gave different `hash`/`oh`/`ord`, and a minimal 2-thread
+racy+yield reproducer differed in ~1/8 runs. The first ~105 logged events matched
+and then the order diverged; per-event values stayed identical. The 6.12 build was
+deterministic.
+
+### Root cause found with scheduler tracing
+
+The 6.18 BPF build uses `linux-6.18.71/tools/sched_ext/include/scx/...`
+(`scx/common.bpf.h`), where DSQ constants are **weak zero-initialised BPF
+variables**:
 
 ```
-runmt.sh 1 13 1 0 1 4   two identical invocations:
-  TRACE hash=c5f30a14117494cf oh=a5cdbd8053f98339 ... ord=ADAAAADBBAAC...
-  TRACE hash=69a1d3e67f0b4f17 oh=530fca1eec0c3ec3 ... ord=ADAAAACBBAAD...
+const volatile u64 __SCX_DSQ_LOCAL __weak;   /* value filled in by the loader */
+#define SCX_DSQ_LOCAL __SCX_DSQ_LOCAL
 ```
 
-The first ~105 logged events match, then the event order diverges between runs
-(`ord`/`oh`/hash); per-event clock/RNG values are stable (diffing the 168 record
-values gives an identical multiset in a different order). This happens with:
+Our minimal loaders (`kernel/a2/src/scxrun.py` on x86, `kernel/arm64/src/scxrun.c`)
+do not initialise those variables, so `SCX_DSQ_LOCAL` was **0** in the loaded BPF
+program. `detsched2`'s non-target path called
+`scx_bpf_dsq_insert(p, SCX_DSQ_LOCAL, ...)`, which became DSQ ID `0`, and the kernel
+rejected it immediately with:
 
-- the unmodified ported `detsched2` (new kfunc names, no kick),
-- the A4 FIFO scheduler `detsched` with the same port (so it is the core, not the
-  bucket logic),
-- yield-slice zeroing, removing `scx_bpf_kick_cpu`, routing non-target tasks away from
-  `SCX_DSQ_LOCAL` into a private DSQ, forcing `select_cpu`→0 for all tasks, restoring
-  `SCX_SLICE_INF` on pick (the `apply_scx_618_patch.cpp` hunk), and a finite 1 s slice.
+```
+sched_ext: detschedmt: non-existent DSQ 0x0 for python3[89]
+sched_ext: BPF scheduler "detschedmt" disabled (runtime error)
+```
 
-Root cause: the 6.18 sched_ext core model changed how a running task is represented
-(always `SCX_TASK_QUEUED` while running; `put_prev_task_scx()` re-enqueues it and
-`balance_one()`'s `prev_on_rq && prev->scx.slice` keep-prev rule interacts with
-`ops.enqueue`), which makes the blocking/wakeup-heavy `workload_mt` (mutex / futex
-workers) see timing-dependent re-enqueue/wake order. The non-blocking A4 workload
-still matches the 6.12.99 pins exactly, which is why only the MT gate fails.
+The very first non-target task (`python3` / `rcu_preempt`) killed the BPF scheduler,
+so `workload_mt` actually ran under ordinary Linux CFS on 4 vCPUs — consequently
+timing-dependent and nondeterministic. `detsched2` on 6.12 used the compile-time
+`SCX_DSQ_LOCAL` enum from `vmlinux.h`, so it worked there; the "core sched_ext
+running-task semantics" theory from the earlier investigation was wrong.
 
-Minimal options (not done here):
-1. Rewrite `detsched2` against 6.18's runnable/donor sched_ext model (implement
-   `.yield`, track a per-task yielded flag so balance switches without leaking a
-   zero slice, and order wakeups explicitly). Estimated 1–3 days plus re-measure.
-2. Keep 6.12.99 for the SMP/MT lane and use 6.18.71 for single-thread lanes behind a
-   version switch until option 1 lands.
-3. Check whether upstream 6.18 sched_ext expects `SCX_OPS_ENQ_LAST` + `.yield` for
-   FIFO schedulers (e.g. current scx reference `simple` scheduler) and port that
-   pattern instead of the 6.12-era one.
+Debug trace evidence (printk at `KERN_EMERG` in `kernel/sched/ext.c` on 6.18.71):
+every run showed the `non-existent DSQ 0x0` line, and no `balance_one`/`pick_task_scx`
+callbacks ran for the workload threads. The earlier rtest runs had been measuring CFS,
+not detsched2.
+
+### Fix
+
+Define the builtin local DSQ ID directly instead of relying on the weak enum
+(`SCX_DSQ_FLAG_BUILTIN (1ULL << 63) | SCX_DSQ_LOCAL_ID (2)`,
+`9223372036854775810ULL`) for 6.18 builds:
+
+```c
+#ifdef DETSIM_SCX_618
+#define DETSIM_DSQ_LOCAL 9223372036854775810ULL
+#else
+#define DETSIM_DSQ_LOCAL SCX_DSQ_LOCAL
+#endif
+```
+
+Applied to `kernel/a4/src/detsched2.bpf.c` and `kernel/arm64/src/detsched2.bpf.c`
+(the arm64 source previously had only the 6.12 kfunc names; it now also takes
+`-DDETSIM_SCX_618` with the `scx_bpf_dsq_insert` / `scx_bpf_dsq_move_to_local`
+switches and the yield slice-zeroing rule).
+
+### Verification after the fix
+
+| Gate | Result |
+|---|---|
+| x86 mode 0 (`-smp 4`, seed 1, 168 events) | **10/10** `hash=76181e91e6e627c4 oh=40e34880c88e90a3 ord=ADAAAADAADBBAADAADAAAADAADBBAADA rh=161721410fa57501` |
+| x86 mode 2 (`-smp 4`, seed 1, 168 events) | **10/10** `hash=e26f6da95af64123 oh=37788dc3beda20f5 ord=ADAAAAAACAADBBABAAAADAAAABACADBA rh=804094be386dd218` (matches the 6.12/arm64 pin) |
+| arm64 HVF mode 0 (`-smp 4`, seed 1) | **3/3** `76181e91e6e627c4 / 40e34880c88e90a3 / ADAAAADAADBBAADAADAAAADAADBBAADA` |
+| arm64 HVF mode 2 (`-smp 4`, seed 1) | **3/3** `e26f6da95af64123 / 37788dc3beda20f5 / ADAAAAAACAADBBABAAAADAAAABACADBA` |
+| Minimal 2-thread racy+yield reproducer | **10/10 strict alternation** once the scheduler stayed enabled |
+
+The earlier option-1 experiments (`.yield`/`.tick` callbacks, `SCX_SLICE_INF` restore,
+non-target DSQ routing, `select_cpu`→0) were re-tested in this light; the yield
+slice-zeroing and `SCX_SLICE_INF` pick restore are still kept in `apply_scx_618_patch.cpp`
+for the 6.18 scheduler normal path, and the working `detsched2` now runs with the
+DSQ-ID fix. No kernel-core workaround is needed for the MT lane.
 
 ## 6. Version switch
 
