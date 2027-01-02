@@ -291,3 +291,76 @@ guest. A 2-node CH pair would replace those pieces like this:
 - **What is missing vs QEMU:** no record/replay, no icount virtual-time CPU, no QMP,
   and no built-in second serial chardev. Boot is ~0.5 s per guest (vs ~4 s QEMU TCG),
   so an N-node pair builds its cluster much faster and snapshots/restores ~10× faster.
+
+## 11. Two-node (and 8-node) Cloud Hypervisor lockstep — the QEMU cluster work on the microVM route
+
+`cluster/src/coord_ch.cpp` + `cluster/src/guestd_ch.cpp` implement the lockstep
+coordinator on Cloud Hypervisor: each node is a CH guest running `guestd_ch` under
+`detsim_eff` (mask 1, virtual clock — no icount), the guest↔coordinator channel is the
+virtio console (`--console socket=<path>`, `/dev/hvc0` in the guest), and stepping uses
+`PUT /api/v1/vm.pause` / `PUT /api/v1/vm.resume`. Network stays coordinator-modelled.
+Kernel: `~/mv/bzImage.612.x2apic`; initrd `/home/boxd/mv/initrd_ch.cpio.gz` (busybox +
+`detsim_eff` + `guestd_ch`).
+
+Command (built with FTLC on egress-a):
+
+    ./coord_ch --nodes 2 --seed 7 --end-ms 100 \
+      --kernel /home/boxd/mv/bzImage.612.x2apic \
+      --initrd /home/boxd/mv/initrd_ch.cpio.gz --out out3
+
+**Every CH arm reproduces the in-process simulator and the QEMU TCG pins bit-for-bit:**
+
+| arm | steps | CH hashes | equals | CH wall |
+|---|---:|---|---|---:|
+| N=1, 10 ms | 23 | `241941290b249199` | sim | 1.2 s |
+| N=2, 10 ms (×2 runs) | 44 | `06fcc701db402c77` / `536227fbce5f38e5` | sim + QEMU pin | 1.2–1.3 s |
+| N=2, 100 ms | 449 | `b2b18f948506aecf` / `c8bfd227930b75cd` | sim + QEMU pin | 3.78 s (boot 1.01 s) |
+| N=2, 100 ms, fault node 1 100 % 20–40 ms | 414 | `57fa697f43296147` / `f0d8b8ad6cee1c3c` | sim + QEMU pin | 3.52 s |
+| N=8, 100 ms (1793 steps, 1307 sent / 1063 delivered / 239 dropped) | 1793 | all 8 equal sim (`85623f65…` … `8e979ccd…`) | sim + QEMU | 13.32 s (boot 1.41 s) |
+| N=2, 100 ms time travel (snapshot at step 100, CH snapshot + restore) | 449 | branchA = branchB = `b2b18f948506aecf` / `c8bfd227930b75cd` | straight run | 7.05 s; **`TIME_TRAVEL_RESULT PASS`** |
+
+The time-travel arm calls `PUT /api/v1/vm.snapshot` at step 100, runs branch A to the end,
+then respawns both VMs from the snapshot (`cloud-hypervisor --restore
+source_url=file://…,serial_file=…,console_socket=…,resume=false`), reconnects the virtio
+console and replays branch B; both branches equal the straight run. QEMU's equivalent
+(`make cluster-time-travel`, QMP savevm/loadvm) takes 26.8 s and boots 2 guests in ~8 s;
+the CH pair boots in ~1 s and the whole time-travel run is 7 s.
+
+## 12. `/proc/uptime` and rdtsc after restore — the kernel-side virtual uptime
+
+The host TSC still jumps after restore (§9); the deterministic clock layer only covers
+syscall time. `kernel/a4/src/apply_vclk_patch.cpp` adds a small kernel-side virtual
+uptime behind a new config option `CONFIG_DETSIM_VCLK` (default off) and boot arg
+`detsim_vclk`: a counter advanced once per `clock_gettime`/`gettimeofday` syscall
+(1 tick = 10 ms), and `fs/proc/uptime.c` reports that counter instead of host boottime.
+Because the counter lives in guest memory, CH snapshots freeze it with the VM.
+
+Kernel `~/mv/bzImage.612.vclk` (same 6.12.99 tree + `CONFIG_X86_X2APIC=y` +
+`CONFIG_DETSIM_VCLK=y`), probe initrd printing `/proc/uptime` before/after a 100 000-call
+`clock_gettime` loop, snapshot at `=== ready ===`, two restores:
+
+| run | PROBE_1 | PROBE_2 |
+|---|---|---|
+| straight, `detsim_vclk` | `0.18` | `1000.20` |
+| straight, no `detsim_vclk` | `0.57` | `0.59` (host clock) |
+| restore branch A, `detsim_vclk` | — | **`1000.20`** |
+| restore branch B, `detsim_vclk` | — | **`1000.20`** |
+| restore branch A, without `detsim_vclk` | — | `0.98` |
+| restore branch B, without `detsim_vclk` | — | `1.40` |
+
+With the patch `/proc/uptime` is identical across both restored branches and equal to the
+straight run; without it the two branches see host elapsed time. Direct `rdtsc` is still
+a host register (cannot be virtualised in the guest; needs a VMM TSC offset). The effect
+layer's own clock map and this kernel counter are independent: `/proc/uptime` is now
+deterministic and snapshot-safe, but its value differs from the `clock_gettime` epoch
+unless both are seeded identically.
+
+## 13. Devices beyond virtio (smartNIC, RDMA, GPU)
+
+See `docs/microvm-devices.md`: what Cloud Hypervisor / Firecracker expose today (VFIO
+passthrough, SR-IOV VF, vDPA/vhost-user, no upstream virtio-rdma), what each breaks, the
+effect-layer answer (device-boundary record/replay, deterministic emulated net/RDMA with
+injected latency, device-state snapshots), and the GPU plan (vfio vs vGPU/MIG; replaying
+a recorded GPU run on CPU as a device model inside the deterministic guest). What is
+testable on egress-a today (vhost-net/TAP, vhost-user, software device models) vs what
+needs hardware is listed there too.

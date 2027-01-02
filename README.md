@@ -14,7 +14,7 @@ and the command that reproduces it.
 
 | route | what runs the guest | 500k bench vs native | status |
 |---|---|---:|---|
-| **microVM — Cloud Hypervisor (primary)** | Cloud Hypervisor v55.0 on KVM + patched 6.12.99 kernel (`docs/microvm-route.md`) | **0.40×** | A4 100/100, seed2 50/50, TTL 50/50, MT 4-vCPU 30/30, virtio-blk/net pins, snapshot/restore/fork == straight run; boot 0.53 s, snapshot 0.1 s |
+| **microVM — Cloud Hypervisor (primary)** | Cloud Hypervisor v55.0 on KVM + patched 6.12.99 kernel (`docs/microvm-route.md`) | **0.40×** | A4 100/100, seed2 50/50, TTL 50/50, MT 4-vCPU 30/30, virtio-blk/net pins, snapshot/restore/fork == straight run; **2/8-node CH lockstep == sim/QEMU pins** + time travel PASS; virtual `/proc/uptime` behind `CONFIG_DETSIM_VCLK`; boot 0.53 s, snapshot 0.1 s |
 | QEMU + KVM | QEMU on KVM + same kernel | 0.41× | same A4/TTL pins; QEMU savevm/record-replay available |
 | QEMU TCG (± icount) | QEMU TCG (no KVM) | 7.8× (13.4 s) | **fallback only on hosts without KVM**; icount pins verified |
 | arm64 HVF (Apple Silicon) | QEMU `-M virt -accel hvf` + arm64 6.12.99 | 0.61× | A4/TTL/MT pins equal to x86 (`kernel/arm64/`) |
