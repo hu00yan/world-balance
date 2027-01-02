@@ -230,3 +230,88 @@ hunk), mask 13 + scx + RNG:
 
 and the mask-45 (bit 32) spot checks give the same digests: A4 `ccaf76fe843c8580`,
 full-stack bench checksum `3d2bd145c21fde29`, clock-only checksum `d17060ad8c99870e`.
+
+## 7. The TCG lane: what it costs against KVM and native (2027-01-02, egress-a)
+
+Same FTLC `target bench` workload (`speed/micro.c`-free: the 6-syscall-per-op bench),
+500k ops. Guest: `bzImage.612.crng` + `initrd612` full stack (mask 45 + sched_ext + kernel
+RNG). TCG runs use `-accel tcg,thread=single -cpu max,-rdrand,-rdseed -rtc base=2000-01-01`,
+`-icount shift=0,sleep=off,align=off`.
+
+| lane | bench phase (500k ops) | whole run (boot + bench) | vs host native (bench) | vs KVM guest (bench) |
+|---|---:|---:|---:|---:|
+| host native (`/dev/shm`) | **1.72 s** | — | 1.00× | — |
+| QEMU + KVM, patched 6.12.99 | **0.69–0.72 s** | ≈ 1.9 s | 0.41× | 1.00× |
+| QEMU TCG + `-icount shift=0` | **13.4 s** | 29.8 s (boot 16.1 + bench 13.4) | **7.8×** | **19.1×** |
+| QEMU TCG, no icount | **12.3 s** | 17.5 s (boot 5.25 + bench 12.3) | **7.2×** | **17.6×** |
+
+How the TCG numbers were got (all on egress-a, `/usr/bin/time` and `/proc/uptime`):
+11-rep boot (`initrd_reps`) wall difference gives the warm per-run cost: icount
+(31.16 − 17.76)/10 = **1.34 s per 50k ops**, no-icount (19.04 − 6.74)/10 = **1.23 s**,
+so 10× that for 500k. Boot (reps=0): icount **16.12 s**, no-icount **5.25 s**.
+
+### TCG breakdown (per 500k bench)
+
+| component | wall | share of TCG bench |
+|---|---:|---:|
+| translated-code execution (single TCG vCPU thread, user time ≈ wall) | 12.3 s | 92 % |
+| icount bookkeeping (+ its per-TB prologue / deferral) | +1.1 s | +8 % |
+| first-run translation (cold TB cache; warm re-run = execution) | +0.3 s once | 2 % |
+| **total TCG + icount bench** | **13.4 s** | |
+
+On **boot** icount is expensive: 16.1 s vs 5.25 s = **3.07×** (short TBs, timers, device
+IO). icount `shift=0` = 1 ns per guest instruction: the 50k-op bench executes 0.57 G
+guest instructions (0.57 s of virtual time), i.e. ~11.4k guest instructions per op; host
+cost ≈ 0.84 ns/guest instruction for the bench, ≈ 1.5 ns for boot.
+
+### Record/replay and snapshots
+
+Record (`rr=record`) with `-icount shift=0,sleep=off` **hung on this guest** (no output
+past SeaBIOS); with `sleep=on` it works (the `qemu/b3` note). Numbers, egress-a stock
+qemu (record/replay) and egress-b patched qemu (everything incl. savevm/loadvm), same
+guest, 50k ops:
+
+| arm | wall | note |
+|---|---:|---|
+| plain TCG+icount, egress-a | 16.75 s | |
+| record, egress-a | 19.35 s | **+15.5 %** over plain |
+| plain TCG+icount, egress-b | 37.5 s | egress-b is slower |
+| record, egress-b | 48.3 s | **+28.9 %** |
+| replay (-> `=== boot ok` marker) | 24.3 s | ~ same as plain boot |
+| **savevm** (HMP, mid-run, 1 GiB guest) | **0.167 s** | |
+| **loadvm** (HMP, after QMP stop) | **0.070 s** | 70 ms wall |
+| replay total to second `GUEST_T0` | ≈ 48.7 s | ≈ 1.30× plain |
+
+So replay pays about the same as record (record writes the 144 MB `.rr` log, replay
+reads it), savevm is 0.17 s and **loadvm is 70 ms** — the snapshot path is negligible
+next to a deterministic run; the TCG multiplier (19× KVM, 7.8× native) is the real cost.
+
+### TCG code generation — what the generated host code looks like
+
+`-d out_asm` on the 5-op guest: **157,656 TBs**, 51 MB of host code, mean 323 bytes/TB.
+What the dump shows, per TB, on top of the guest work:
+
+1. **icount prologue per TB**: `mov 0x..(%rbp),%ebx; sub $n,%ebx; js <slow>; mov %bx,..;
+   movb $0,..` (load icount_decr, subtract tb->icount, branch, store back, clear
+   can_do_io) — 5–6 host instructions on every TB, and a branch. This is the measured
+   +8 % icount cost on the bench (and 3.07× on boot where TBs are tiny).
+2. **SoftMMU TLB fast-path repeated per guest load/store**: each guest memory access is
+   `mov %r?,%r; shr $7; and %r?; add ..; and $0xf0,%r; cmp (%rdi,%r)` (TLB index, tag
+   compare, jump to slow path) — visible 3–5 times inside single TBs (e.g. the 288-byte
+   TB at guest `0x5a7` repeats the same 20-byte sequence for every load). A modern
+   optimiser would hoist the TLB base/addend and CSE the tag checks.
+3. **Redundant flag/cc and zero-extend sequences** around 32-bit moves (`mov %eax,%eax`,
+   `test`, then a conditional), plus `mov $imm → %ebp` temp reloads between guest
+   instructions.
+
+Candidates ranked by instruction count (not prototyped here — a QEMU rebuild is needed):
+(a) compress/defer the icount prologue (e.g. decrement once per chain rather than per TB)
+— bounded by the measured 8 % bench / 3× boot icount share; (b) CSE/hoist the softmmu TLB
+address computation within a TB; (c) flag-liveness elimination. FTLC as a TCG code
+generator is a longer shot: TCG's IR (`TCGOp` list → `tcg_out_*`) already targets a
+register machine, so FTLC would have to be retargeted as a *backend compiler* (its
+memory-safety model is per-object and TCG's generated code is unchecked raw memory
+access) — an estimate of 6–12 person-months, not a near-term option.
+
+The hash pins are unaffected by any of this (only the host code changes; none of these
+were enabled).
