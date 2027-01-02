@@ -18,9 +18,15 @@
 #ifdef DETSIM_SCX_618
 #define DETSIM_INSERT(p, dsq, slice, ef) scx_bpf_dsq_insert((p), (dsq), (slice), (ef))
 #define DETSIM_CONSUME(dsq) scx_bpf_dsq_move_to_local(dsq)
+/* In 6.18's scx/common.bpf.h SCX_DSQ_LOCAL is a weak zero-initialised
+ * variable that the loader is expected to fill in; scxrun.py does not, so
+ * passing it sent dsq_id 0 and made sched_ext fail with "non-existent DSQ
+ * 0x0". Use the builtin local DSQ id directly. */
+#define DETSIM_DSQ_LOCAL 9223372036854775810ULL
 #else
 #define DETSIM_INSERT(p, dsq, slice, ef) scx_bpf_dispatch((p), (dsq), (slice), (ef))
 #define DETSIM_CONSUME(dsq) scx_bpf_consume(dsq)
+#define DETSIM_DSQ_LOCAL SCX_DSQ_LOCAL
 #endif
 
 char _license[] SEC("license") = "GPL";
@@ -92,7 +98,7 @@ void BPF_STRUCT_OPS(ds_enqueue, struct task_struct *p, u64 enq_flags)
 	u64 *seed = bpf_map_lookup_elem(&cfg, &s);
 
 	if (!is_target(p)) {
-		DETSIM_INSERT(p, SCX_DSQ_LOCAL, SCX_SLICE_DFL, enq_flags);
+		DETSIM_INSERT(p, DETSIM_DSQ_LOCAL, SCX_SLICE_DFL, enq_flags);
 		return;
 	}
 	if (mode && *mode == 2 && seed) {
