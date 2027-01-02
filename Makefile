@@ -59,13 +59,14 @@ seed/bin/seed_twin: seed/seed_twin.cpp tools/wb_util.hpp
 WB_KERNEL ?= $(CURDIR)/cluster/.cache/vmlinuz-virt
 CLUSTER_SRC := cluster/src
 CLUSTER_BINS := cluster/bin/multid cluster/bin/wallmulti cluster/bin/verify cluster/bin/scale \
-                cluster/bin/coord_qemu cluster/bin/lockstep_test
+                cluster/bin/coord_qemu cluster/bin/coord_ch cluster/bin/lockstep_test
 
 cluster-build: $(CLUSTER_BINS)
 	@mkdir -p cluster/out/qemu_initrd_dir
 ifeq ($(IS_LINUX),1)
 	$(FTLC) $(GUESTFLAGS) -o cluster/bin/guestd_linux $(CLUSTER_SRC)/guestd.cpp
 	cp cluster/bin/guestd_linux cluster/out/qemu_initrd_dir/init
+	$(FTLC) $(GUESTFLAGS) -o cluster/bin/guestd_ch_linux $(CLUSTER_SRC)/guestd_ch.cpp
 	cd cluster/out/qemu_initrd_dir && echo init | cpio -o -H newc 2>/dev/null | gzip -1 > ../qemu_initrd.cpio.gz
 else
 	@echo "note: guestd/raftkv are Linux guest binaries; run the QEMU targets on a Linux host"

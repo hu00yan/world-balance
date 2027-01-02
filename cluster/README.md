@@ -141,3 +141,28 @@ ubuntu-latest, QEMU + cpio installed).
 - `scripts/run_lockstep.sh`, `scripts/matrix.sh`, `scripts/run_wall.sh` — local helpers
 - `scripts/get_kernel.sh` — Alpine kernel fetcher
 - `.github/workflows/cluster.yml` — CI minimal scale (N=2, 10 ms)
+
+
+## Cloud Hypervisor arm (2027-01-02)
+
+`src/coord_ch.cpp` + `src/guestd_ch.cpp` run the same lockstep protocol on Cloud
+Hypervisor guests: guest↔coordinator over the virtio console (`--console socket=<path>`,
+`/dev/hvc0`), gating with `PUT /api/v1/vm.pause` / `vm.resume`, time travel with
+`PUT /api/v1/vm.snapshot` + `cloud-hypervisor --restore` (`serial_file`/`console_socket`),
+shared deadline from the `detsim_eff` virtual clock (mask 1) instead of QEMU icount.
+Kernel: patched 6.12.99 with `CONFIG_X86_X2APIC=y` (needed for multi-vCPU under CH);
+initrd: busybox + `detsim_eff` + `guestd_ch`.
+
+Measured on egress-a (seed 7), all equal to the in-process simulator and the QEMU pins:
+
+| arm | steps | hashes | CH wall |
+|---|---:|---|---:|
+| N=2, 10 ms | 44 | `06fcc701db402c77` / `536227fbce5f38e5` | 1.3 s |
+| N=2, 100 ms | 449 | `b2b18f948506aecf` / `c8bfd227930b75cd` | 3.78 s (boot 1.01 s) |
+| N=2, 100 ms, fault node 1 100 % 20–40 ms | 414 | `57fa697f43296147` / `f0d8b8ad6cee1c3c` | 3.52 s |
+| N=8, 100 ms | 1793 | all 8 equal sim (`85623f65…` … `8e979ccd…`) | 13.32 s (boot 1.41 s) |
+| N=2, 100 ms time travel (snapshot at step 100) | 449 | branchA = branchB = straight run, `TIME_TRAVEL_RESULT PASS` | 7.05 s |
+
+Compare QEMU TCG: 2 guests boot ~8 s, N=2 100 ms ~17–18 s, time travel 26.8 s; N=8 100 ms
+~38.7 s. Details and the `/proc/uptime` virtual-clock patch: `docs/microvm-route.md`
+§§11–12. Devices beyond virtio: `docs/microvm-devices.md`.
