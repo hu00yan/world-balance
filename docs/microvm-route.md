@@ -1,0 +1,182 @@
+# MicroVM route — Cloud Hypervisor (and Firecracker) with the patched deterministic kernel
+
+Measured 2027-01-02 on `egress-a` (8 vCPU AMD EPYC, KVM / AMD SVM, Ubuntu 24.04,
+host kernel 6.18.0-boxd7). Guest kernel: our patched Linux 6.12.99
+(`bzImage.612.crng`, sha256 `1c5637b76c230a95…53118e7b`: vDSO patch, kernel
+deterministic RNG, eBPF clock/effect layer, sched_ext FIFO); workload: the FTLC
+`target bench` 500k-op loop (6 syscalls/op = 3 M syscalls).
+
+**Verdict: Cloud Hypervisor on KVM is the new "full machine" route.** Same numbers as
+QEMU+KVM (slightly faster, 0.40× native), 2× faster boot than QEMU, a 190 MB sparse
+snapshot taken in ~0.1 s and restored in ~0.16 s, and fork-from-snapshot keeps the
+deterministic hash: both restored branches and the straight run give
+`RESULT checksum=3d2bd145c21fde29`. Deterministic pins A4 seed1 / seed2 / TTL match
+100/100, 50/50 and 50/50 inside the microVM. Firecracker v1.19.0 also boots the
+kernel and supports snapshot/restore with the same hash, but its boot was much slower
+here (guest uptime 1.68 s at workload start vs 0.55 s on CH) and its snapshot is a
+full 1 GiB mem file; Cloud Hypervisor is the pick. QEMU TCG stays the fallback for
+hosts without KVM.
+
+## 1. Setup
+
+- VMM binaries (single static files): Cloud Hypervisor **v55.0**
+  (`cloud-hypervisor-static`, 7.7 MB), Firecracker **v1.19.0** (release tarball).
+  Both on `egress-a` at `~/mv/bin/cloud-hypervisor` and
+  `~/mv/release-v1.19.0-x86_64/firecracker-v1.19.0-x86_64`.
+- Guest images (existing, unchanged): `~/wbspeed/bzImage.612.crng` (6.12.99),
+  `~/wbspeed/initrd612.cpio.gz` (bench lane, sha256 `f2ae4dbeecc6493d…ce36276c`),
+  `~/wbspeed/initrd_acc612.cpio.gz` (A4/TTL battery lane, sha256
+  `dcbf7d2e3a679af9…beddac7b`). No rootfs/disk: initramfs-only guest.
+- Kernel config has what both VMMs need: `CONFIG_ACPI=y CONFIG_PCI=y
+  CONFIG_VIRTIO_PCI=y CONFIG_VIRTIO_CONSOLE=y CONFIG_SERIAL_8250_CONSOLE=y
+  CONFIG_SCHED_CLASS_EXT=y CONFIG_BPF_KPROBE_OVERRIDE=y`.
+
+Cloud Hypervisor command (bench lane):
+
+    cloud-hypervisor --kernel bzImage.612.crng --initramfs initrd612.cpio.gz \
+      --cmdline "console=ttyS0 rdinit=/init panic=-1 quiet mitigations=off pti=off \
+        nokaslr random.trust_cpu=off clocksource=tsc nowatchdog ds.seed=1 \
+        ds.mask=45 ds.scx=1 ds.ops=500000 detsim_rng.seed=1" \
+      --cpus boot=1 --memory size=1024M --serial tty --console off
+
+Firecracker config JSON: same `boot_args`, `machine-config: {vcpu_count: 1,
+mem_size_mib: 1024}`, `drives: []`, serial to stdout, then
+`firecracker --config-file fc.json`.
+
+## 2. Speed: boot and the 500k-op bench
+
+Interleaved 4-rep session, same kernel/initrd, same box (host native = same FTLC
+binary on `/dev/shm`; its checksums vary run to run because it has real time and RNG):
+
+| arm | bench phase (500k ops) | whole run wall (boot+bench+exit) | guest uptime at bench start | vs native |
+|---|---:|---:|---:|---:|
+| host native (`/dev/shm`) | 1.695 s (1.67–1.72) | — | — | 1.00× |
+| QEMU + KVM | 0.6925 s (0.68–0.71) | 2.713 s | 1.12–1.13 s | 0.41× |
+| **Cloud Hypervisor v55.0** | **0.6775 s (0.67–0.69)** | **1.535 s** | **0.53–0.54 s** | **0.40×** |
+| Cloud Hypervisor, boot only (ops=0) | — | 0.95–1.08 s | 0.56–0.59 s | — |
+
+Time ratio `T_guest/T_native`, lower = better: **0.40× native, i.e. 2.50× faster than
+native**, 2 % faster than QEMU+KVM on the bench and 1.77× faster end-to-end (boot is
+~2× faster). The guest bench checksum is `3d2bd145c21fde29`, identical to the QEMU+KVM
+full-stack value, so speed was gained without changing the deterministic result.
+
+Firecracker v1.19.0 (same kernel/initrd): bench phase **0.71 s** (guest uptime 1.68 →
+2.39 s), checksum `3d2bd145c21fde29`, but whole-run wall **4.4–4.5 s** because its
+boot is slower here (guest uptime 1.68 s at workload start vs 0.55 s on CH). Correct
+result, not the speed pick.
+
+## 3. Determinism inside the microVM
+
+Battery on `bzImage.612.crng` + `initrd_acc612.cpio.gz`, mask 13 + sched_ext + kernel
+RNG (`ds.seed=S … detsim_rng.seed=S`), 4 guests in parallel, serial captured:
+
+| battery | runs | result |
+|---|---:|---|
+| A4 workload, seed 1 | 100 | **100/100** `TRACE n=96 hash=ccaf76fe843c8580 date=1700001000` |
+| A4 workload, seed 2 | 50 | **50/50** `TRACE n=96 hash=7324d7c671fed1c5 date=1700002000` |
+| TTL workload, seed 1 | 50 | **50/50** `TTL ok=1 loops=595 bad=0 ns_ok=1 abs_ok=1 hash=162380f3d28e8884` |
+| A4 seed 1, mask 45 (bit 32 clock fast path) | 20 | 20/20 `ccaf76fe843c8580` |
+
+These are the same pins the QEMU/KVM lane produces. Boot-to-boot memory map / ACPI
+differences from the VMM do not leak into the trace.
+
+### Where a VMM can break determinism (what we observed)
+
+- **RNG seeding: relies on our kernel patch.** With the clock/fmod effects on but
+  *without* `detsim_rng.seed` (no RNG patch active), two CH boots gave different
+  checksums (`38210fba939958cb`, `1cd9f2e926a73cd2`). CH attaches no virtio-rng by
+  default, so the guest CRNG is seeded from host timing/RDRAND. With the kernel RNG
+  seed everything is stable; no VMM-side entropy source is involved.
+- **TSC / wall time is not part of the snapshot.** After restoring a CH snapshot the
+  guest's `rdtsc`/`/proc/uptime` jump to the host's current time: two restores of the
+  same snapshot printed `GUEST_T0=2.08` and `GUEST_T0=3.55`. Anything that reads TSC
+  or `/proc/uptime` directly (or kernel timer code not covered by the effect layer)
+  is host-timed, before or after restore; the deterministic clock is the
+  syscall-boundary hook, which is why the workload hash is stable.
+- **Guest-side fork count leaks into the seeded RNG.** Our first fork test failed
+  (both branches gave different hashes) because the init's wait loop used
+  `$(cut -d. -f1 /proc/uptime)`, forking a subshell per iteration; the restored
+  branches exited their wait loops after different numbers of iterations and hence
+  forked different numbers of children before starting `target`. The per-task RNG key
+  derives from the parent's fork sequence (`detsim_rng_fork`), so the workload got
+  different streams. A fork-free `read t rest < /proc/uptime` loop fixed it and all
+  restores then matched the straight run. This is an init-script hazard, not a VMM
+  property, but it is exactly the kind of thing the microVM route must forbid in
+  guest inits.
+- **Virtio devices: none attached in this lane, untested.** Only the ISA 16550 serial
+  console is used (`--console off`, no virtio-blk/net/rng/fs). Device completion
+  timing and interrupt order would need verification before attaching any virtio
+  device to a deterministic guest; the single-vCPU + sched_ext FIFO setup serializes
+  user tasks, but device IRQs are still host-timed.
+- **Memory layout:** `nokaslr` is on the cmdline; CH's e820/ACPI layout is stable
+  across boots (100/50/50 identical hashes). The snapshot stores the 1 GiB guest RAM
+  plus a small `state.json` (30 KB) and `config.json`.
+
+## 4. Snapshot, restore, fork
+
+Cloud Hypervisor API (`--api-socket /tmp/ch.sock`, `PUT /api/v1/…`); pause 8–10 ms,
+snapshot 72–134 ms. Snapshot dir = 1 GiB sparse `memory-ranges` (189 MB on disk),
+30 KB `state.json`, 819 B `config.json`.
+
+Guest init for the fork experiment: after boot and mounting, prints `=== ready ===`,
+waits (fork-free, on `/proc/uptime >= ds.wait`) so the host can snapshot, prints
+`=== run ===`, then attaches the effect layer + sched_ext and runs
+`target bench <file> 500000`.
+
+    curl --unix-socket /tmp/ch.sock -X PUT http://localhost/api/v1/vm.pause
+    curl --unix-socket /tmp/ch.sock -X PUT http://localhost/api/v1/vm.snapshot \
+      -d '{"destination_url":"file:///home/boxd/mv/snap1"}'
+
+Restore as a new VM (`.serial_file` is required because the snapshotted VM had
+`--serial file=…`; changing serial mode fails validation):
+
+    cloud-hypervisor --api-socket /tmp/chA.sock \
+      --restore source_url=file:///home/boxd/mv/snap1,serial_file=/tmp/serA.log,resume=true
+
+Measured (2 snapshots × 2 restored branches):
+
+| step | wall |
+|---|---:|
+| pause (API) | 8–10 ms |
+| snapshot create (API, 1 GiB guest, sparse) | 72–134 ms |
+| restore → guest resumes (`=== run ===` seen on serial) | 155–177 ms |
+| restore → workload finished + VM exit (includes 0.68 s bench) | 1.36–1.44 s |
+| restore, `memory_restore_mode=copyonwrite` → guest resumes | 157–161 ms |
+| restore, `memory_restore_mode=ondemand` | **failed/hung** (no serial output, ~3.8 s then exit) |
+
+Every branch produced `RESULT checksum=3d2bd145c21fde29`; straight runs (no snapshot)
+produce the same. So fork-from-snapshot preserves the deterministic trace in CH.
+
+Firecracker, same experiment: pause 6 ms, `PUT /snapshot/create` 1173 ms (1 GiB
+non-sparse `mem` + 14 KB `state`), restore via `PUT /snapshot/load` → RESULT 1.45 s,
+both branches `3d2bd145c21fde29`, equal to its straight run.
+
+## 5. Honest gaps / what is not measured
+
+- Single vCPU only (`-smp 1` / `vcpu_count: 1`). Multi-vCPU determinism in a
+  microVM (sched_ext + SMP ordering) is untested; the ARM64/MT parity work is still
+  on QEMU HVF.
+- No virtio devices tested (no disk, network, virtio-rng, vsock, virtio-fs). The
+  guest is initramfs-only. Any real app image needs a disk or fs device and its
+  IRQ/completion behaviour has to be checked against the pins.
+- Restore-mode `ondemand` did not work for us; `copy` and `copyonwrite` do.
+- No CLI helper (`ch-remote`) is shipped with the static binary: the API is driven
+  with `curl --unix-socket` (the endpoint prefix is `/api/v1/…`; `/vm.pause` returns
+  404).
+- The TSC jump after restore means guest code that reads `/proc/uptime` or `rdtsc`
+  sees host time; the deterministic layer must cover every time source an app
+  consumes (as with QEMU). This is the main thing to keep testing when the guest
+  grows beyond our test inits.
+- Only 6.12.99 was tested here; the 6.18.71 candidate kernel is expected to behave
+  the same (same patch set) but was not booted in CH.
+- Firecracker works but is slower to boot on this kernel/host and snapshots a full
+  1 GiB memory file; not adopted.
+
+## 6. Reproduction
+
+- Scripts on `egress-a`: `~/mv/chrun.sh` (one bench run with wall/guest times),
+  `~/mv/chbat.sh` (N parallel battery runs), `~/mv/forktest2.sh` (straight + snapshot
+  + two restores with restore latency), `~/mv/ifork/init` (fork experiment init),
+  `~/mv/initrd_fork.cpio.gz` (repacked initrd), `~/mv/fc.json`, `~/mv/fcfork.json`.
+- Snapshot dirs and FC snapshot files were removed after the measurements (disk is
+  at 92 %); scripts and images remain.

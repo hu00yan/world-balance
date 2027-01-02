@@ -315,3 +315,11 @@ access) — an estimate of 6–12 person-months, not a near-term option.
 
 The hash pins are unaffected by any of this (only the host code changes; none of these
 were enabled).
+
+## 8. The microVM route (2027-01-02)
+
+Cloud Hypervisor on KVM boots the same patched 6.12.99 kernel and runs the 500k-op
+bench at **0.40× native** (2.50× faster than native; 2 % faster than QEMU+KVM, boot
+~2× faster), keeps the A4/TTL pins 100/50/50 and supports snapshot/restore/fork
+(190 MB sparse snapshot in ~0.1 s, restore ~0.16 s, both branches equal the straight
+run). Details, gaps and VMM determinism notes: `docs/microvm-route.md`.
