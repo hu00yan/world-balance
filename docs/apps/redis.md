@@ -152,3 +152,33 @@ Rebuilt `wb` on egress-b with FTLC 0.5.11 from `105f9bc`. Re-run:
 
 Driver output complete (9 replies, exit 0) and both reps match. Same gaps as §4
 (upstream Tcl suite not driven under wb).
+
+
+## Upstream `runtest` under the simulator (2027-01-02, egress-a, FTLC 0.4.22, main `48e4c7f`)
+
+Source: `redis/redis` tag 7.0.15 built natively (`make -j8`, gcc as the app under test's
+own build system). Native baseline:
+
+```sh
+cd /tmp/redis-src && ./runtest --single unit/type/string --clients 1
+# Execution time of different units: 7 seconds - unit/type/string
+# All tests passed without errors!
+```
+
+Under wb (before `de19871`): the Tcl client died immediately at the first `exec cat` with
+`waiting for process to exit: child process lost (is SIGCHLD ignored or trapped?)` —
+`wait4` returned ECHILD on a vforked child already reaped by the tracer (1,526 events,
+both reps MATCH `2a61a850cc83e1c6`, exit 1).
+
+After `de19871` (synthetic wait status): the suite gets past Tcl `exec` and starts the
+redis server and test client, but rep1 stalls after 8,576 events with the redis event loop
+spinning in `epoll_wait` (serial scheduler never wakes the blocked tracee); a 200 s timeout
+killed the run before rep1 finished. Command:
+
+```sh
+./wb run --seed 7 --repeat 2 --cwd /tmp/redis-src --sched -- ./runtest \
+  --single unit/type/string --clients 1
+```
+
+So the remaining blocker for redis's suite is the serial-scheduler/epoll-park gap
+(same class as memcached).

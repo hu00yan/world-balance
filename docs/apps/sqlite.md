@@ -182,3 +182,44 @@ failures:
 Not attempted: the full `make test` / `veryquick` run (tens of thousands of tests, hours
 under the 42 µs/syscall ptrace lane and it needs a writable tree plus a networked Tcl
 harness); the table above is the time-boxed sample.
+
+
+## Upstream Tcl suite under the simulator (2027-01-02, egress-a, FTLC 0.4.22, main `48e4c7f`)
+
+Built the upstream SQLite 3.45.1 Tcl test harness (`sqlite-src-3450100.zip`,
+`./configure && make testfixture`, tcl8.6-dev). Native:
+
+```sh
+cd /tmp/sqlite-src-3450100 && ./testfixture test/delete.test
+# 0 errors out of 68 tests on egress-a Linux 64-bit little-endian    (0.06 s)
+```
+
+Under wb (serial scheduler, both reps):
+
+```sh
+cd ~/wb-a
+./wb run --seed 7 --repeat 2 --cwd /tmp/sqlite-src-3450100 --sched -- \
+  ./testfixture test/delete.test
+# rep1   exit=0   events=8152 hash=1aaa1d2ca86ec5b9
+# rep2   exit=0   events=8152 hash=1aaa1d2ca86ec5b9
+# RESULT: MATCH
+```
+
+`rep1.out` starts `delete-1.1... Ok`, `delete-2.1... Ok`, ... and ends with
+`0 errors out of 68 tests`.
+
+Fault injection arm (`disk.errno` EIO at event 400, the first pwrite64 is refused):
+
+```sh
+./wb seed new --seed 7 --disk-errno EIO@400,count=1 --out /tmp/sq-fault.seed
+# hash=cf40b6267a719425
+./wb run --seedfile /tmp/sq-fault.seed --repeat 2 --cwd /tmp/sqlite-src-3450100 \
+  --sched -- ./testfixture test/delete.test
+# rep1   exit=1   events=8155 hash=19898772fb716c8d
+# rep2   exit=1   events=8155 hash=19898772fb716c8d
+# diff  rep1 vs rep2: MATCH events=8155 hash=19898772fb716c8d exit_A=1 exit_B=1
+```
+
+Witness `400|1|pwrite64|fd=5 cnt=4 data=4d25757f9dce1242 FAULT=disk_errno|-5`, and the
+rep1 output reads `Error: disk I/O error` / `5 errors out of 68 tests` — the fault arm is
+deterministic across reps and the suite reacts to it.
