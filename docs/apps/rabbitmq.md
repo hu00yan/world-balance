@@ -220,3 +220,12 @@ Same wall-time analysis as MinIO: the tracer is not the cost, the scheduler's 1 
 `usleep` poll loop is (~44 events/s here vs ~43 µs/event of tracer work). A blocking
 `waitpid` on the single candidate plus a bounded far-deadline gate is the fix to make
 these runs tractable.
+
+## Round 7 — blocking waits, RabbitMQ not re-runnable on egress-a (2027-01-02)
+
+The round-7 lane change (blocking `waitpid` + `SIGALRM` budget, see etcd.md) is in; the
+RabbitMQ pilot could not be re-run in this pass because `rabbitmq-server` was installed on
+`egress-b`, which was stopped for Tenghu's consolidation onto `egress-a`, and `egress-a`
+has no `rabbitmq-server` package. Next step for that pin: install it on `egress-a`
+(`sudo apt-get install -y rabbitmq-server`, plus `pika` for the driver) and run the same
+`--sched --seed 7 --fresh-cwd --repeat 2` command.

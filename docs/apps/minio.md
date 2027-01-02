@@ -227,3 +227,13 @@ poll deadline waits up to 5 s of wall time per stall. What would shorten it:
    ~20k ev/s the tracer itself is capable of.
 2. **Bounded, not flat, far-deadline patience** — the 5 s gate wait should shrink to the
    next scheduled wake instead of always 5 s.
+
+## Round 7 — blocking waits: ~11x faster lane (2027-01-02)
+
+See the etcd.md round-7 note for the change (`ds_wait_pid_ms`: blocking `waitpid` with a
+`SIGALRM` budget, 2 ms candidate steps, 1 ms fallback). MinIO's Go boot goes from ~37 ev/s
+(round 6) to ~420 ev/s: 37,735 events in 90 s, 99,576 in 25 min.
+
+Still not pinned in this pass: at ~420 ev/s the 440k events that round 6 needed are ~20 min,
+and the workload needs more than that to reach `/minio/health/live`; a 25-minute run is
+being measured, see the numbers at the top of this file's round-6/7 sections.

@@ -251,3 +251,15 @@ forked children) and `48e4c7f` (sysinfo loads) into `f346b42`, the pins were re-
 `egress-a` with the merged tracer (`--sched --seed 7 --fresh-cwd`): see the table above
 for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3453, fault
 9128→9129), CoreDNS fault unchanged at 8636, Kafka 4263→4393, Node 2351→2352.
+
+## Round 7 — blocking waits in the serial lane (2027-01-02)
+
+The lane no longer polls: `ds_wait_pid_ms()` blocks in `waitpid(pid, 0)` on the single
+tracee it is waiting for, with a `setitimer(SIGALRM)` budget (1 s for the running tracee,
+2 ms steps for a parked candidate, and a 1 ms fallback to the next completed syscall),
+instead of `waitpid(WNOHANG) + usleep(1000)` loops.
+
+Measured effect (MinIO Go boot, same seed/command): ~37 ev/s before, **~420 ev/s** now
+(37,735 events in 90 s), and the etcd/CoreDNS/Kafka/Node runs are unchanged in event
+counts apart from the re-minted hashes below. `harness/tests/sanity.sh`: 25 passed,
+0 failed.

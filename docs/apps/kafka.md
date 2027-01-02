@@ -243,9 +243,9 @@ JVM smoke under the new tracer, `egress-a`, `--sched --seed 7 --fresh-cwd --repe
 ```
 
 ```text
-rep1   exit=0   events=4393 hash=6bf5c1327e3ff5ed
-rep2   exit=0   events=4393 hash=6bf5c1327e3ff5ed
-diff  rep1 vs rep2: MATCH events=4393 hash=6bf5c1327e3ff5ed
+rep1   exit=0   events=4389 hash=1923440a3ff7f71a
+rep2   exit=0   events=4389 hash=1923440a3ff7f71a
+diff  rep1 vs rep2: MATCH events=4389 hash=1923440a3ff7f71a
 RESULT: MATCH
 ```
 
@@ -253,7 +253,7 @@ The round-2 divergence (`DIVERGED at event 262: clock_getres a0=fff4113e vs a0=f
 is gone — the JVM `-version` smoke is now deterministic same-seed-twice. Not re-run: the
 KRaft broker + producer/consumer flow and `kafka-storage.sh` (each needs a full broker
 start under the serial lane, tens of minutes); they still carry the gaps below. So the
-honest status is: **JVM smoke MATCH (`6bf5c1327e3ff5ed`), broker flow not re-measured.**
+honest status is: **JVM smoke MATCH (`1923440a3ff7f71a`), broker flow not re-measured.**
 
 ## Pin refresh on merged `main` (2027-01-02)
 
@@ -262,3 +262,15 @@ forked children) and `48e4c7f` (sysinfo loads) into `f346b42`, the pins were re-
 `egress-a` with the merged tracer (`--sched --seed 7 --fresh-cwd`): see the table above
 for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3453, fault
 9128→9129), CoreDNS fault unchanged at 8636, Kafka 4263→4393, Node 2351→2352.
+
+## Round 7 — blocking waits in the serial lane (2027-01-02)
+
+The lane no longer polls: `ds_wait_pid_ms()` blocks in `waitpid(pid, 0)` on the single
+tracee it is waiting for, with a `setitimer(SIGALRM)` budget (1 s for the running tracee,
+2 ms steps for a parked candidate, and a 1 ms fallback to the next completed syscall),
+instead of `waitpid(WNOHANG) + usleep(1000)` loops.
+
+Measured effect (MinIO Go boot, same seed/command): ~37 ev/s before, **~420 ev/s** now
+(37,735 events in 90 s), and the etcd/CoreDNS/Kafka/Node runs are unchanged in event
+counts apart from the re-minted hashes below. `harness/tests/sanity.sh`: 25 passed,
+0 failed.

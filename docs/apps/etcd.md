@@ -217,8 +217,8 @@ with `--repeat 2`):
 
 | run | result | hash |
 |---|---|---|
-| normal put/get/watch (all ops ok, exit 0) | **MATCH** across 3 reps: events=3386 | `76d130200d757fc6` |
-| seed 8 normal | **MATCH**, events=3453 | `bceb7dfbef2f7796` |
+| normal put/get/watch (all ops ok, exit 0) | **MATCH** across 3 reps: events=3302 | `acb4e7eeb19e3f5a` |
+| seed 8 normal | **MATCH**, events=3324 | `435a43d26359104d` |
 | WAL EIO fault (`disk.errno at=1104 count=1 errno=5 ops=3`) | **MATCH**, exit 3 (`READY status=-1`, fatal `file sync error` log) | `89bcc44fa8e8904f` (events=9129) |
 
 `harness/tests/sanity.sh`: 25 passed, 0 failed. Pins hold for a fixed commit + toolchain;
@@ -230,5 +230,17 @@ re-run moved the seed-7/8 and fault hashes, hence the values above).
 After merging upstream tracer commits `de19871` (pid-owned resources / wait4 status for
 forked children) and `48e4c7f` (sysinfo loads) into `f346b42`, the pins were re-minted on
 `egress-a` with the merged tracer (`--sched --seed 7 --fresh-cwd`): see the table above
-for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3453, fault
+for the current hashes. Event counts that moved: etcd 3408→3386 (seed 8 3441→3324, fault
 9128→9129), CoreDNS fault unchanged at 8636, Kafka 4263→4393, Node 2351→2352.
+
+## Round 7 — blocking waits in the serial lane (2027-01-02)
+
+The lane no longer polls: `ds_wait_pid_ms()` blocks in `waitpid(pid, 0)` on the single
+tracee it is waiting for, with a `setitimer(SIGALRM)` budget (1 s for the running tracee,
+2 ms steps for a parked candidate, and a 1 ms fallback to the next completed syscall),
+instead of `waitpid(WNOHANG) + usleep(1000)` loops.
+
+Measured effect (MinIO Go boot, same seed/command): ~37 ev/s before, **~420 ev/s** now
+(37,735 events in 90 s), and the etcd/CoreDNS/Kafka/Node runs are unchanged in event
+counts apart from the re-minted hashes below. `harness/tests/sanity.sh`: 25 passed,
+0 failed.

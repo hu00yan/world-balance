@@ -23,6 +23,7 @@
 #include <sys/syscall.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 /* ---------- tiny syscalls FTLC's libc may not declare ---------- */
@@ -1750,6 +1751,40 @@ static int serial_pick(ds_state_t *S) {
     return best >= 0 ? S->procs[best].pid : 0;
 }
 
+/* Blocking wait on one tracee with a millisecond budget (SIGALRM). Returns the pid on
+ * a stop, 0 on timeout, -1 on error. Replaces the 1 ms waitpid(WNOHANG)+usleep poll
+ * loops: the lane sleeps in the kernel and wakes the moment the tracee stops. */
+static volatile sig_atomic_t ds_alarm_hit;
+static void ds_alarm_handler(int sig) { (void)sig; ds_alarm_hit = 1; }
+static void ds_alarm_install(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = ds_alarm_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGALRM, &sa, NULL);
+}
+static pid_t ds_wait_pid_ms(pid_t pid, int *st, int ms) {
+    struct itimerval it;
+    memset(&it, 0, sizeof it);
+    it.it_value.tv_sec = ms / 1000;
+    it.it_value.tv_usec = (long)(ms % 1000) * 1000;
+    if (it.it_value.tv_sec == 0 && it.it_value.tv_usec == 0) it.it_value.tv_usec = 1000;
+    ds_alarm_hit = 0;
+    setitimer(ITIMER_REAL, &it, NULL);
+    pid_t r;
+    for (;;) {
+        r = waitpid(pid, st, DS_WALL);
+        if (r >= 0) break;
+        if (errno == EINTR) { if (ds_alarm_hit) { r = 0; break; } continue; }
+        break;
+    }
+    struct itimerval off;
+    memset(&off, 0, sizeof off);
+    setitimer(ITIMER_REAL, &off, NULL);
+    return r;
+}
+
 static pid_t serial_parked_stop(ds_state_t *S, int *st_out) {
     /* Deterministic completion order: the oldest outstanding blocking syscall
      * (smallest seq, tie-break tracee ordinal) is the only one serviced. */
@@ -1769,6 +1804,20 @@ static pid_t serial_parked_stop(ds_state_t *S, int *st_out) {
     pid_t r = waitpid(S->procs[best].pid, &st, WNOHANG | DS_WALL);
     if (r == S->procs[best].pid) { *st_out = st; return r; }
     return 0;
+}
+
+
+static pid_t serial_parked_cand(ds_state_t *S) {
+    int best = -1, best_ord = 0;
+    unsigned long long best_seq = ~0ULL;
+    for (int i = 0; i < DS_MAX_PROCS; i++) {
+        ds_proc *p = &S->procs[i];
+        if (!p->used || p->state != PS_PARKED || p->park_reason != PARK_KERNEL) continue;
+        if (p->seq < best_seq || (p->seq == best_seq && p->ord < best_ord)) {
+            best_seq = p->seq; best_ord = p->ord; best = i;
+        }
+    }
+    return best < 0 ? 0 : S->procs[best].pid;
 }
 
 /* Fallback for a syscall that never completes (a blocking wait on a stopped
@@ -1815,6 +1864,7 @@ static void serial_kill_rest(ds_state_t *S, pid_t keep) {
 }
 
 static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
+    ds_alarm_install();
     S->next_ord = 0;   /* renumber deterministically from 1; sched.pick actors are 1-based */
     for (int i = 0; i < DS_MAX_PROCS; i++)
         if (S->procs[i].used) { S->procs[i].state = PS_READY; S->procs[i].ord = ++S->next_ord; }
@@ -1881,15 +1931,22 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                 int tries_max = 5000;
                 if (next_deadline != ~0ULL && next_deadline <= S->virt_ns + 1000000000ULL)
                     tries_max = 50;
-                for (int tries = 0; tries < tries_max; tries++) {
+                for (int waited = 0; waited < tries_max; ) {
                     int st2 = 0;
                     pid_t p2 = serial_parked_stop(S, &st2);
                     if (p2 > 0) { pending_p = p2; pending_st = st2; break; }
-                    if (tries == 200) {
+                    if (waited >= 1) {
                         p2 = serial_parked_any(S, &st2);
                         if (p2 > 0) { pending_p = p2; pending_st = st2; break; }
                     }
-                    usleep(1000);
+                    pid_t cand = serial_parked_cand(S);
+                    if (!cand) break;
+                    int step = tries_max - waited;
+                    if (step > 2) step = 2;
+                    pid_t w = ds_wait_pid_ms(cand, &st2, step);
+                    if (w == cand) { pending_p = w; pending_st = st2; break; }
+                    if (w < 0) break;
+                    waited += step;
                 }
                 if (!pending_p && next_deadline != ~0ULL) {
                     if (next_deadline > S->virt_ns) ds_time_advance(S, next_deadline - S->virt_ns);
@@ -1930,14 +1987,8 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
         if (pending_p) {
             p = pending_p; st = pending_st; pending_p = 0; pending_st = 0;
         } else {
-            int spins = 0;
             pid_t rp = S->running_pid;
-            for (;;) {
-                p = waitpid(rp, &st, 1 /*WNOHANG*/ | DS_WALL);
-                if (p != 0) break;
-                if (++spins > 5000) break;
-                usleep(200);
-            }
+            p = ds_wait_pid_ms(rp, &st, 1000);   /* block up to 1 s; 0 = still running */
         }
         if (p == 0) {
             ds_proc *rp = proc_find(S, S->running_pid);
