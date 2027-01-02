@@ -203,3 +203,20 @@ keeps retrying `connect` (EINPROGRESS) and the run does not get the Erlang node 
 within the budget, and does not reach `sched.deadlock` either (no deadlock note in the
 trace). Status: **no pin — Erlang boot under the serial lane is very slow; no longer a
 live-lock.**
+
+## Round 6 — long-event-budget run to readiness (2027-01-02)
+
+`egress-b`, `--sched --seed 7 --fresh-cwd --repeat 2`, 10 h budget
+
+| run | wall | events reached (rep1) | outcome |
+|---|---|---|---|
+| 2 h timeout | 2 h | 382,865 | no AMQP listen; driver still retrying `connect` |
+| 10 h budget | 4 h 36 min | 720,868 | same; stopped for the egress-b shutdown (trace kept at `~/runs/rmqBIG2`) |
+
+The BEAM node is actively working (read/write/timerfd/futex across ~30 tracees), no
+deadlock note, no spin — but it does not get to `listen` in 4.5 h. **No pin.**
+
+Same wall-time analysis as MinIO: the tracer is not the cost, the scheduler's 1 ms
+`usleep` poll loop is (~44 events/s here vs ~43 µs/event of tracer work). A blocking
+`waitpid` on the single candidate plus a bounded far-deadline gate is the fix to make
+these runs tractable.

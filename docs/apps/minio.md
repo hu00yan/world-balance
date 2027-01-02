@@ -201,3 +201,29 @@ idle (no tracee with a pending kernel completion), and treat the jump as an idle
 that does not itself generate a wake event unless the deadline is within the window above.
 The gate above is the cheap half of that; a full idle-jump model would let the tracer
 skip the syscall-heavy boot loop entirely.
+
+## Round 6 — long-event-budget run to readiness (2027-01-02)
+
+Two long runs on `egress-a` with the round-5 tracer (`--sched --seed 7 --fresh-cwd --repeat 2`):
+
+| run | wall | events reached (rep1) | outcome |
+|---|---|---|---|
+| first (2 h timeout) | 2 h | 272,935 | no `/minio/health/live`; still in Go server boot, virtual clock ~+2,000 s |
+| second (10 h budget) | 3 h 20 min | 439,935 | same, stopped making progress at 03:28Z (process ended) |
+
+Both runs were making *real* boot progress (`openat`/`mkdirat`/`epoll_ctl` on the server
+thread, driver parked in `wait4`), not spinning — the round-5 gate holds. The workload
+never reached readiness inside the budget, so **no pin**.
+
+**Where the wall time goes.** The tracer's own cost is ~43 µs/event
+(`harness/tests/sanity.sh` speedbench), i.e. ~19 s for 440k events, yet the run took
+3 h 20 min — about 37 events/s. Nearly all the time is the scheduler *idling*: the
+no-ready loop polls `waitpid(WNOHANG)` and sleeps `usleep(1000)` between tries, and a far
+poll deadline waits up to 5 s of wall time per stall. What would shorten it:
+
+1. **Blocking wait instead of the 1 ms poll loop** — wait on the single candidate pid
+   (`waitpid(pid, 0)`) with the deadline handled by `setitimer`/`SIGALRM`, instead of
+   `WNOHANG + usleep(1000)`. That alone should take the lane from ~40 ev/s towards the
+   ~20k ev/s the tracer itself is capable of.
+2. **Bounded, not flat, far-deadline patience** — the 5 s gate wait should shrink to the
+   next scheduled wake instead of always 5 s.
