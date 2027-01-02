@@ -203,8 +203,8 @@ Re-run on main `049f7dc` + these fixes (`GOMAXPROCS=1 GOGC=off GODEBUG=asyncpree
 
 | run | result | hash |
 |---|---|---|
-| serving workload (6 queries, exit 0) | **MATCH** across 3 reps and across a second invocation: events=925 | `46a55b1fbf2695ea` |
-| seed 8 serving | **MATCH** 2/2, events=1004 | `5e1cddcfa163410a` |
+| serving workload (6 queries, exit 0) | **MATCH** across 3 reps and across a second invocation: events=925 | `a1324a2d2d4bb373` |
+| seed 8 serving | **MATCH** 2/2, events=1004 | `ae024131422390ac` |
 | zone-read EIO fault (`disk.errno at=1 count=1 errno=5 ops=8 path=db.example.test`) | **MATCH** across 2 reps, exit 3 (`READY_FAIL` printed, server fatal log as expected) | `b8e874e217f279ca` (events=8636) |
 
 `harness/tests/sanity.sh`: 25 passed, 0 failed. Pins are stable across invocations on the

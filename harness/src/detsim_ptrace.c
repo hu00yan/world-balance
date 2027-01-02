@@ -429,6 +429,9 @@ typedef struct {
     unsigned long long args[6];
     ds_act act;
     long long fake_ret;
+    int fake_wait_ord;
+    int fake_wait_status;
+    int fake_wait_valid;
     int buf_digest_at_exit;   /* buffer at args[1], length = ret (read/pread) */
     unsigned long long sleep_ns; /* virtual time to advance for a skipped sleep */
     unsigned long long sleep_until; /* serial sleep park: virtual deadline */
@@ -479,10 +482,13 @@ typedef struct {
     pid_t running_pid;
     int last_ord;             /* ordinal of the last tracee that ran */
     long long synth_seq;      /* synthetic deterministic ids for untraced clone children */
+    long ephem_seq;           /* deterministic peer ports assigned on accept() */
+    struct { pid_t target; int sender; } sigsend[128];
+    int sigsend_n;
     struct { int real; int virt; } shmid[32];
     int shmid_n;
     int next_shmid;
-    struct { pid_t pid; int ord; } dead[64];
+    struct { pid_t pid; int ord; int status; int taken; } dead[64];
     int dead_n;
     /* fd -> path map for the disk.errno `path=` filter (filled at open/openat exit) */
     struct { pid_t pid; int fd; char path[96]; } fdpath[64];
@@ -546,16 +552,58 @@ static int ord_for_real(ds_state_t *S, pid_t pid) {
     return 0;
 }
 
-static void remember_dead(ds_state_t *S, pid_t pid, int ord) {
+static void remember_dead(ds_state_t *S, pid_t pid, int ord, int status) {
     for (int i = 0; i < S->dead_n; i++)
-        if (S->dead[i].pid == pid) { S->dead[i].ord = ord; return; }
-    if (S->dead_n < 64) { S->dead[S->dead_n].pid = pid; S->dead[S->dead_n].ord = ord; S->dead_n++; }
+        if (S->dead[i].pid == pid) {
+            S->dead[i].ord = ord; S->dead[i].status = status; S->dead[i].taken = 0; return;
+        }
+    if (S->dead_n < 64) {
+        S->dead[S->dead_n].pid = pid; S->dead[S->dead_n].ord = ord;
+        S->dead[S->dead_n].status = status; S->dead[S->dead_n].taken = 0; S->dead_n++;
+    }
+}
+
+/* a child the tracer already reaped: hand its wait status to a tracee's wait4 */
+static int dead_wait_take(ds_state_t *S, long want_ord, int *status_out) {
+    for (int i = 0; i < S->dead_n; i++) {
+        if (S->dead[i].taken) continue;
+        if (want_ord <= 0 || S->dead[i].ord == want_ord) {
+            S->dead[i].taken = 1;
+            *status_out = S->dead[i].status;
+            return S->dead[i].ord;
+        }
+    }
+    return 0;
 }
 
 static pid_t real_for_virt(ds_state_t *S, unsigned long long v) {
     for (int i = 0; i < DS_MAX_PROCS; i++)
         if (S->procs[i].used && (unsigned long long)S->procs[i].ord == v)
             return S->procs[i].pid;
+    return 0;
+}
+
+/* remember which tracee ordinal sent a signal to target: the receiving tracee reads the
+ * sender from siginfo.si_pid (nginx logs "signal N received from <pid>"), which otherwise
+ * carries the host pid and fills the trace with non-deterministic bytes. */
+static void sig_sender_record(ds_state_t *S, pid_t target, int sender) {
+    if (target <= 0 || !sender) return;
+    for (int i = 0; i < S->sigsend_n; i++)
+        if (S->sigsend[i].target == target) { S->sigsend[i].sender = sender; return; }
+    if (S->sigsend_n < 128) {
+        S->sigsend[S->sigsend_n].target = target;
+        S->sigsend[S->sigsend_n].sender = sender;
+        S->sigsend_n++;
+    }
+}
+static int sig_sender_take(ds_state_t *S, pid_t target) {
+    for (int i = S->sigsend_n - 1; i >= 0; i--)
+        if (S->sigsend[i].target == target) {
+            int s = S->sigsend[i].sender;
+            S->sigsend[i] = S->sigsend[S->sigsend_n - 1];
+            S->sigsend_n--;
+            return s;
+        }
     return 0;
 }
 
@@ -707,6 +755,18 @@ static void det_cat_a(char *det, size_t cap, int idx, unsigned long long v, int 
     *first = 0;
     if (ds_ptr_like(v)) det_cat(det, cap, "a%d=ptr", idx);
     else det_cat(det, cap, "a%d=%llx", idx, v);
+}
+
+/* /proc/<pid>/{stat,maps,smaps} carry per-run addresses and counters: the digest of
+ * their contents is ASLR- and layout-dependent, so the read is recorded as `data=proc`
+ * (content not hashed) the same way /proc/meminfo already is. */
+static int proc_maps_like(const char *fp) {
+    if (strncmp(fp, "/proc/", 6)) return 0;
+    size_t n = strlen(fp);
+    return (n > 5 && !strcmp(fp + n - 5, "/stat")) ||
+           (n > 5 && !strcmp(fp + n - 5, "/maps")) ||
+           (n > 6 && !strcmp(fp + n - 6, "/smaps")) ||
+           (n > 10 && !strcmp(fp + n - 10, "/numa_maps"));
 }
 
 static unsigned long long digest_mem(pid_t pid, unsigned long addr, size_t len) {
@@ -1009,6 +1069,7 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         ps->args[3] = r.r10; ps->args[4] = r.r8;  ps->args[5] = r.r9;
         ps->act = ACT_NONE;
         ps->fake_ret = 0;
+        ps->fake_wait_valid = 0;
         ps->buf_digest_at_exit = 0;
         ps->sleep_ns = 0;
         ps->sleep_until = 0;
@@ -1041,10 +1102,62 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                 pid_t rt = real_for_virt(S, a[1]);
                 if (rt) { r.rsi = (unsigned long long)rt; set_regs(ps->pid, &r); }
             }
+            if (nr != 61 && rp) sig_sender_record(S, rp, ps->ord);
         }
         if (nr == 247 /*waitid*/ && a[0] == 1 /*P_PID*/) {
             pid_t rp = real_for_virt(S, a[1]);
             if (rp) { r.rsi = (unsigned long long)rp; set_regs(ps->pid, &r); }
+        }
+        /* a child the tracer already reaped: synthesize wait4 so Tcl exec / popen /
+         * multiprocessing see the child status instead of ECHILD */
+        if (nr == 61 /*wait4*/ && ps->act == ACT_NONE) {
+            int stw = 0;
+            int ordw = dead_wait_take(S, (long)a[0], &stw);
+            if (ordw > 0) {
+                ps->act = ACT_SKIP;
+                ps->fake_ret = ordw;
+                ps->fake_wait_ord = ordw;
+                ps->fake_wait_status = stw;
+                ps->fake_wait_valid = 1;
+            }
+        }
+        /* pid arguments beyond wait/kill: nginx's master hands the worker its (virtual)
+         * pid to fcntl(F_SETOWN) on the channel socket; passing the ordinal to the kernel
+         * makes the spawn fail with ESRCH. Translate owner / scheduler / priority pids. */
+        if (nr == 72 /*fcntl*/ && (long)a[1] == 8 /*F_SETOWN*/) {
+            pid_t rp = real_for_virt(S, a[2]);
+            if (rp) { r.rdx = (unsigned long long)rp; set_regs(ps->pid, &r); }
+        } else if (nr == 72 /*fcntl*/ && (long)a[1] == 15 /*F_SETOWN_EX*/) {
+            int owner[2];
+            if (read_mem(ps->pid, (unsigned long)a[2], owner, 8) == 0) {
+                pid_t rp = real_for_virt(S, (unsigned)owner[1]);
+                if (rp) {
+                    owner[1] = rp;
+                    write_mem(ps->pid, (unsigned long)a[2], owner, 8);
+                }
+            }
+        } else if (nr == 203 /*sched_setaffinity*/ || nr == 204 /*sched_getaffinity*/ ||
+                   nr == 142 /*sched_setparam*/ || nr == 143 /*sched_getparam*/ ||
+                   nr == 144 /*sched_setscheduler*/ || nr == 145 /*sched_getscheduler*/ ||
+                   nr == 146 /*sched_rr_get_interval*/ || nr == 274 /*get_robust_list*/ ||
+                   nr == 434 /*pidfd_open*/ || nr == 129 /*rt_sigqueueinfo*/) {
+            pid_t rp = real_for_virt(S, a[0]);
+            if (rp) {
+                r.rdi = (unsigned long long)rp;
+                set_regs(ps->pid, &r);
+                if (nr == 129) sig_sender_record(S, rp, ps->ord);
+            }
+        } else if (nr == 140 /*getpriority*/ || nr == 141 /*setpriority*/) {
+            if ((long)a[0] == 0 /*PRIO_PROCESS*/) {
+                pid_t rp = real_for_virt(S, a[1]);
+                if (rp) { r.rsi = (unsigned long long)rp; set_regs(ps->pid, &r); }
+            }
+        } else if (nr == 297 /*rt_tgsigqueueinfo*/) {
+            pid_t rp = real_for_virt(S, a[0]);
+            pid_t rt = real_for_virt(S, a[1]);
+            if (rp) { r.rdi = (unsigned long long)rp; set_regs(ps->pid, &r); }
+            if (rt) { r.rsi = (unsigned long long)rt; set_regs(ps->pid, &r); }
+            if (rp) sig_sender_record(S, rp, ps->ord);
         }
         /* epoll wait with a finite timeout: the kernel wait becomes infinite and the
          * timeout is measured on the virtual clock, so a poll timeout never races the
@@ -1237,6 +1350,18 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             ret = ps->fake_ret;
             r.rax = (unsigned long long)ret;
             need_setregs = 1;
+            if (ps->fake_wait_valid) {
+                if (ps->args[1]) {
+                    int stw = ps->fake_wait_status;
+                    write_mem(ps->pid, (unsigned long)ps->args[1], &stw, sizeof stw);
+                }
+                if (ps->args[3]) {
+                    unsigned char rz[144];
+                    memset(rz, 0, sizeof rz);
+                    write_mem(ps->pid, (unsigned long)ps->args[3], rz, sizeof rz);
+                }
+                det_cat(ps->detail, sizeof ps->detail, " fake_status=%d", ps->fake_wait_status);
+            }
             if (ps->sleep_ns) {
                 tq_arm(&S->tq, (uint64_t)ps->pid, S->virt_ns + ps->sleep_ns, 0);
                 ds_time_advance(S, ps->sleep_ns);
@@ -1338,17 +1463,70 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
         }
         if ((nr == DS_NR_open || nr == DS_NR_openat) && ret >= 0 && ps->open_path[0])
             ds_fdpath_set(S, ps->pid, (int)ret, ps->open_path);
+        /* kernel-assigned ephemeral client ports leak into logs (nginx "accept: 127.0.0.1:P"):
+         * rewrite the accepted peer address port to a deterministic seeded value */
+        if ((nr == 43 /*accept*/ || nr == 288 /*accept4*/) && ret >= 0 && ps->args[1]) {
+            int alen = 0;
+            if (read_mem(ps->pid, (unsigned long)ps->args[2], &alen, 4) == 0 && alen >= 4) {
+                unsigned char sa[128];
+                if (alen > 128) alen = 128;
+                if (read_mem(ps->pid, (unsigned long)ps->args[1], sa, alen) == 0) {
+                    unsigned short fam = 0;
+                    memcpy(&fam, sa, 2);
+                    if (fam == 2 /*AF_INET*/ || fam == 10 /*AF_INET6*/) {
+                        unsigned p = 40000 + (unsigned)(++S->ephem_seq % 20000);
+                        sa[2] = (unsigned char)(p >> 8);
+                        sa[3] = (unsigned char)(p & 0xff);
+                        write_mem(ps->pid, (unsigned long)ps->args[1], sa, alen);
+                        det_cat(ps->detail, sizeof ps->detail, " peerport=%u", p);
+                    }
+                }
+            }
+        }
+        /* sysinfo(2) carries live host load average (os.getloadavg / regrtest progress):
+         * write a deterministic struct so stdout and the trace stay reproducible */
+        if (nr == 99 /*sysinfo*/ && ret == 0 && ps->args[0]) {
+            unsigned char si[112];
+            memset(si, 0, sizeof si);
+            long uptime = (long)((S->virt_ns - (unsigned long long)S->cfg.virt_epoch_sec * 1000000000ULL) / 1000000000ULL);
+            unsigned long tot = 8589934592UL, fre = 4294967296UL;
+            unsigned short procs = 1;
+            unsigned int mem_unit = 1;
+            memcpy(si, &uptime, 8);
+            memcpy(si + 32, &tot, 8);
+            memcpy(si + 40, &fre, 8);
+            memcpy(si + 80, &procs, 2);
+            memcpy(si + 104, &mem_unit, 4);
+            write_mem(ps->pid, (unsigned long)ps->args[0], si, sizeof si);
+        }
         if (ps->buf_digest_at_exit && ret > 0) {
             size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
             const char *fp = ps->buf_digest_at_exit == 1 ? ds_fdpath_get(S, ps->pid, (int)ps->args[0]) : NULL;
-            if (fp && (!strcmp(fp, "/proc/meminfo") ||
-                (!strncmp(fp, "/proc/", 6) && strlen(fp) > 5 && !strcmp(fp + strlen(fp) - 5, "/stat"))))
+            if (fp && (!strcmp(fp, "/proc/meminfo") || proc_maps_like(fp)))
                 proc_volatile = 1;
             /* netlink dumps (Go net.Interfaces / route lookups) carry live host state */
             if (!proc_volatile && ps->buf_digest_at_exit == 2 && ps->args[4] && ps->args[5]) {
                 unsigned short fam = 0;
                 if (read_mem(ps->pid, (unsigned long)ps->args[4], &fam, 2) == 0 && fam == 16)
                     proc_volatile = 2;
+            }
+            /* /proc/loadavg is live host state: regrtest prints it in its progress line.
+             * Rewrite the buffer with a fixed value so both the trace digest and stdout
+             * are deterministic. */
+            if (fp && !strcmp(fp, "/proc/loadavg")) {
+                const char *v = "0.00 0.00 0.00 1/512 2048\n";
+                size_t vn = strlen(v);
+                if (vn > len) vn = len;
+                write_mem(ps->pid, ps->args[1], v, vn);
+                size_t rest = len - vn;
+                while (rest) {
+                    char pad[64];
+                    memset(pad, ' ', sizeof pad);
+                    size_t c = rest > sizeof pad ? sizeof pad : rest;
+                    write_mem(ps->pid, ps->args[1] + vn, pad, c);
+                    vn += c;
+                    rest -= c;
+                }
             }
             if (proc_volatile == 1) {
                 det_cat(ps->detail, sizeof ps->detail, " data=proc");
@@ -1381,10 +1559,14 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
             } else if (nr == 39 /*getpid*/ || nr == DS_NR_gettid) {
                 if (cp && cp->ord) { logged_ret = cp->ord; pid_virt = 1; }
             } else if (nr == 56 /*clone*/ || nr == 57 /*fork*/ || nr == 58 /*vfork*/ || nr == DS_NR_clone3) {
+                if (!cp) cp = proc_add(S, (pid_t)ret);
                 if (cp && cp->ord) logged_ret = cp->ord;
                 else logged_ret = 1000000LL + (++S->synth_seq);
                 pid_virt = 1;
             } else if (nr == 61 /*wait4*/ || nr == 247 /*waitid*/) {
+                int o = ord_for_real(S, (pid_t)ret);
+                if (o) { logged_ret = o; pid_virt = 1; }
+            } else if (nr == 72 /*fcntl*/ && (long)ps->args[1] == 9 /*F_GETOWN*/) {
                 int o = ord_for_real(S, (pid_t)ret);
                 if (o) { logged_ret = o; pid_virt = 1; }
             } else if (cp && cp->ord) {
@@ -1690,7 +1872,15 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
                  * becomes ready. */
                 unsigned long long next_deadline = earliest;
                 if (earliest_poll < next_deadline) next_deadline = earliest_poll;
-                int tries_max = (next_deadline != ~0ULL) ? 50 : 5000;
+                /* Idle-jump gate: a timer deadline close to the virtual now (<= 1 s) is
+                 * expired on the virtual clock after a short wall wait, as before. A far
+                 * deadline (a runtime's 30-minute netpoller epoll, an infinite wait) is an
+                 * event-loop wait on the external world: give the kernel real time to
+                 * deliver the event instead of jumping the clock to the deadline at once
+                 * (that jump is what made Go's/MinIO's and BEAM's epoll loops spin). */
+                int tries_max = 5000;
+                if (next_deadline != ~0ULL && next_deadline <= S->virt_ns + 1000000000ULL)
+                    tries_max = 50;
                 for (int tries = 0; tries < tries_max; tries++) {
                     int st2 = 0;
                     pid_t p2 = serial_parked_stop(S, &st2);
@@ -1758,7 +1948,7 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
         if (p < 0) break;
         if (WIFEXITED(st) || WIFSIGNALED(st)) {
             ds_proc *ps = proc_find(S, p);
-            if (ps) { remember_dead(S, p, ps->ord); ps->used = 0; ps->state = PS_GONE; }
+            if (ps) { remember_dead(S, p, ps->ord, st); ps->used = 0; ps->state = PS_GONE; }
             if (p == child) {
                 serial_kill_rest(S, p);
                 S->root_exited = 1;
@@ -1887,6 +2077,24 @@ static void serial_run(ds_state_t *S, pid_t child, long opts, int *alive) {
         } else if (sig == SIGURG && ps->poll_woke) {
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);   /* virtual epoll timeout wake */
         } else {
+            unsigned char si[128];
+            memset(si, 0, sizeof si);
+            if (ds_ptrace(0x4202 /*PTRACE_GETSIGINFO*/, p, NULL, si) == 0) {
+                /* x86_64 siginfo preamble is 4 ints (si_signo, si_errno, si_code, pad0) */
+                int spid = 0;
+                memcpy(&spid, si + 16, sizeof(int));
+                int repl = 0;
+                if (sig == SIGCHLD) {
+                    int o = ord_for_real(S, (pid_t)spid);
+                    if (o) repl = o;
+                } else if (spid > 0) {
+                    repl = sig_sender_take(S, p);
+                }
+                if (repl) {
+                    memcpy(si + 16, &repl, sizeof(int));
+                    ds_ptrace(0x4203 /*PTRACE_SETSIGINFO*/, p, NULL, si);
+                }
+            }
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, (void *)(long)sig);
         }
     }
@@ -1935,7 +2143,7 @@ int ds_trace_run(char *const argv[], const ds_cfg *cfg, ds_result *res) {
         if (p < 0) break;
         if (WIFEXITED(st) || WIFSIGNALED(st)) {
             ds_proc *ps = proc_find(S, p);
-            if (ps) { remember_dead(S, p, ps->ord); ps->used = 0; }
+            if (ps) { remember_dead(S, p, ps->ord, st); ps->used = 0; }
             if (p == child) {
                 S->root_exited = 1;
                 if (WIFEXITED(st)) S->root_status = WEXITSTATUS(st);
@@ -1980,6 +2188,24 @@ int ds_trace_run(char *const argv[], const ds_cfg *cfg, ds_result *res) {
         } else if (sig == SIGSTOP || sig == SIGTRAP) {
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, NULL);
         } else {
+            unsigned char si[128];
+            memset(si, 0, sizeof si);
+            if (ds_ptrace(0x4202 /*PTRACE_GETSIGINFO*/, p, NULL, si) == 0) {
+                /* x86_64 siginfo preamble is 4 ints (si_signo, si_errno, si_code, pad0) */
+                int spid = 0;
+                memcpy(&spid, si + 16, sizeof(int));
+                int repl = 0;
+                if (sig == SIGCHLD) {
+                    int o = ord_for_real(S, (pid_t)spid);
+                    if (o) repl = o;
+                } else if (spid > 0) {
+                    repl = sig_sender_take(S, p);
+                }
+                if (repl) {
+                    memcpy(si + 16, &repl, sizeof(int));
+                    ds_ptrace(0x4203 /*PTRACE_SETSIGINFO*/, p, NULL, si);
+                }
+            }
             ds_ptrace(DS_PTRACE_SYSCALL, p, NULL, (void *)(long)sig);
         }
     }

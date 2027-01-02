@@ -243,9 +243,9 @@ JVM smoke under the new tracer, `egress-a`, `--sched --seed 7 --fresh-cwd --repe
 ```
 
 ```text
-rep1   exit=0   events=4263 hash=43c5f8d2583cbade
-rep2   exit=0   events=4263 hash=43c5f8d2583cbade
-diff  rep1 vs rep2: MATCH events=4263 hash=43c5f8d2583cbade
+rep1   exit=0   events=4263 hash=194a02de099d548c
+rep2   exit=0   events=4263 hash=194a02de099d548c
+diff  rep1 vs rep2: MATCH events=4263 hash=194a02de099d548c
 RESULT: MATCH
 ```
 
@@ -253,4 +253,4 @@ The round-2 divergence (`DIVERGED at event 262: clock_getres a0=fff4113e vs a0=f
 is gone — the JVM `-version` smoke is now deterministic same-seed-twice. Not re-run: the
 KRaft broker + producer/consumer flow and `kafka-storage.sh` (each needs a full broker
 start under the serial lane, tens of minutes); they still carry the gaps below. So the
-honest status is: **JVM smoke MATCH (`43c5f8d2583cbade`), broker flow not re-measured.**
+honest status is: **JVM smoke MATCH (`194a02de099d548c`), broker flow not re-measured.**

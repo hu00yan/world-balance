@@ -388,3 +388,29 @@ port opens, so under a virtual clock the server's `epoll_wait(997 ms)` timeouts 
 the virtual timeline while the client is still in real time, and the run does not finish
 both reps inside a 120 s budget. The pilot shape would have to move the client inside the
 traced process tree (as the CoreDNS/etcd drivers do) before a MATCH pin can be minted.
+
+
+## Upstream `prove t/*.t` under the simulator (2027-01-02, egress-a, FTLC 0.4.22, main `48e4c7f`)
+
+Source: `memcached/memcached` tag 1.6.38 built natively
+(`./autogen.sh && ./configure --enable-debug --enable-extstore && make -j8`,
+`memcached-debug`). Native baseline:
+
+```sh
+cd /tmp/mc-src
+prove -Ilib t/00-startup.t t/touch.t t/bogus-commands.t t/issue_50.t
+# All tests successful. Files=4, Tests=27, 9 wallclock secs  Result: PASS
+```
+
+Under wb:
+
+```sh
+./wb run --seed 7 --repeat 2 --cwd /tmp/mc-src --sched -- prove -Ilib \
+  t/00-startup.t t/touch.t t/bogus-commands.t
+```
+
+rep1 does not finish: the trace stops after 11,868 events with tracee 6 spinning in
+`clock_gettime` (memcached's clock thread) and the virtual clock advancing 1,168 s in
+roughly two wall minutes, then the 170 s timeout kills it. The 2027-01-02 tracer fixes do
+not change this; the serial-scheduler clock-thread spin remains the open gap for the
+memcached suite (unchanged from the earlier pilot note).

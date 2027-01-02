@@ -174,3 +174,64 @@ and docs; Mac FTLC is 0.6.1) — same tracer code path as `99c1250`. Re-run:
 
 Both serving reps exit 0; no scheduler deadlock, no teardown hang. Gaps unchanged
 (§5: multi-worker dynamic process tree, sched.pick static plan).
+
+
+## Upstream suite under the simulator (2027-01-02, egress-a, FTLC 0.4.22, main `48e4c7f`)
+
+Setup: nginx-tests master at `/tmp/nginx-tests`, distro nginx 1.24 with the dynamic modules
+installed (`apt-get install libnginx-mod-http-geoip libnginx-mod-http-image-filter
+libnginx-mod-http-perl libnginx-mod-http-xslt-filter libnginx-mod-mail libnginx-mod-stream
+libnginx-mod-stream-geoip`), `TEST_NGINX_BINARY=/usr/sbin/nginx
+TEST_NGINX_MODULES=/usr/lib/nginx/modules`.
+
+Native baseline (16 core files):
+
+```sh
+prove -Ilib access_log.t addition.t auth_basic.t autoindex.t body.t charset.t gzip.t \
+  headers.t http_host.t index.t limit_req.t not_modified.t proxy.t rewrite.t \
+  stub_status.t upstream.t
+# All tests successful. Files=16, Tests=342, 14 wallclock secs  Result: PASS
+```
+
+Single-file suite under wb (full run, both reps):
+
+```sh
+cd ~/wb-a && export TEST_NGINX_BINARY=/usr/sbin/nginx \
+  TEST_NGINX_MODULES=/usr/lib/nginx/modules
+rm -rf /tmp/nginx-test-*
+./wb run --seed 7 --repeat 2 --cwd /tmp/nginx-tests --sched -- prove -Ilib addition.t
+```
+
+```text
+rep1   exit=0   events=8889 hash=1e70de93ba8dcd0c events=8889 exit=0
+rep2   exit=0   events=8889 hash=1e70de93ba8dcd0c events=8889 exit=0
+diff  rep1 vs rep2: MATCH events=8889 hash=1e70de93ba8dcd0c exit_A=0 exit_B=0
+RESULT: MATCH
+```
+
+`autoindex.t` alone is also a full MATCH: exit 0, 7,566 events, hash `69eb90f5e4e4d6f5`.
+Each rep pair takes about 9 s.
+
+Six-file slice (`addition.t autoindex.t charset.t index.t stub_status.t headers.t`):
+rep1 completed in about 90 s with 47,985 events, 117/120 subtests passing; rep2 was still
+running at 28,365 events when the 260 s budget killed the run. Rep1's failures are suite
+semantics, not determinism: `stub_status.t` test 19 ("writing state", expects 2) and
+`headers.t` tests 16/25 (`max-age=204...` expected, got 98,863,706 because nginx's virtual
+clock says 2023-11-14 while the filesystem mtime is the real 2027-01-02). Four files
+(`autoindex.t charset.t index.t stub_status.t`) report `Wstat: -1` in prove's summary even
+though every subtest passed — prove loses the child exit status once several test files run
+in one traced invocation.
+
+Tracer gaps found and fixed for this suite (commit `de19871`):
+
+1. `fcntl(F_SETOWN, pid)` was passed the virtual tracee ordinal; nginx's master/worker
+   spawn failed with `fcntl(F_SETOWN) failed while spawning "worker process" (3: No such
+   process)` and the master never exited, so Test::Nginx waited forever. Fixed by
+   translating owner/scheduler/priority/sigqueue pids as well as wait/kill pids.
+2. The accepted peer's ephemeral port (`accept: 127.0.0.1:50292` in nginx debug log) was
+   kernel-assigned; rewritten to a deterministic seeded port on accept/accept4.
+3. `siginfo.si_pid` (nginx logs `signal 3 (SIGQUIT) received from 937112`) leaked the host
+   pid; rewritten to the sender's tracee ordinal (x86_64 siginfo preamble is 4 ints, so
+   si_pid is at offset 16).
+4. `wait4` on a child the tracer had already reaped returned ECHILD; synthetic wait status
+   from the dead table now reproduces Tcl/popen-style waits.

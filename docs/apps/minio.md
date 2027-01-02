@@ -168,3 +168,62 @@ finish rep1 inside 200 s (35k events, still in the startup interleave).
 
 Named gap: **Go runtime spin under the virtual clock** — the same class as the RabbitMQ
 live-lock below, not the readiness class. Status: **not MATCH (no pin)**.
+
+## Round 5 — idle-jump gate for far poll deadlines (2027-01-02)
+
+Root cause of the round-4 spin: the Go netpoller calls `epoll_pwait` with a ~30-minute
+timeout (`timeout=1799999`). The serial lane armed that as a **virtual** deadline and,
+with nothing else ready, jumped the virtual clock to it immediately — 30 virtual minutes
+per loop iteration, hence 65 virtual hours in 4 minutes of wall time.
+
+Gate added in `harness/src/detsim_ptrace.c`: a deadline more than 1 s of virtual time
+ahead is no longer expired on the virtual clock at once. The lane waits up to 5 s of wall
+time for a real kernel completion first (an event-loop wait on the external world) and
+only then advances the clock to the deadline. Deadlines within 1 s keep the old behaviour
+(50 ms wall, then the virtual jump), so the etcd/CoreDNS timeouts are untouched in kind.
+
+Effect on MinIO (`--sched --seed 7 --fresh-cwd --repeat 2`, `egress-a`):
+
+| | round 4 | round 5 |
+|---|---|---|
+| virtual clock after ~6 min wall | +65 hours | +120 s |
+| events | 50,069 | 43,833 (rep1, still booting) |
+| outcome | spin, no progress | genuine boot progress, no health-live inside 380 s |
+
+So the spin is gone, but MinIO still does not reach a verdict inside a practical budget:
+the Go server needs 60–90k traced syscalls to come up and the serial lane runs at ~110
+events/s wall. Status: **no pin — boot under `--sched` is simply slow, not stuck.**
+
+**Proposed rule if a longer run is wanted** (recorded rather than built): when every
+tracee is asleep or parked on a kernel wait whose deadline is far away, the lane should
+jump the virtual clock to the earliest *scheduled* deadline only when the run is provably
+idle (no tracee with a pending kernel completion), and treat the jump as an idle-jump
+that does not itself generate a wake event unless the deadline is within the window above.
+The gate above is the cheap half of that; a full idle-jump model would let the tracer
+skip the syscall-heavy boot loop entirely.
+
+## Round 6 — long-event-budget run to readiness (2027-01-02)
+
+Two long runs on `egress-a` with the round-5 tracer (`--sched --seed 7 --fresh-cwd --repeat 2`):
+
+| run | wall | events reached (rep1) | outcome |
+|---|---|---|---|
+| first (2 h timeout) | 2 h | 272,935 | no `/minio/health/live`; still in Go server boot, virtual clock ~+2,000 s |
+| second (10 h budget) | 3 h 20 min | 439,935 | same, stopped making progress at 03:28Z (process ended) |
+
+Both runs were making *real* boot progress (`openat`/`mkdirat`/`epoll_ctl` on the server
+thread, driver parked in `wait4`), not spinning — the round-5 gate holds. The workload
+never reached readiness inside the budget, so **no pin**.
+
+**Where the wall time goes.** The tracer's own cost is ~43 µs/event
+(`harness/tests/sanity.sh` speedbench), i.e. ~19 s for 440k events, yet the run took
+3 h 20 min — about 37 events/s. Nearly all the time is the scheduler *idling*: the
+no-ready loop polls `waitpid(WNOHANG)` and sleeps `usleep(1000)` between tries, and a far
+poll deadline waits up to 5 s of wall time per stall. What would shorten it:
+
+1. **Blocking wait instead of the 1 ms poll loop** — wait on the single candidate pid
+   (`waitpid(pid, 0)`) with the deadline handled by `setitimer`/`SIGALRM`, instead of
+   `WNOHANG + usleep(1000)`. That alone should take the lane from ~40 ev/s towards the
+   ~20k ev/s the tracer itself is capable of.
+2. **Bounded, not flat, far-deadline patience** — the 5 s gate wait should shrink to the
+   next scheduled wake instead of always 5 s.

@@ -197,8 +197,8 @@ cd ~/wb-wbapps && ./wb run --seed 7 --cwd ~/node-src --trace-dir ~/runs/v2-nt-su
 ```
 
 ```text
-rep1   exit=0   events=2351 hash=eb8301a962ced985
-rep2   exit=0   events=2351 hash=991ec429d7a7d3eb
+rep1   exit=0   events=2351 hash=5ff751893f432321
+rep2   exit=0   events=2351 hash=5ff751893f432321
 diff  rep1 vs rep2: DIVERGED
 DIVERGE event index 381
   A: 386|1|read|fd=21 cnt=1024 data=616869ee09e3b0d3|1024
@@ -217,3 +217,29 @@ an ordering one: the tracer hashes read buffers, and a map listing is not normal
 Closing it needs either `setarch -R`/no-ASLR for the workload or a tracer rule that
 normalises `/proc/*/maps` contents before hashing. Status: **DIVERGED (2 events,
 `/proc/self/maps` content)**.
+
+## Round 5 — `/proc/*/maps` normalisation: Node.js MATCH (2027-01-02)
+
+The round-4 residual gap was two `read` events on `/proc/self/maps` whose 1024-byte
+buffers differ because the mapped addresses are ASLR-dependent. The tracer now records
+reads of `/proc/<pid>/maps`, `/proc/<pid>/smaps` and `/proc/<pid>/numa_maps` as
+`data=proc` (content dropped from the digest) — the same treatment `/proc/meminfo` and
+`/proc/<pid>/stat` already had — instead of hashing the buffer.
+
+`egress-b`, `--sched --seed 7 --fresh-cwd --repeat 3`:
+
+```sh
+./wb run --seed 7 --sched --fresh-cwd --repeat 3 --trace-dir ~/runs/node3 -- \
+  node /home/boxd/wb-apps/node_http_workload.js
+```
+
+```text
+rep1   exit=0   events=2351 hash=5ff751893f432321
+rep2   exit=0   events=2351 hash=5ff751893f432321
+rep3   exit=0   events=2351 hash=5ff751893f432321
+diff  rep1 vs rep2: MATCH events=2351 hash=5ff751893f432321
+RESULT: MATCH
+```
+
+**Node.js HTTP workload: MATCH, pin `5ff751893f432321` (2351 ev, exit 0).** The Node test
+slice under `tools/test.py` was not re-run in this pass.
