@@ -1483,6 +1483,22 @@ static void handle_stop(ds_state_t *S, ds_proc *ps) {
                 }
             }
         }
+        /* sysinfo(2) carries live host load average (os.getloadavg / regrtest progress):
+         * write a deterministic struct so stdout and the trace stay reproducible */
+        if (nr == 99 /*sysinfo*/ && ret == 0 && ps->args[0]) {
+            unsigned char si[112];
+            memset(si, 0, sizeof si);
+            long uptime = (long)((S->virt_ns - (unsigned long long)S->cfg.virt_epoch_sec * 1000000000ULL) / 1000000000ULL);
+            unsigned long tot = 8589934592UL, fre = 4294967296UL;
+            unsigned short procs = 1;
+            unsigned int mem_unit = 1;
+            memcpy(si, &uptime, 8);
+            memcpy(si + 32, &tot, 8);
+            memcpy(si + 40, &fre, 8);
+            memcpy(si + 80, &procs, 2);
+            memcpy(si + 104, &mem_unit, 4);
+            write_mem(ps->pid, (unsigned long)ps->args[0], si, sizeof si);
+        }
         if (ps->buf_digest_at_exit && ret > 0) {
             size_t len = (size_t)ret > 4096 ? 4096 : (size_t)ret;
             const char *fp = ps->buf_digest_at_exit == 1 ? ds_fdpath_get(S, ps->pid, (int)ps->args[0]) : NULL;
