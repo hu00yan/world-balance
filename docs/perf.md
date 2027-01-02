@@ -332,7 +332,7 @@ Cloud Hypervisor v55.0 on KVM with the patched 6.12.99 kernel is the default
 - Snapshot/restore/fork: sparse snapshot 72–134 ms (189 MB on disk), restore to
   guest 155–177 ms, both branches equal the straight run
   (`checksum=3d2bd145c21fde29`); Firecracker v1.19.0 cross-checked with the same
-  hash. Guest TSC//proc/uptime are not rewound on restore (they jump by host
+  hash. Guest TSC and /proc/uptime are not rewound on restore (they jump by host
   elapsed time) — the deterministic clock is the effect-layer hook.
 - Two-node lockstep needs the CH API (`/vm.pause`, `/vm.resume`, snapshot/restore)
   and the effect-layer clock in place of QMP+icount; full notes and numbers:
