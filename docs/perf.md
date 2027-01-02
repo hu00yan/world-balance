@@ -316,10 +316,24 @@ access) — an estimate of 6–12 person-months, not a near-term option.
 The hash pins are unaffected by any of this (only the host code changes; none of these
 were enabled).
 
-## 8. The microVM route (2027-01-02)
+## 8. The microVM route (2027-01-02, supersedes TCG as the default)
 
-Cloud Hypervisor on KVM boots the same patched 6.12.99 kernel and runs the 500k-op
-bench at **0.40× native** (2.50× faster than native; 2 % faster than QEMU+KVM, boot
-~2× faster), keeps the A4/TTL pins 100/50/50 and supports snapshot/restore/fork
-(190 MB sparse snapshot in ~0.1 s, restore ~0.16 s, both branches equal the straight
-run). Details, gaps and VMM determinism notes: `docs/microvm-route.md`.
+Cloud Hypervisor v55.0 on KVM with the patched 6.12.99 kernel is the default
+"full machine" route; **QEMU TCG is the fallback only for hosts without KVM.**
+
+- Speed: 500k-op bench **0.6775 s = 0.40× native** (2.50× faster than native;
+  QEMU+KVM 0.6925 s; QEMU TCG 13.4 s / 7.8× native), whole run 1.54 s vs 2.71 s
+  (QEMU+KVM) because boot is ~2× faster (guest uptime 0.53 s vs 1.13 s).
+- Determinism in the microVM: A4 seed1 100/100 `ccaf76fe843c8580`, seed2 50/50
+  `7324d7c671fed1c5`, TTL 50/50 `162380f3d28e8884`; multi-vCPU MT 4-vCPU 30/30
+  `e26f6da95af64123` (needs the kernel rebuilt with `CONFIG_X86_X2APIC=y`);
+  virtio-blk and virtio-net attached: A4 pins 10/10 each and disk/net workloads
+  5/5 / 4/4 identical.
+- Snapshot/restore/fork: sparse snapshot 72–134 ms (189 MB on disk), restore to
+  guest 155–177 ms, both branches equal the straight run
+  (`checksum=3d2bd145c21fde29`); Firecracker v1.19.0 cross-checked with the same
+  hash. Guest TSC//proc/uptime are not rewound on restore (they jump by host
+  elapsed time) — the deterministic clock is the effect-layer hook.
+- Two-node lockstep needs the CH API (`/vm.pause`, `/vm.resume`, snapshot/restore)
+  and the effect-layer clock in place of QMP+icount; full notes and numbers:
+  `docs/microvm-route.md`.

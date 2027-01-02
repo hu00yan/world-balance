@@ -29,7 +29,14 @@ hosts without KVM.
   `dcbf7d2e3a679af9…beddac7b`). No rootfs/disk: initramfs-only guest.
 - Kernel config has what both VMMs need: `CONFIG_ACPI=y CONFIG_PCI=y
   CONFIG_VIRTIO_PCI=y CONFIG_VIRTIO_CONSOLE=y CONFIG_SERIAL_8250_CONSOLE=y
-  CONFIG_SCHED_CLASS_EXT=y CONFIG_BPF_KPROBE_OVERRIDE=y`.
+  CONFIG_SCHED_CLASS_EXT=y CONFIG_BPF_KPROBE_OVERRIDE=y`. **One more is needed for
+  multi-vCPU under Cloud Hypervisor: `CONFIG_X86_X2APIC=y`** — the original
+  `bzImage.612.crng` has it off, so CH's x2APIC MADT entries are ignored
+  (`ACPI: x2apic entry ignored`, `smpboot: Total of 1 processors activated`) and the
+  guest comes up with 1 CPU even with `--cpus boot=4`. We rebuilt the same tree with
+  the flag on: `~/mv/bzImage.612.x2apic` (sha256
+  `1f02625b5a17da06…10873c8f`); single-CPU pins are unchanged (3/3
+  `ccaf76fe843c8580`) and 4 vCPUs then appear (nproc=4).
 
 Cloud Hypervisor command (bench lane):
 
@@ -180,3 +187,107 @@ both branches `3d2bd145c21fde29`, equal to its straight run.
   `~/mv/initrd_fork.cpio.gz` (repacked initrd), `~/mv/fc.json`, `~/mv/fcfork.json`.
 - Snapshot dirs and FC snapshot files were removed after the measurements (disk is
   at 92 %); scripts and images remain.
+
+
+## 7. Virtio devices — virtio-blk and virtio-net
+
+Both devices attached to the same CH guest (x2apic kernel). Disk: 32 MiB raw image
+`~/mv/disk.img` with a host-written header; NIC: tap `tap-ch0` (192.168.100.1/24 on
+the host, static 192.168.100.2/24 in the guest) with a host UDP echo server on port
+5555. Workloads are FTLC-built (`~/mv/src/diskwork.c`, `network.c`):
+`diskwork` does 500 × (pwrite 512 B → pread → fold bytes) + fsync every 32 ops and
+reads the host header at 1 MiB; `network` does 100 synchronous UDP sendto/recvfrom
+echo round trips and folds the replies.
+
+| test | result |
+|---|---|
+| A4 workload (`initrd_acc612`, mask 13 + scx + RNG), disk attached | **10/10** `ccaf76fe843c8580` |
+| A4 workload, NIC attached | **10/10** `ccaf76fe843c8580` |
+| A4 workload, disk + NIC attached | **10/10** `ccaf76fe843c8580` |
+| MT 4 vCPU (`workload_mt` mode 2), disk + NIC attached | **5/5** `e26f6da95af64123 oh=37788dc3beda20f5` |
+| `diskwork 500` with virtio-blk (4 runs same image + 1 after regenerating the image) | **5/5** `DISK ops=500 hdr=64 hash=50b3b95e3c5a35d4` |
+| `network 100` over virtio-net + tap + host UDP echo | **4/4** `NET n=100 hash=d73038b7a4ce921b` |
+
+So with the effect layer attached, virtio-blk and virtio-net do not perturb the pins,
+and simple blocking disk/network workloads are byte-identical across boots. What this
+does **not** cover: asynchronous device completions racing a multi-threaded workload
+(IRQ timing is still host-driven), and cross-guest network delivery (the tap is shared
+with the host stack).
+
+## 8. Multi-vCPU — the MT lane inside Cloud Hypervisor
+
+`--cpus boot=4,max=4` with the x2apic kernel and the existing MT initrd
+(`~/detsimMT/initrd.cpio.gz`, `workload_mt` 14 threads, `detsched2.bpf.c` seeded
+buckets, `taskset -c 1-3`):
+
+| arm | runs | result |
+|---|---:|---|
+| seed 1 | 30 | **30/30** `TRACE n=168 hash=e26f6da95af64123 oh=37788dc3beda20f5 ord=ADAAAAAACAADBBABAAAADAAAABACADBA` |
+| seed 2 | 5 | 5/5 `hash=b24299267c9ba9ad oh=fbb21a5c09de020f` (differs) |
+| seed 3 | 5 | 5/5 `hash=13273bc33f1acda9 oh=2f21d0d59c2ec689` (differs) |
+
+The 4-vCPU **MT pin is identical to the x86 QEMU and arm64 values**
+(`e26f6da95af64123`, order hash `37788dc3beda20f5`), nproc=4. Without `taskset -c 1-3`
+the run is no longer pinned (`eef055d6c46cb17f` once); the init must pin the workload
+as on QEMU. Note `--cpus boot=4` alone gave the same hash once the kernel could bring
+up all 4 CPUs; `max=4` is kept for the hotplug capacity default.
+
+## 9. Host TSC across snapshot restore: what jumps and can it be virtualised
+
+Probe (`~/mv/src/tscprobe.c`, FTLC) prints `rdtsc`, `CLOCK_MONOTONIC`,
+`CLOCK_MONOTONIC_RAW` and `/proc/uptime`; snapshot taken at `=== ready ===` (~0.6 s
+guest uptime), restored twice.
+
+| | PROBE (guest uptime, tsc) |
+|---|---|
+| straight boot, `clocksource=tsc` | 0.61 s, tsc 3.02e9 → 2.00 s, tsc 7.51e9 |
+| straight boot, `clocksource=kvm-clock` | 0.54 s → 2.00 s (mono = raw) |
+| restore of same snapshot, branch A (immediate) | uptime 3.001, tsc 10.65e9 |
+| restore of same snapshot, branch B (~0.5 s later) | uptime 3.54, tsc 13.72e9 |
+
+Both `clocksource=tsc` and `clocksource=kvm-clock` behave the same: after restore the
+guest clock **continues from host wall time**, i.e. jumps forward by the time elapsed
+between snapshot and restore. The snapshot does contain a KVM clock object
+(`snapshot_data.state.clock.Kvm`), but Cloud Hypervisor does not rewind the guest
+TSC/KVM-clock to the snapshot instant on restore.
+
+Can it be made virtual? Not from the guest kernel: `rdtsc` is a host register and the
+kernel's timekeeping reads the hardware clock; the fix belongs in the VMM (set the TSC
+offset / `KVM_SET_CLOCK` on restore — a CH patch or option, not present in v55). What
+we already have: the deterministic clock layer hooks `clock_gettime`/`gettimeofday`/
+`time` at the syscall boundary (and the vDSO patch forces those into syscalls), so
+forks are deterministic as long as the workload does not read `/proc/uptime` or
+`rdtsc` directly (that is why all restored branches above matched the straight run).
+If a guest needs `/proc/uptime` frozen, the effect layer has to cover it too (a
+`fs/proc/uptime.c` patch reporting the effect-layer counter — not implemented here).
+Trapping `rdtsc` (CR4.TSD) would fault per call and is not practical.
+
+## 10. Two-node Cloud Hypervisor lockstep — what it needs vs the QEMU path
+
+The QEMU TCG arm (`cluster/`, `scripts/coord_qemu.cpp`) runs one guest per node and a
+coordinator that gates each step with QMP `stop`/`cont`, carries the shared virtual
+timestamp `at` on a second serial chardev (`/dev/ttyS1`), and spins the guest on its
+icount-backed `CLOCK_MONOTONIC` until `at`. Time travel uses QMP `savevm`/`loadvm` per
+guest. A 2-node CH pair would replace those pieces like this:
+
+- **Gate:** CH API `PUT /api/v1/vm.pause` / `vm.resume` per VM instead of QMP
+  `stop`/`cont`; each pause is ~8 ms (measured), resume via the API.
+- **Guest ↔ coordinator channel:** CH has one 16550 serial (`--serial socket=<path>`
+  can carry the coordinator protocol on ttyS0) and a virtio-console (`--console
+  pty/socket/tty`) plus vsock; the guestd protocol would move to the virtio-console
+  (hvc0) or vsock, since the second serial port is not available.
+- **Shared clock:** no icount in a KVM guest — the shared `at` must come from the
+  deterministic effect layer (`clock_gettime`/`sleep` hooks + vDSO patch, as in the
+  A4 stack), so the guest's virtual clock only advances when the coordinator steps it.
+  This is already implemented in the kernel lane; `icount` was only the TCG stand-in.
+- **Fork / time travel:** CH snapshot (`PUT /vm.snapshot`) + restore replaces QMP
+  `savevm`/`loadvm`: per VM ~0.1 s snapshot / ~0.16 s restore (vs ~0.07 s loadvm on
+  QEMU), and both branches matched the straight run in our test. Remember the TSC
+  jump: the guest clock must be the effect-layer clock, not `/proc/uptime`/`rdtsc`.
+- **Network model:** keep the coordinator-modelled seeded links (no real NIC needed
+  between guests) — as on the QEMU arm; a real virtio-net pair over a bridge is
+  deterministic only for synchronous request/response (measured above), not for
+  asynchronous delivery order.
+- **What is missing vs QEMU:** no record/replay, no icount virtual-time CPU, no QMP,
+  and no built-in second serial chardev. Boot is ~0.5 s per guest (vs ~4 s QEMU TCG),
+  so an N-node pair builds its cluster much faster and snapshots/restores ~10× faster.

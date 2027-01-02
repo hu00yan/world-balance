@@ -10,6 +10,16 @@ Everything here is the productized result of the `detsim` swarm (lanes A, A3, B/
 FORM, G/G2, H2, harness, eBPF) — every piece below carries the measurement that proved it
 and the command that reproduces it.
 
+## Determinism routes (fastest first)
+
+| route | what runs the guest | 500k bench vs native | status |
+|---|---|---:|---|
+| **microVM — Cloud Hypervisor (primary)** | Cloud Hypervisor v55.0 on KVM + patched 6.12.99 kernel (`docs/microvm-route.md`) | **0.40×** | A4 100/100, seed2 50/50, TTL 50/50, MT 4-vCPU 30/30, virtio-blk/net pins, snapshot/restore/fork == straight run; boot 0.53 s, snapshot 0.1 s |
+| QEMU + KVM | QEMU on KVM + same kernel | 0.41× | same A4/TTL pins; QEMU savevm/record-replay available |
+| QEMU TCG (± icount) | QEMU TCG (no KVM) | 7.8× (13.4 s) | **fallback only on hosts without KVM**; icount pins verified |
+| arm64 HVF (Apple Silicon) | QEMU `-M virt -accel hvf` + arm64 6.12.99 | 0.61× | A4/TTL/MT pins equal to x86 (`kernel/arm64/`) |
+| userspace tracer | ptrace / seccomp user-notif (no kernel) | 46–52× / 23–27× | same-seed MATCH, no privileges needed |
+
 **CI is disabled repo-wide by the owner.** The workflow files under `.github/workflows/` are
 kept as templates only; no CI status is used as evidence. Every gate below is a local command
 whose quoted output comes from a real run (`docs/acceptance-v1.0.md` lists the v1.0 ones).
@@ -355,12 +365,16 @@ constraint and `spec.nodeSelector`, are in [`deploy/k8s/README.md`](deploy/k8s/R
 - **Kernel-level determinism** (manual, needs a kernel build): vDSO forced to the virtual
   clock, deterministic `getrandom`/`/dev/urandom`/`get_random_*` from a seed, and a
   FTLC-only sched_ext FIFO loader — proven on patched Linux 6.12.99 under QEMU/KVM.
-- **Deterministic QEMU TCG profile**: `-icount shift=0,sleep=off,align=off` with fixed RTC,
+- **Deterministic QEMU TCG profile (fallback only, hosts without KVM)**: `-icount shift=0,sleep=off,align=off` with fixed RTC,
   single thread, `clocksource=tsc`, `nokaslr`, cpu without rdrand/rdseed = 5/5 identical.
-- **Near-native KVM determinism**: with a patched 6.12.99 guest kernel (vDSO→syscall,
-  seeded RNG, raw-tracepoint clock, syscall-boundary `time()` hook, sleep-skip, sched_ext
-  FIFO) and `mitigations=off pti=off`, the full deterministic stack runs at **0.62× host
-  native** (light stack 0.39×) — against 46.5–52.4× for ptrace and 23.4–26.9× for seccomp
+  On KVM hosts the microVM route below is the default.
+- **MicroVM route (primary)**: Cloud Hypervisor v55.0 on KVM + the patched 6.12.99 kernel
+  (vDSO→syscall, seeded RNG, raw-tracepoint clock, syscall-boundary `time()` hook,
+  sleep-skip, sched_ext) runs the 500k bench at **0.40× host native** (2.50× faster than
+  native), boots in 0.53 s, keeps the A4/TTL/MT pins and supports sparse snapshot/restore/fork
+  (both branches equal the straight run), with virtio-blk and virtio-net verified
+  (`docs/microvm-route.md`). The same kernel under QEMU+KVM measures 0.41× (full A4 stack
+  at 0.62× native, light stack 0.39×) and QEMU TCG is the fallback for non-KVM hosts. — against 46.5–52.4× for ptrace and 23.4–26.9× for seccomp
   user-notif. The layer boundary (take over time/random/sched/timers/IO order; forward
   every other syscall to the real kernel; memory model stays hardware with single-vCPU
   serialisation) is in `speed/LAYERS.md`; launch template `qemu/kvm-deterministic-guest.sh`.
