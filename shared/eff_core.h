@@ -18,6 +18,8 @@
 #define EFF_MASK_TIME  4ULL  /* fmod_ret on __x64_sys_time */
 #define EFF_MASK_SLEEP 8ULL  /* fmod_ret skip nanosleep + advance virtual clock */
 #define EFF_MASK_SKIP  16ULL /* negative knob: skip WITHOUT advancing */
+#define EFF_MASK_CLKFAST 32ULL /* clock fast path: exit-only raw tp, pointer read from pt_regs (no sys_enter program) */
+#define EFF_MASK_CLKFEXIT 64ULL /* clock fexit hooks: BTF fexit on the two syscalls, no raw tracepoint */
 
 /* x86_64 syscall numbers hooked by the A4 route */
 #define EFF_SYS_CLOCK_GETTIME   228ULL
@@ -45,7 +47,7 @@ static inline int eff_sleep_advances(uint64_t mask) {
     return (mask & EFF_MASK_SLEEP) != 0; /* bit 8 wins if both bits are set */
 }
 static inline int eff_need_tick_map(uint64_t mask) {
-    return (mask & (EFF_MASK_CLOCK | EFF_MASK_SLEEP | EFF_MASK_SKIP)) != 0;
+    return (mask & (EFF_MASK_CLOCK | EFF_MASK_SLEEP | EFF_MASK_SKIP | EFF_MASK_CLKFEXIT)) != 0;
 }
 
 /* ---- syscall dispatch decisions (raw tracepoint / fmod_ret) ---- */

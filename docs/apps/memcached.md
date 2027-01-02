@@ -370,3 +370,21 @@ The 1525-event trace now contains the application work of the worker thread (`re
 ### Upstream suite under wb run — still blocked
 
 `prove t/incrdecr.t` under `wb run --sched --cwd <src>` stalls at memcached startup under the current serial scheduler: the traced test driver sits in `pselect6`/`read` (waiting on traced children) while the traced memcached has threads in `epoll_wait` (kernel wait) plus a 1 ms virtual sleeper. The serial lane refuses to advance virtual time while any tracee is kernel-blocked (needed to keep the untraced client from racing the clock thread), so the 1 ms sleeper that unblocks memcached's connection handling never fires → deadlock. `t/touch.t`, `t/incrdecr.t` (and `prove` over several files) all stall at ~5.1k events for this reason. Earlier, a variant that ended the trace at the first child `exit_group` produced a 4550-event / `649a06132d5a1765` per-rep trace for `t/incrdecr.t`, but that was an artefact of truncating the trace at the first child exit and is not valid on the fixed tracer. Remaining work for suites: make virtual-time advance aware that pipe/pty/select waits between traced processes are internal (only untraced external I/O should hold the clock), or expose a way to trace a single child of an untraced harness.
+
+## Round 4 — re-run with the serial readiness-order model (2027-01-02)
+
+`egress-a`, `--sched --seed 7 --fresh-cwd --repeat 2` with the same untraced external
+client driver (`~/wbapps/mc_driver.sh`):
+
+```sh
+./wb run --seed 7 --sched --fresh-cwd --repeat 2 --trace-dir ~/runs/mcnew1 -- \
+  memcached -A -p 11311 -l 127.0.0.1 -U 0 -t 1 -m 64
+```
+
+rep1 now finishes with `exit=0` and 3788 events (was `sched.deadlock` at 1992 events,
+exit 137) — the epoll_wait deadlock that opened round 2 is gone. It is still **not a
+same-seed comparison**: the pilot's client is an untraced process that attaches when the
+port opens, so under a virtual clock the server's `epoll_wait(997 ms)` timeouts expire on
+the virtual timeline while the client is still in real time, and the run does not finish
+both reps inside a 120 s budget. The pilot shape would have to move the client inside the
+traced process tree (as the CoreDNS/etcd drivers do) before a MATCH pin can be minted.
